@@ -255,6 +255,12 @@ def test_ear_masa_cob_and_prune():
     for cls in ("veg", "soil", "water"):
         cls_scores = scores[scores["class"] == cls]
         assert best_ear[cls].columns[0] == cls_scores["ear"].idxmin()
+    # gain scales the thresholds only: the returned spectra keep their units.
+    scaled = lib * 10000.0
+    pruned_scaled = ms.prune_library(scaled, method="ear", n_per_class=1, gain=10000.0)
+    pd.testing.assert_frame_equal(pruned_scaled, best_ear * 10000.0)
+    ies_scaled, _ = ms.select_library_ies(scaled, gain=10000.0)
+    assert ies_scaled.to_numpy().max() > 100.0
     with pytest.raises(rsgispy.RSGISPyException, match="method"):
         ms.prune_library(lib, method="pca")
 

@@ -867,12 +867,15 @@ def prune_library(
     :param library: Spectral library or its file.
     :param method: ``'ear'`` (Default), ``'masa'``, ``'cob'`` or ``'cobi'``.
     :param n_per_class: Spectra kept per class (Default = ``1``).
-    :param gain: Positive divisor of the library spectra (Default = ``1.0``).
+    :param gain: Positive divisor of the library spectra for the scores, so
+                 that ``max_rmse`` is in reflectance ``0-1`` (Default =
+                 ``1.0``); the returned spectra keep the input units.
     :param file_format: Optional table format of a library file.
     :param score_kwargs: Keyword arguments of
                          :func:`calc_library_ear_masa_cob` (``shade``,
                          ``min_frac``, ``max_frac``, ``max_rmse``).
-    :return: The pruned spectral library, in the original column order.
+    :return: The pruned spectral library (in the input units), in the
+             original column order.
 
     .. code:: python
 
@@ -887,8 +890,8 @@ def prune_library(
         )
     if int(n_per_class) < 1:
         raise rsgispy.RSGISPyException("n_per_class must be at least 1.")
-    lib = coerce_spectral_library(library, gain=gain, file_format=file_format)
-    scores = calc_library_ear_masa_cob(lib, **score_kwargs)
+    lib = coerce_spectral_library(library, file_format=file_format)
+    scores = calc_library_ear_masa_cob(lib, gain=gain, **score_kwargs)
     keep: List[str] = []
     for _, grp in scores.groupby("class", sort=False):
         if key in ("ear", "masa"):
@@ -963,7 +966,9 @@ def select_library_ies(
     :param min_gain: Minimum score improvement to keep adding spectra
                      (Default = ``1e-4``).
     :param max_iter: Maximum number of additions (Default = ``200``).
-    :param gain: Positive divisor of the library (and reference) spectra.
+    :param gain: Positive divisor of the library (and reference) spectra for
+                 the modelling, so that ``max_rmse`` is in reflectance ``0-1``;
+                 the returned spectra keep the input units.
     :param file_format: Optional table format of a library file.
     :return: ``(library_subset, history)``: the selected spectral library and
              a :class:`pandas.DataFrame` of the steps (``iteration``,
@@ -1040,7 +1045,8 @@ def select_library_ies(
                 history.append((iteration, "remove", names[i], current))
     hist_df = pd.DataFrame(history, columns=["iteration", "action", "spectrum", "score"])
     keep = set(selected)
-    return lib.loc[:, [i in keep for i in range(len(names))]], hist_df
+    orig = coerce_spectral_library(library, file_format=file_format)
+    return orig.loc[:, [i in keep for i in range(len(names))]], hist_df
 
 
 # ---------------------------------------------------------------------------
