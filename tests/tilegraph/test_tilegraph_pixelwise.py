@@ -460,7 +460,8 @@ def test_unmixing_then_prediction_chain_matches_files(tmp_path):
                        use_pbar=False)
 
     fcls = su.spec_unmix_fcls_node(RasterSource(img), ems,
-                                   RasterSource(msk, dtype=np.uint8), gain=10000.0)
+                                   valid_msk_img=RasterSource(msk, dtype=np.uint8),
+                                   gain=10000.0)
     meta = _meta(fcls)
     assert (meta.band_names, meta.dtype, meta.nodata) == (
         ("veg", "soil", "water"), np.float32, -9999.0)

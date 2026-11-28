@@ -31,6 +31,7 @@ from rsgispy.imageprocess import (
     create_output_from_dataset,
     ensure_file_exists,
     iter_dataset_windows,
+    same_pixel_grid,
 )
 from rsgispy.imageutils.stats import pop_img_stats
 from rsgispy.tools.geometry import do_bboxes_intersect, reproj_bbox
@@ -43,6 +44,20 @@ from rsgispy.vectorprocess import (
 )
 
 EndmemberInput = Union[pd.DataFrame, str, os.PathLike]
+
+
+def _check_gain(gain: float) -> float:
+    """
+    Return ``gain`` as a float, raising :class:`rsgispy.RSGISPyException`
+    unless it is positive and finite. Spectra are divided by it whenever it
+    is not ``1``.
+    """
+    g_val = float(gain)
+    if not math.isfinite(g_val) or g_val <= 0.0:
+        raise rsgispy.RSGISPyException(
+            f"gain must be a positive, finite number, got {gain!r}."
+        )
+    return g_val
 
 __all__: List[str] = [
     "EndmemberInput",
@@ -65,12 +80,12 @@ class ImageEndmemberInfo:
     :class:`pandas.DataFrame` (or file path) and optional endmember class
     names used to produce it.
 
-    :param in_unmix_img: Path to the linear unmixed abundance image file.
+    :param unmix_img: Path to the linear unmixed abundance image file.
     :param endmembers: :class:`pandas.DataFrame` (columns = class names,
                        rows = bands) or file path readable by
                        :func:`read_endmembers_df`.
     :param endmember_names: Optional ordered sequence of endmember names
-                            matching the bands of ``in_unmix_img``. Inferred
+                            matching the bands of ``unmix_img``. Inferred
                             from the DataFrame columns when ``None``.
     :param file_format: Optional format override when ``endmembers`` is a file
                         path (e.g., ``'csv'``, ``'parquet'``, ``'excel'``,
@@ -81,19 +96,19 @@ class ImageEndmemberInfo:
         import rsgispy.imagespectral.endmembers as em
 
         info = em.ImageEndmemberInfo(
-            in_unmix_img="unmix.tif",
+            unmix_img="unmix.tif",
             endmembers="endmembers.csv",
         )
     """
 
     def __init__(
         self,
-        in_unmix_img: str,
+        unmix_img: str,
         endmembers: EndmemberInput,
         endmember_names: Optional[Sequence[str]] = None,
         file_format: Optional[str] = None,
     ) -> None:
-        self.in_unmix_img = in_unmix_img
+        self.unmix_img = unmix_img
         self.endmembers = endmembers
         self.file_format = file_format
         if endmember_names is not None:
@@ -120,7 +135,7 @@ class ImageEndmemberInfo:
         else:
             em_eq = os.fspath(self.endmembers) == os.fspath(other.endmembers)
         return (
-            self.in_unmix_img == other.in_unmix_img
+            self.unmix_img == other.unmix_img
             and em_eq
             and self.endmember_names == other.endmember_names
             and self.file_format == other.file_format
@@ -128,7 +143,7 @@ class ImageEndmemberInfo:
 
     def __repr__(self) -> str:
         return (
-            f"ImageEndmemberInfo(in_unmix_img={self.in_unmix_img!r}, "
+            f"ImageEndmemberInfo(unmix_img={self.unmix_img!r}, "
             f"endmembers={self.endmembers!r}, "
             f"endmember_names={self.endmember_names!r}, "
             f"file_format={self.file_format!r})"
@@ -196,7 +211,7 @@ def _promote_band_index_if_present(df: pd.DataFrame) -> pd.DataFrame:
 def read_endmembers_df(
     endmembers_file: Union[str, os.PathLike],
     file_format: Optional[str] = None,
-    gain: float = 1,
+    gain: float = 1.0,
     sheet_name: Union[int, str] = 0,
 ) -> pd.DataFrame:
     """
@@ -210,8 +225,9 @@ def read_endmembers_df(
     :param endmembers_file: Path to the input endmembers file.
     :param file_format: Optional format name overriding extension detection
                         (Default = ``None``).
-    :param gain: Optional gain divisor applied to spectral values when
-                 ``gain > 1`` (Default = ``1``).
+    :param gain: Positive divisor of the spectral values, applied when it is
+                 not ``1`` (Default = ``1.0``; e.g. ``10000`` for reflectance
+                 stored as integers ``x 10000``).
     :param sheet_name: Worksheet name or 0-based index when reading Excel files
                        (Default = ``0``).
     :return: :class:`pandas.DataFrame` of shape ``(n_bands, n_classes)`` where
@@ -287,9 +303,10 @@ def read_endmembers_df(
                 "Reading HDF5 endmember files requires 'tables' (PyTables)."
             ) from err
 
+    gain = _check_gain(gain)
     out_df = _normalise_endmembers_df(df)
-    if gain > 1:
-        out_df = out_df / float(gain)
+    if gain != 1.0:
+        out_df = out_df / gain
     return out_df
 
 
@@ -390,7 +407,7 @@ def convert_mtxt_to_df(
     mtxt_file: Union[str, os.PathLike],
     endmember_names: Optional[Sequence[str]] = None,
     band_names: Optional[Sequence[str]] = None,
-    gain: float = 1,
+    gain: float = 1.0,
     out_file: Optional[Union[str, os.PathLike]] = None,
     file_format: Optional[str] = None,
 ) -> pd.DataFrame:
@@ -409,8 +426,8 @@ def convert_mtxt_to_df(
     :param band_names: Optional sequence of band labels matching the ``n`` bands
                        in ``mtxt_file``. When ``None``, rows are indexed
                        ``band_1``, ..., ``band_n``.
-    :param gain: Optional gain divisor applied to endmember spectra when
-                 ``gain > 1`` (Default = ``1``).
+    :param gain: Positive divisor of the endmember spectra, applied when it
+                 is not ``1`` (Default = ``1.0``).
     :param out_file: Optional output file path to write the converted DataFrame.
     :param file_format: Optional format override when ``out_file`` is given
                         (Default = ``None``).
@@ -455,8 +472,9 @@ def convert_mtxt_to_df(
             end_mem_arr[m_idx, n_idx] = float(raw_vals[idx])
             idx += 1
 
-    if gain > 1:
-        end_mem_arr = end_mem_arr / float(gain)
+    gain = _check_gain(gain)
+    if gain != 1.0:
+        end_mem_arr = end_mem_arr / gain
 
     if endmember_names is not None:
         if len(endmember_names) != m:
@@ -488,21 +506,26 @@ def convert_mtxt_to_df(
 
 def coerce_endmembers_df(
     endmembers: EndmemberInput,
-    gain: float = 1,
+    gain: float = 1.0,
     file_format: Optional[str] = None,
 ) -> pd.DataFrame:
-    """Resolve an in-memory DataFrame or file path into a validated DataFrame."""
+    """
+    Resolve an in-memory DataFrame or file path into a validated DataFrame
+    (bands as rows, endmembers as columns), divided by ``gain`` when it is
+    not ``1``.
+    """
+    gain = _check_gain(gain)
     if isinstance(endmembers, pd.DataFrame):
         df = _normalise_endmembers_df(endmembers)
-        if gain > 1:
-            df = df / float(gain)
+        if gain != 1.0:
+            df = df / gain
         return df
     return read_endmembers_df(endmembers, file_format=file_format, gain=gain)
 
 
 def prepare_endmembers_array(
     endmembers: EndmemberInput,
-    gain: float = 1,
+    gain: float = 1.0,
     weight: Optional[float] = None,
     file_format: Optional[str] = None,
 ) -> Tuple[List[str], int, int, np.ndarray]:
@@ -527,7 +550,7 @@ def plot_endmembers(
     *,
     endmember_names: Optional[Sequence[str]] = None,
     plot_title: Optional[str] = None,
-    gain: float = 1,
+    gain: float = 1.0,
     wavelengths: Optional[Sequence[float]] = None,
     file_format: Optional[str] = None,
     y_label: str = "Reflectance",
@@ -546,8 +569,8 @@ def plot_endmembers(
     :param endmember_names: Optional legend labels overriding DataFrame column
                             names (must match endmember count if supplied).
     :param plot_title: Optional plot title string.
-    :param gain: Optional gain divisor applied to endmember spectra
-                 (Default = ``1``).
+    :param gain: Positive divisor of the endmember spectra, applied when it
+                 is not ``1`` (Default = ``1.0``).
     :param wavelengths: Optional sequence of band wavelengths (band indices used
                         when ``None``).
     :param file_format: Optional format override when ``endmembers`` is a file
@@ -696,6 +719,8 @@ def extract_avg_endmembers(
     *,
     all_touched: bool = False,
     small_poly_fallback: bool = True,
+    no_data_val: Optional[float] = None,
+    gain: float = 1.0,
 ) -> pd.DataFrame:
     """
     Extract the mean spectral signature per class/polygon in ``vec_file`` and
@@ -727,6 +752,11 @@ def extract_avg_endmembers(
                                 under its ``representative_point()``
                                 (Default = ``True``). If ``False``, such a
                                 polygon raises an exception.
+    :param no_data_val: Image no-data value; pixels with it (or a non-finite
+                        value) in any band are skipped (Default = ``None``:
+                        the image header's).
+    :param gain: Positive divisor of the extracted spectra, applied when it
+                 is not ``1`` (Default = ``1.0``).
     :return: :class:`pandas.DataFrame` of shape ``(n_bands, n_classes)``.
 
     .. code:: python
@@ -749,6 +779,7 @@ def extract_avg_endmembers(
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     ensure_file_exists(input_img, "Input image")
+    gain = _check_gain(gain)
 
     gdf = read_vec_gdf(vec_file, vec_lyr)
     if gdf.empty:
@@ -817,7 +848,7 @@ def extract_avg_endmembers(
         else:
             band_labels = [f"band_{i + 1}" for i in range(src.count)]
 
-        nodata_val = src.nodata
+        nodata_val = no_data_val if no_data_val is not None else src.nodata
         class_pxls: Dict[str, List[np.ndarray]] = {}
         class_order: List[str] = []
 
@@ -904,6 +935,8 @@ def extract_avg_endmembers(
     em_df = _normalise_endmembers_df(
         pd.DataFrame(em_cols, index=pd.Index(band_labels, name="band"))
     )
+    if gain != 1.0:
+        em_df = em_df / gain
     if out_file is not None:
         write_endmembers_df(em_df, out_file, file_format=file_format)
     return em_df
@@ -912,12 +945,15 @@ def extract_avg_endmembers(
 def _ppi_valid_block(
     blk: np.ndarray,
     nodatavals: Sequence[Optional[float]],
-    img_gain: float,
+    gain: float,
+    msk_vld: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Extract valid finite non-nodata pixel mask and scaled ``(n_valid, n_bands)`` matrix."""
     n_bands = blk.shape[0]
     flat = np.moveaxis(blk, 0, -1).reshape(-1, n_bands)
     vld = np.all(np.isfinite(flat), axis=1)
+    if msk_vld is not None:
+        vld &= msk_vld.ravel()
     for b_idx in range(n_bands):
         nd = nodatavals[b_idx]
         if nd is not None and not (isinstance(nd, float) and math.isnan(nd)):
@@ -925,79 +961,115 @@ def _ppi_valid_block(
     if not np.any(vld):
         return vld, np.empty((0, n_bands), dtype=np.float64)
     vld_pxls = flat[vld]
-    if img_gain != 1.0:
-        vld_pxls = vld_pxls / float(img_gain)
+    if gain != 1.0:
+        vld_pxls = vld_pxls / gain
     return vld, vld_pxls
 
 
 def _iter_ppi_skewer_batches(
     eff_seed: int,
     n_bands: int,
-    niters: int,
+    n_skewers: int,
     batch_size: int = 256,
 ):
-    """Yield deterministic ``(b_start, b_end, skewers)`` batches of shape
-    ``(n_bands, cur_batch)``."""
+    """
+    Yield deterministic ``(b_start, b_end, skewers)`` batches of shape
+    ``(n_bands, cur_batch)``: unit vectors with isotropic random directions
+    (normalised standard normal draws).
+    """
     rng = np.random.default_rng(eff_seed)
-    for b_start in range(0, niters, batch_size):
-        cur_batch = min(batch_size, niters - b_start)
-        skewers = rng.random((cur_batch, n_bands)).T - 0.5
-        yield b_start, b_start + cur_batch, skewers
+    for b_start in range(0, n_skewers, batch_size):
+        cur_batch = min(batch_size, n_skewers - b_start)
+        skewers = rng.standard_normal((cur_batch, n_bands))
+        skewers /= np.maximum(np.linalg.norm(skewers, axis=1, keepdims=True), 1e-12)
+        yield b_start, b_start + cur_batch, skewers.T
 
 
 def calc_ppi(
     input_img: str,
     output_img: str,
-    niters: int = 1000,
-    lthres: float = 0,
-    uthres: float = 0,
-    img_gain: float = 1,
-    rnd_seed: Optional[int] = None,
     *,
+    n_skewers: int = 1000,
+    lower_thres: float = 0.0,
+    upper_thres: float = 0.0,
+    gain: float = 1.0,
+    no_data_val: Optional[float] = None,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
+    rnd_seed: Optional[int] = None,
     gdalformat: str = "GTIFF",
     calc_stats: bool = True,
     use_pbar: bool = True,
+    creation_opts: Optional[Dict[str, Any]] = None,
 ) -> None:
     """
-    Calculate the Pixel Purity Index (PPI) using random linear projections of
-    spectral bands in two memory-bounded tiled streaming passes
-    (Boardman et al., 1995).
+    Calculate the Pixel Purity Index (PPI; Boardman et al. 1995): every
+    valid pixel is projected onto ``n_skewers`` random unit vectors
+    ("skewers"), and each pixel counts how often it is the most extreme (or,
+    with a threshold, near the most extreme) on a skewer. The image is
+    streamed in two memory-bounded passes.
+
+    PPI is normally run on the first few components of
+    :func:`~rsgispy.imagespectral.transforms.calc_mnf`, which are
+    legitimately negative, so unlike the unmixing functions values ``<= 0``
+    are valid here: a pixel is skipped only when it is outside
+    ``valid_msk_img``, non-finite or the no-data value in any band. Skipped
+    pixels and pixels never extreme are both written as ``0``.
+
+    Boardman, J.W., Kruse, F.A. and Green, R.O. (1995) Mapping target
+    signatures via partial unmixing of AVIRIS data. Summaries of the Fifth
+    JPL Airborne Earth Science Workshop, JPL Publication 95-1, 1, 23-26.
 
     :param input_img: Path to the input multi-band raster image file.
     :param output_img: Path to the output ``uint16`` PPI count raster file.
-    :param niters: Number of random skewer projections (Default = ``1000``).
-    :param lthres: Lower extreme threshold distance in scaled image units
-                   (Default = ``0``).
-    :param uthres: Upper extreme threshold distance in scaled image units
-                   (Default = ``0``).
-    :param img_gain: Positive gain divisor applied to input reflectance values
-                     when not equal to ``1`` (Default = ``1``).
+    :param n_skewers: Number of random skewer projections (Default = ``1000``).
+    :param lower_thres: Distance (in gain-divided image units, along the
+                        skewer) above the minimum projection within which a
+                        pixel also counts as extreme (Default = ``0``: only
+                        the minimum pixel counts).
+    :param upper_thres: As ``lower_thres``, below the maximum projection
+                        (Default = ``0``).
+    :param gain: Positive divisor of the image values, applied when it is not
+                 ``1`` (Default = ``1.0``).
+    :param no_data_val: Input no-data value (Default = ``None``: the image
+                        header's).
+    :param valid_msk_img: Optional valid pixel mask on the same pixel grid as
+                          ``input_img`` (Default = ``None``).
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid
+                          pixels (Default = ``1``).
     :param rnd_seed: Optional random seed for reproducible projections.
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
     :param calc_stats: If ``True``, compute statistics and pyramids on
                        ``output_img`` (Default = ``True``).
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
                      (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
+
+    .. versionchanged:: 0.5.1
+       ``niters``, ``lthres``, ``uthres`` and ``img_gain`` were renamed
+       ``n_skewers``, ``lower_thres``, ``upper_thres`` and ``gain``, all
+       options are keyword-only, ``no_data_val`` and ``valid_msk_img`` were
+       added, and the skewers are isotropic random unit vectors (they were
+       uniform in a cube, which favours its diagonals), so counts differ.
 
     .. code:: python
 
         import rsgispy.imagespectral.endmembers as em
 
-        em.calc_ppi(
-            "pca_img.tif",
-            "ppi_out.tif",
-            niters=500,
-            rnd_seed=42,
-            gdalformat="GTIFF",
-        )
+        em.calc_ppi("mnf_img.tif", "ppi_out.tif", n_skewers=5000, rnd_seed=42)
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    # pylint: disable=too-many-arguments
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     ensure_file_exists(input_img, "Input image")
-    if niters < 1:
-        raise rsgispy.RSGISPyException("niters must be at least 1.")
-    if img_gain <= 0:
-        raise rsgispy.RSGISPyException("img_gain must be positive.")
+    if int(n_skewers) < 1:
+        raise rsgispy.RSGISPyException("n_skewers must be at least 1.")
+    niters = int(n_skewers)
+    gain = _check_gain(gain)
+    lthres, uthres = float(lower_thres), float(upper_thres)
+    if lthres < 0.0 or uthres < 0.0:
+        raise rsgispy.RSGISPyException(
+            "lower_thres and upper_thres must not be negative."
+        )
 
     eff_seed = (
         int(rnd_seed)
@@ -1011,7 +1083,23 @@ def calc_ppi(
         n_bands = src.count
         height = src.height
         width = src.width
-        nodatavals = src.nodatavals
+        nodatavals = (
+            [no_data_val] * n_bands if no_data_val is not None else list(src.nodatavals)
+        )
+        msk_src = None
+        if valid_msk_img is not None:
+            ensure_file_exists(valid_msk_img, "Valid mask image")
+            msk_src = stack.enter_context(rasterio.open(valid_msk_img, "r"))
+            if not same_pixel_grid(src, msk_src, missing_crs_matches=True):
+                raise rsgispy.RSGISPyException(
+                    f"Valid mask '{valid_msk_img}' is not on the pixel grid of "
+                    f"'{input_img}'."
+                )
+
+        def _msk(win: Window) -> Optional[np.ndarray]:
+            if msk_src is None:
+                return None
+            return msk_src.read(1, window=win) == valid_msk_val
 
         global_min = np.full(niters, np.inf, dtype=np.float64)
         global_max = np.full(niters, -np.inf, dtype=np.float64)
@@ -1025,7 +1113,7 @@ def calc_ppi(
         # Pass 1: Stream windows to find global per-skewer extrema.
         for win in iter_dataset_windows(height, width, use_pbar=use_pbar):
             blk = src.read(window=win).astype(np.float64, copy=False)
-            vld_flat, vld_pxls = _ppi_valid_block(blk, nodatavals, img_gain)
+            vld_flat, vld_pxls = _ppi_valid_block(blk, nodatavals, gain, _msk(win))
             if vld_pxls.shape[0] == 0:
                 continue
             has_valid = True
@@ -1080,6 +1168,7 @@ def calc_ppi(
             gdalformat=gdalformat,
             out_rio_dtype="uint16",
             count=1,
+            creation_opts=creation_opts,
         )
         need_thresh_pass = (lthres != 0) or (uthres != 0)
 
@@ -1126,7 +1215,7 @@ def calc_ppi(
                 if need_thresh_pass and anchor is not None:
                     blk = src.read(window=win).astype(np.float64, copy=False)
                     vld_flat, vld_pxls = _ppi_valid_block(
-                        blk, nodatavals, img_gain
+                        blk, nodatavals, gain, _msk(win)
                     )
                     if vld_pxls.shape[0] > 0:
                         shifted = vld_pxls - anchor

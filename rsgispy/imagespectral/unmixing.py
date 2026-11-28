@@ -5,7 +5,7 @@ abundance rescaling, reflectance prediction, RMSE/RMSPE evaluation, and
 multi-endmember model summarisation using ``rasterio``, ``numpy``, and
 ``pandas``.
 
-Unmixing solvers:
+Unmixing solvers (each with a tile-graph ``*_node`` variant):
 
 * :func:`spec_unmix_ucls` — vectorised unconstrained least squares (core
   ``numpy`` only)
@@ -14,15 +14,44 @@ Unmixing solvers:
 * :func:`spec_unmix_fcls` — batched affine-nullspace fully constrained least
   squares (non-negative and sum-to-one, requires ``scipy``)
 
+Conventions shared by the functions of this module:
+
+* **Valid pixels.** A reflectance pixel is unmixed (or its error calculated)
+  only when it is inside the optional valid mask (``valid_msk_img`` equal to
+  ``valid_msk_val``) and every band is finite, not the input no-data value
+  (``no_data_val``, by default the image header's) and ``> 0``. Values
+  ``<= 0`` are not valid reflectance: they are fill values (0 is a common
+  no-data value) or come from noise and atmospheric over-correction of dark
+  surfaces (e.g. water in the SWIR), and would give unreliable fractions;
+  clip valid pixels to a small positive value first if they must be
+  unmixed. Abundance images (the input of
+  :func:`predict_refl_linear_unmixing` and :func:`rescale_unmixing_results`)
+  only need finite, non-no-data values, as abundances can be ``<= 0``.
+* **gain** divides both the image and the endmember spectra (it must be
+  positive and is applied whenever it is not ``1``), e.g. ``gain=10000`` for
+  reflectance stored as integers ``x 10000``. Scaling both by the same
+  factor leaves the UCLS, NNLS and FCLS abundances unchanged; it matters for
+  the sum-to-one ``weight``, which is in the divided (``0-1`` reflectance)
+  units.
+* **Output no data.** ``out_no_data_val=None`` gives
+  :func:`~rsgispy.imageprocess.default_out_nodata` of the output data type
+  (``-9999`` for floating point), written in every band of pixels that are
+  not processed and recorded as the output no-data value. It is distinct
+  from ``0``, which is a valid fraction or error.
+
 .. versionchanged:: 0.5.1
    The ``pysptools`` / ``cvxopt`` / ``pyMCR`` wrappers
    (``spec_unmix_spts_*``, ``spec_unmix_pymcr_*``) and
-   ``exhcon_linear_spec_unmix`` were removed.
+   ``exhcon_linear_spec_unmix`` were removed. The valid mask argument of
+   the nodes is ``valid_msk_img`` (it was ``vld_msk``), only the input,
+   output and endmembers arguments are positional, ``gain`` is applied
+   below ``1`` too, and the file functions take ``no_data_val``,
+   ``datatype`` and ``creation_opts``.
 """
 
 from contextlib import ExitStack
 import math
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import rasterio
@@ -37,12 +66,11 @@ from rsgispy._tilegraph._wrap import (
 from rsgispy.imageprocess import (
     validate_out_nodata,
     NodeMeta,
-    RasterSource,
     TileContext,
     TileNode,
     TileTensor,
+    cast_result_block,
     compute_spatial_intersection,
-    create_output_from_dataset,
     ensure_file_exists,
     iter_dataset_windows,
     open_multi_image_datasets,
@@ -51,6 +79,7 @@ from rsgispy.imageprocess import (
 from rsgispy.imagespectral.endmembers import (
     EndmemberInput,
     ImageEndmemberInfo,
+    _check_gain,
     coerce_endmembers_df,
     prepare_endmembers_array,
 )
@@ -73,22 +102,44 @@ __all__: List[str] = [
     "spec_unmix_fcls",
     "spec_unmix_fcls_node",
     "rescale_unmixing_results",
+    "rescale_unmixing_results_node",
     "predict_refl_linear_unmixing",
     "predict_refl_linear_unmixing_node",
     "calc_unmixing_rmse_residual_err",
+    "calc_unmixing_rmse_residual_err_node",
     "summarise_multi_endmember_linear_unmixing",
 ]
 
 
 def _check_out_no_data_val(
-    out_no_data_val: Optional[float], out_np_dtype: np.dtype = np.dtype("float32")
+    out_no_data_val: Optional[float], out_np_dtype: Any = np.float32
 ) -> float:
     """
     Resolve and validate the output no-data value of an unmixing output
     (:func:`rsgispy.imageprocess.validate_out_nodata`: ``None`` gives
     ``-9999`` or the integer type's limit).
     """
-    return float(validate_out_nodata(out_no_data_val, out_np_dtype))
+    return float(validate_out_nodata(out_no_data_val, np.dtype(out_np_dtype)))
+
+
+def _check_weight(weight: Optional[float]) -> Optional[float]:
+    """Return ``weight`` as a float, raising unless it is ``None`` or positive and finite."""
+    if weight is None:
+        return None
+    w_val = float(weight)
+    if not math.isfinite(w_val) or w_val <= 0.0:
+        raise rsgispy.RSGISPyException(
+            f"weight must be a positive, finite number, got {weight!r}."
+        )
+    return w_val
+
+
+def _out_dtypes(datatype: int) -> Tuple[str, np.dtype]:
+    """Return the rasterio and NumPy output types of a ``rsgispy.TYPE_*`` constant."""
+    return (
+        rsgispy.get_rasterio_datatype(datatype),
+        np.dtype(rsgispy.get_numpy_datatype(datatype)),
+    )
 
 
 def _valid_pxls(flat: np.ndarray, nodatavals: Sequence[Optional[float]]) -> np.ndarray:
@@ -103,13 +154,64 @@ def _valid_pxls(flat: np.ndarray, nodatavals: Sequence[Optional[float]]) -> np.n
     return vld
 
 
+def _valid_refl_pxls(
+    flat: np.ndarray, nodatavals: Sequence[Optional[float]]
+) -> np.ndarray:
+    """:func:`_valid_pxls` and ``> 0`` in every band (the reflectance rule)."""
+    return _valid_pxls(flat, nodatavals) & np.all(flat > 0.0, axis=1)
+
+
+def _band_nodata(
+    no_data_val: Optional[float], meta_nodata: Optional[float], n_bands: int
+) -> List[Optional[float]]:
+    """Per-band input no-data values: ``no_data_val`` or the node's."""
+    nodata = no_data_val if no_data_val is not None else meta_nodata
+    return [nodata] * int(n_bands)
+
+
+def _to_block(out_flat: np.ndarray, win_h: int, win_w: int) -> np.ndarray:
+    """``(n_pxls, n_out)`` to a ``(n_out, win_h, win_w)`` block."""
+    return np.moveaxis(out_flat.reshape((win_h, win_w, out_flat.shape[1])), -1, 0)
+
+
+def _cast_out(
+    out_flat: np.ndarray,
+    vld: np.ndarray,
+    win_h: int,
+    win_w: int,
+    out_dtype: np.dtype,
+    out_nd: float,
+) -> np.ndarray:
+    """Cast a ``(n_pxls, n_out)`` result to ``out_dtype``, invalid pixels as ``out_nd``."""
+    return cast_result_block(
+        _to_block(out_flat, win_h, win_w),
+        win_h,
+        win_w,
+        out_dtype,
+        nodata=out_nd,
+        valid_mask=vld.reshape((win_h, win_w)),
+    )
+
+
+def _grid_sources(
+    paths: Sequence[str],
+    grid: Any,
+    bands: Sequence[Optional[Any]],
+    dtypes: Sequence[Any],
+) -> List[TileNode]:
+    """:class:`GridRasterSource` nodes of ``paths`` on their common ``grid``."""
+    return [
+        GridRasterSource(path, grid, grid.offsets[path], bands=b_sel, dtype=dtype)
+        for path, b_sel, dtype in zip(paths, bands, dtypes, strict=True)
+    ]
+
+
 class _UnmixNode(TileNode):
     """
-    Linear spectral unmixing of the first input with ``solver_fn``; pixels
-    outside the optional mask input (``valid_msk_val``), non-finite, equal to
-    their band's no-data value or ``<= 0`` in any band are set to
-    ``out_nd`` in every band. Output ``float32`` blocks, one band per
-    endmember.
+    Linear spectral unmixing of the first input with ``solver_fn``, one
+    output band per endmember. Pixels outside the optional mask input
+    (``valid_msk_val``) or not valid reflectance (see the module docs) are
+    written as ``out_nd`` in every band.
     """
 
     # pylint: disable=too-many-instance-attributes,too-many-arguments
@@ -119,7 +221,7 @@ class _UnmixNode(TileNode):
         inputs: Sequence[TileNode],
         solver_fn: Callable[[np.ndarray, np.ndarray], np.ndarray],
         endmembers: Tuple[List[str], np.ndarray, Optional[float]],
-        settings: Tuple[float, int, float],
+        settings: Tuple[float, int, float, Any],
         *,
         band_nodata: Optional[Sequence[Optional[float]]] = None,
         no_data_val: Optional[float] = None,
@@ -129,7 +231,8 @@ class _UnmixNode(TileNode):
         super().__init__(inputs=tuple(inputs), name=name or "spec_unmix")
         self.solver_fn = solver_fn
         self.em_names, self.endmembers_arr, self.weight = endmembers
-        self.gain, self.valid_msk_val, self.out_nd = settings
+        self.gain, self.valid_msk_val, self.out_nd, out_dtype = settings
+        self.out_dtype = np.dtype(out_dtype)
         self.band_nodata = list(band_nodata) if band_nodata is not None else None
         self.no_data_val = no_data_val
         self.img_label = img_label
@@ -148,12 +251,13 @@ class _UnmixNode(TileNode):
         if self.band_nodata is not None:
             self._nodatavals = list(self.band_nodata)
         else:
-            nodata = self.no_data_val if self.no_data_val is not None else inputs[0].nodata
-            self._nodatavals = [nodata] * expected_bands
+            self._nodatavals = _band_nodata(
+                self.no_data_val, inputs[0].nodata, expected_bands
+            )
         return NodeMeta(
             n_bands=len(self.em_names),
             band_names=tuple(self.em_names),
-            dtype=np.float32,
+            dtype=self.out_dtype,
             nodata=self.out_nd,
         )
 
@@ -170,139 +274,120 @@ class _UnmixNode(TileNode):
         img = aligned[0].data
         n_bands, win_h, win_w = (int(v) for v in img.shape)
         n_em = len(self.em_names)
-        out_flat = np.full((win_h * win_w, n_em), self.out_nd, dtype=np.float32)
+        out_flat = np.zeros((win_h * win_w, n_em), dtype=np.float64)
         if len(aligned) > 1:
-            msk_vld = aligned[1].data[0].ravel() == self.valid_msk_val
+            vld = aligned[1].data[0].ravel() == self.valid_msk_val
         else:
-            msk_vld = np.ones(win_h * win_w, dtype=bool)
-        if np.any(msk_vld):
-            img_blk = np.asarray(img, dtype=np.float64)
-            img_flat = np.moveaxis(img_blk, 0, -1).reshape(-1, n_bands)
-            vld = (
-                msk_vld
-                & _valid_pxls(img_flat, self._nodatavals)
-                & np.all(img_flat > 0.0, axis=1)
+            vld = np.ones(win_h * win_w, dtype=bool)
+        if np.any(vld):
+            img_flat = np.moveaxis(np.asarray(img, dtype=np.float64), 0, -1).reshape(
+                -1, n_bands
             )
+            vld &= _valid_refl_pxls(img_flat, self._nodatavals)
             if np.any(vld):
                 vld_pxls = img_flat[vld]
-                if self.gain > 1:
-                    vld_pxls = vld_pxls / float(self.gain)
+                if self.gain != 1.0:
+                    vld_pxls = vld_pxls / self.gain
                 if self.weight is not None:
-                    w_col = np.full(
-                        (vld_pxls.shape[0], 1), float(self.weight), dtype=np.float64
-                    )
+                    w_col = np.full((vld_pxls.shape[0], 1), self.weight, dtype=np.float64)
                     vld_pxls = np.hstack([vld_pxls, w_col])
-                abundances = self.solver_fn(vld_pxls, self.endmembers_arr)
-                out_flat[vld] = abundances.astype(np.float32, copy=False)
-        out_blk = np.moveaxis(out_flat.reshape((win_h, win_w, n_em)), -1, 0)
-        return aligned[0].with_data(out_blk)
+                out_flat[vld] = self.solver_fn(vld_pxls, self.endmembers_arr)
+        return aligned[0].with_data(
+            _cast_out(out_flat, vld, win_h, win_w, self.out_dtype, self.out_nd)
+        )
 
 
 def _unmix_node(
     source: TileNode,
-    vld_msk: Optional[TileNode],
     solver_fn: Callable[[np.ndarray, np.ndarray], np.ndarray],
-    params: Tuple[EndmemberInput, float, Optional[float], Optional[str]],
-    settings: Tuple[int, Optional[float], Optional[float]],
+    params: Dict[str, Any],
     name: str,
 ) -> TileNode:
     """
-    Build an unmixing node; ``params`` is ``(endmembers, gain, weight,
-    file_format)`` and ``settings`` ``(valid_msk_val, out_no_data_val,
-    no_data_val)``.
+    Build an unmixing node from the keyword arguments of a ``*_node``
+    function (``params``: ``endmembers``, ``valid_msk_img``,
+    ``valid_msk_val``, ``gain``, ``weight``, ``file_format``,
+    ``no_data_val``, ``out_dtype`` and ``out_no_data_val``).
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    endmembers, gain, weight, file_format = params
-    valid_msk_val, out_no_data_val, no_data_val = settings
-    out_nd = _check_out_no_data_val(out_no_data_val)
+    gain = _check_gain(params["gain"])
+    weight = _check_weight(params["weight"])
+    out_dtype = np.dtype(params["out_dtype"])
+    out_nd = _check_out_no_data_val(params["out_no_data_val"], out_dtype)
     em_names, _, _, endmembers_arr = prepare_endmembers_array(
-        endmembers, gain=gain, weight=weight, file_format=file_format
+        params["endmembers"], gain=gain, weight=weight, file_format=params["file_format"]
     )
+    vld_msk = params["valid_msk_img"]
     inputs = [source] + ([vld_msk] if vld_msk is not None else [])
     return _UnmixNode(
         inputs,
         solver_fn,
         (em_names, endmembers_arr, weight),
-        (gain, valid_msk_val, out_nd),
-        no_data_val=no_data_val,
+        (gain, params["valid_msk_val"], out_nd, out_dtype),
+        no_data_val=params["no_data_val"],
         name=name,
     )
 
 
 def _run_windowed_unmixer(
     input_img: str,
-    valid_msk_img: Optional[str],
-    valid_msk_val: int,
     output_img: str,
-    endmembers: EndmemberInput,
-    solver_fn,
-    gdalformat: str = "GTIFF",
-    gain: float = 1,
-    weight: Optional[float] = None,
-    file_format: Optional[str] = None,
-    calc_stats: bool = True,
-    use_pbar: bool = True,
-    out_no_data_val: float = -9999.0,
+    solver_fn: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    params: Dict[str, Any],
 ) -> None:
     """
-    Shared linear spectral unmixing runner (a tile graph).
-
-    Pixels outside the valid mask, with a non-finite value, the input image's
-    no-data value or a value ``<= 0`` in any band are not unmixed and are
-    written as ``out_no_data_val`` in every band.
+    Shared file-based unmixing runner (a tile graph); ``params`` holds the
+    keyword arguments of the public function.
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals
-    out_nd = _check_out_no_data_val(out_no_data_val)
+    ensure_file_exists(input_img, "Input image")
+    gain = _check_gain(params["gain"])
+    weight = _check_weight(params["weight"])
+    out_rio_dtype, out_np_dtype = _out_dtypes(params["datatype"])
+    _ = out_rio_dtype
+    out_nd = _check_out_no_data_val(params["out_no_data_val"], out_np_dtype)
     em_names, _, _, endmembers_arr = prepare_endmembers_array(
-        endmembers, gain=gain, weight=weight, file_format=file_format
+        params["endmembers"], gain=gain, weight=weight, file_format=params["file_format"]
     )
-    in_paths = (
-        [input_img] if valid_msk_img is None else [input_img, valid_msk_img]
-    )
+    valid_msk_img = params["valid_msk_img"]
+    in_paths = [input_img] if valid_msk_img is None else [input_img, valid_msk_img]
     with ExitStack() as stack:
         datasets, paths = open_multi_image_datasets(stack, in_paths)
         src_img = datasets[paths[0]]
-        src_msk = datasets[paths[1]] if valid_msk_img is not None else None
         grid = compute_spatial_intersection(datasets)
-        expected_bands = endmembers_arr.shape[1] - (
-            1 if weight is not None else 0
-        )
+        expected_bands = endmembers_arr.shape[1] - (1 if weight is not None else 0)
         if src_img.count != expected_bands:
             raise rsgispy.RSGISPyException(
                 f"Input image '{input_img}' has {src_img.count} bands, expected "
                 f"{expected_bands}."
             )
-        nodatavals = list(src_img.nodatavals)
-        msk_dtype = src_msk.dtypes[0] if src_msk is not None else None
+        if params["no_data_val"] is not None:
+            nodatavals = [params["no_data_val"]] * src_img.count
+        else:
+            nodatavals = list(src_img.nodatavals)
+        msk_dtype = datasets[paths[1]].dtypes[0] if valid_msk_img is not None else None
 
-    inputs: List[TileNode] = [
-        GridRasterSource(paths[0], grid, grid.offsets[paths[0]])
-    ]
-    if valid_msk_img is not None:
-        inputs.append(
-            GridRasterSource(
-                paths[1], grid, grid.offsets[paths[1]], bands=1, dtype=msk_dtype
-            )
-        )
+    inputs = _grid_sources(
+        paths, grid, [None, 1][: len(paths)], [np.float64, msk_dtype][: len(paths)]
+    )
     node = _UnmixNode(
         inputs,
         solver_fn,
         (em_names, endmembers_arr, weight),
-        (gain, valid_msk_val, out_nd),
+        (gain, params["valid_msk_val"], out_nd, out_np_dtype),
         band_nodata=nodatavals,
         img_label=input_img,
     )
     sink = WrapperDiskSink(
         node,
         output_img,
-        gdalformat=gdalformat,
-        datatype=rsgispy.TYPE_32FLOAT,
+        gdalformat=params["gdalformat"],
+        datatype=params["datatype"],
         nodata=out_nd,
         band_names=em_names,
-        calc_stats=calc_stats,
+        calc_stats=params["calc_stats"],
+        creation_opts=params["creation_opts"],
     )
-    run_wrapper_graph(sink, use_pbar=use_pbar)
+    run_wrapper_graph(sink, use_pbar=params["use_pbar"])
 
 
 def _numpy_ucls_solver(
@@ -313,149 +398,6 @@ def _numpy_ucls_solver(
         endmembers_arr.T, vld_pxls.T, rcond=None
     )
     return abundances.T
-
-
-def spec_unmix_ucls(
-    input_img: str,
-    output_img: str,
-    endmembers: EndmemberInput,
-    valid_msk_img: Optional[str] = None,
-    valid_msk_val: int = 1,
-    gain: float = 1,
-    weight: Optional[float] = None,
-    file_format: Optional[str] = None,
-    *,
-    gdalformat: str = "GTIFF",
-    out_no_data_val: float = -9999.0,
-    calc_stats: bool = True,
-    use_pbar: bool = True,
-) -> None:
-    """
-    Perform unconstrained least-squares (UCLS) linear
-    spectral unmixing using vectorised ``numpy.linalg.lstsq``.
-
-    Requires only core ``numpy`` (no optional unmixing packages needed).
-
-    Pixels are not unmixed, and are written as ``out_no_data_val`` in every
-    band, when they are outside ``valid_msk_img``, or have a non-finite value,
-    the input image's no-data value or a value ``<= 0`` in any band. Values
-    ``<= 0`` are not valid reflectance: they are fill values (0 is a common
-    no-data value) or come from noise and atmospheric over-correction of dark
-    surfaces (e.g. water in the SWIR), and would give unreliable fractions.
-    Clip valid pixels to a small positive value first if they must be unmixed.
-    ``out_no_data_val`` is distinct from ``0``, which is a valid fraction.
-
-    :param input_img: Path to the input image file.
-    :param output_img: Path to the output unmixed abundance image file.
-    :param endmembers: :class:`pandas.DataFrame` (columns = class names,
-                       rows = bands) or file path readable by
-                       :func:`rsgispy.imagespectral.endmembers.read_endmembers_df`.
-    :param valid_msk_img: Optional path to the valid pixel mask image file
-                          (if ``None``, all finite positive pixels are unmixed).
-    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid pixels
-                          (Default = ``1``).
-    :param gain: Gain divisor applied to image and endmember spectra when
-                 greater than ``1`` (Default = ``1``).
-    :param weight: Optional Scarth et al. (2010) sum-to-one weight.
-    :param file_format: Optional format override when ``endmembers`` is a file
-                        path (Default = ``None``).
-    :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: Output no-data value written to every band for
-                            pixels that are not unmixed, and recorded as the
-                            output no-data value (Default = ``-9999.0``).
-    :param calc_stats: If ``True``, populate image statistics and pyramids
-                       (Default = ``True``).
-    :param use_pbar: If ``True``, display a tqdm progress bar during processing
-                     (Default = ``True``).
-
-    .. code:: python
-
-        import rsgispy.imagespectral.unmixing as su
-
-        su.spec_unmix_ucls(
-            "img.tif", "unmix_ucls.tif", "endmembers.csv", "mask.tif", 1
-        )
-    """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
-    _run_windowed_unmixer(
-        input_img=input_img,
-        valid_msk_img=valid_msk_img,
-        valid_msk_val=valid_msk_val,
-        output_img=output_img,
-        endmembers=endmembers,
-        solver_fn=_numpy_ucls_solver,
-        gdalformat=gdalformat,
-        gain=gain,
-        weight=weight,
-        file_format=file_format,
-        calc_stats=calc_stats,
-        use_pbar=use_pbar,
-        out_no_data_val=out_no_data_val,
-    )
-
-
-def spec_unmix_ucls_node(
-    source: TileNode,
-    endmembers: EndmemberInput,
-    vld_msk: Optional[TileNode] = None,
-    valid_msk_val: int = 1,
-    gain: float = 1,
-    weight: Optional[float] = None,
-    file_format: Optional[str] = None,
-    *,
-    out_no_data_val: float = -9999.0,
-    no_data_val: Optional[float] = None,
-    name: Optional[str] = None,
-) -> TileNode:
-    """
-    Tile-graph node of :func:`spec_unmix_ucls` (unconstrained least-squares
-    unmixing with given endmembers), for chaining in a
-    :class:`~rsgispy.imageprocess.TileGraph`.
-
-    The node outputs ``float32`` blocks with one band per endmember (named
-    after it) and ``out_no_data_val`` as no-data value. Pixels outside
-    ``vld_msk`` (a node whose first band is compared with ``valid_msk_val``),
-    non-finite, equal to the input no-data value (``no_data_val``, by default
-    that of ``source``) or ``<= 0`` in any band are not unmixed. The solver
-    works on the valid pixels of each block together, so when a downstream
-    window filter makes the node also compute a halo, the results can differ
-    from :func:`spec_unmix_ucls` in the last bits.
-
-    :param source: Upstream :class:`~rsgispy.imageprocess.TileNode` with the
-                   endmembers' bands.
-    :param endmembers: Endmembers table or file (bands as rows).
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
-    :param gain: Gain divisor of image and endmembers when ``> 1``
-                 (Default = ``1``).
-    :param weight: Optional Scarth et al. (2010) sum-to-one weight.
-    :param file_format: Optional table format of an endmembers file.
-    :param out_no_data_val: Output no-data value (Default = ``-9999.0``).
-    :param no_data_val: Optional input no-data value.
-    :param name: Optional node name (Default = ``'spec_unmix_ucls'``).
-    :return: :class:`~rsgispy.imageprocess.TileNode`.
-
-    .. code:: python
-
-        from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph
-        from rsgispy.imagespectral.unmixing import (
-            predict_refl_linear_unmixing_node, spec_unmix_ucls_node,
-        )
-
-        img = RasterSource("img.tif")
-        fracs = spec_unmix_ucls_node(img, "endmembers.csv")
-        pred = predict_refl_linear_unmixing_node(fracs, "endmembers.csv")
-        TileGraph([DiskSink(fracs, "fracs.tif"), DiskSink(pred, "pred.tif")]).run()
-    """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
-    return _unmix_node(
-        source,
-        vld_msk,
-        _numpy_ucls_solver,
-        (endmembers, gain, weight, file_format),
-        (valid_msk_val, out_no_data_val, no_data_val),
-        name or "spec_unmix_ucls",
-    )
 
 
 def _scipy_nnls_loop(vld_pxls: np.ndarray, end_t: np.ndarray) -> np.ndarray:
@@ -763,17 +705,152 @@ def _scipy_fcls_solver(
     return out
 
 
+def spec_unmix_ucls(
+    input_img: str,
+    output_img: str,
+    endmembers: EndmemberInput,
+    *,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
+    gain: float = 1.0,
+    weight: Optional[float] = None,
+    file_format: Optional[str] = None,
+    no_data_val: Optional[float] = None,
+    gdalformat: str = "GTIFF",
+    datatype: int = rsgispy.TYPE_32FLOAT,
+    out_no_data_val: Optional[float] = None,
+    calc_stats: bool = True,
+    use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
+) -> None:
+    """
+    Perform unconstrained least-squares (UCLS) linear spectral unmixing using
+    vectorised ``numpy.linalg.lstsq`` (core ``numpy`` only).
+
+    The output has one band per endmember, named after it. Pixels outside
+    ``valid_msk_img``, or that are not valid reflectance (a non-finite value,
+    the input no-data value or a value ``<= 0`` in any band; see the module
+    documentation), are written as ``out_no_data_val`` in every band.
+
+    :param input_img: Path to the input image file.
+    :param output_img: Path to the output abundance image file.
+    :param endmembers: :class:`pandas.DataFrame` (columns = class names,
+                       rows = bands) or file path readable by
+                       :func:`rsgispy.imagespectral.endmembers.read_endmembers_df`.
+    :param valid_msk_img: Optional path to a valid pixel mask image
+                          (Default = ``None``: no mask).
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid pixels
+                          (Default = ``1``).
+    :param gain: Positive divisor of both the image and the endmember spectra,
+                 applied when it is not ``1`` (Default = ``1.0``). It only
+                 changes the abundances through ``weight``.
+    :param weight: Optional Scarth et al. (2010) sum-to-one weight: a
+                   positive value appended to every pixel and endmember
+                   spectrum, so the fit favours fractions summing to one
+                   (larger values enforce it more strongly), in the
+                   gain-divided units (Default = ``None``: no constraint).
+    :param file_format: Optional format override when ``endmembers`` is a file
+                        path (Default = ``None``).
+    :param no_data_val: Input no-data value (Default = ``None``: the image
+                        header's).
+    :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
+    :param datatype: Output ``rsgispy.TYPE_*`` data type
+                     (Default = ``rsgispy.TYPE_32FLOAT``).
+    :param out_no_data_val: Output no-data value (Default = ``None``:
+                            :func:`~rsgispy.imageprocess.default_out_nodata`
+                            of ``datatype``, ``-9999`` for float).
+    :param calc_stats: If ``True``, populate image statistics and pyramids
+                       (Default = ``True``).
+    :param use_pbar: If ``True``, display a tqdm progress bar during processing
+                     (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
+
+    .. code:: python
+
+        import rsgispy.imagespectral.unmixing as su
+
+        su.spec_unmix_ucls(
+            "img.tif", "unmix_ucls.tif", "endmembers.csv",
+            valid_msk_img="mask.tif", weight=1.0,
+        )
+    """
+    # pylint: disable=too-many-arguments,unused-argument
+    _run_windowed_unmixer(input_img, output_img, _numpy_ucls_solver, locals())
+
+
+def spec_unmix_ucls_node(
+    source: TileNode,
+    endmembers: EndmemberInput,
+    *,
+    valid_msk_img: Optional[TileNode] = None,
+    valid_msk_val: int = 1,
+    gain: float = 1.0,
+    weight: Optional[float] = None,
+    file_format: Optional[str] = None,
+    no_data_val: Optional[float] = None,
+    out_dtype: Any = np.float32,
+    out_no_data_val: Optional[float] = None,
+    name: Optional[str] = None,
+) -> TileNode:
+    """
+    Tile-graph node of :func:`spec_unmix_ucls` (unconstrained least-squares
+    unmixing with given endmembers), for chaining in a
+    :class:`~rsgispy.imageprocess.TileGraph`.
+
+    The node outputs one band per endmember (named after it) of type
+    ``out_dtype``, with ``out_no_data_val`` as no-data value. Pixels outside
+    ``valid_msk_img`` (a node whose first band is compared with
+    ``valid_msk_val``), or that are not valid reflectance (input no data:
+    ``no_data_val``, by default that of ``source``), are not unmixed. The
+    solver works on the valid pixels of each block together, so when a
+    downstream window filter makes the node also compute a halo, the results
+    can differ from :func:`spec_unmix_ucls` in the last bits.
+
+    :param source: Upstream :class:`~rsgispy.imageprocess.TileNode` with the
+                   endmembers' bands.
+    :param endmembers: Endmembers table or file (bands as rows).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
+    :param gain: Positive divisor of image and endmembers, applied when it is
+                 not ``1`` (Default = ``1.0``).
+    :param weight: Optional Scarth et al. (2010) sum-to-one weight (see
+                   :func:`spec_unmix_ucls`).
+    :param file_format: Optional table format of an endmembers file.
+    :param no_data_val: Optional input no-data value.
+    :param out_dtype: NumPy output data type (Default = ``numpy.float32``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``out_dtype``, ``-9999`` for float).
+    :param name: Optional node name (Default = ``'spec_unmix_ucls'``).
+    :return: :class:`~rsgispy.imageprocess.TileNode`.
+
+    .. code:: python
+
+        from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph
+        from rsgispy.imagespectral.unmixing import (
+            predict_refl_linear_unmixing_node, spec_unmix_ucls_node,
+        )
+
+        img = RasterSource("img.tif")
+        fracs = spec_unmix_ucls_node(img, "endmembers.csv")
+        pred = predict_refl_linear_unmixing_node(fracs, "endmembers.csv")
+        TileGraph([DiskSink(fracs, "fracs.tif"), DiskSink(pred, "pred.tif")]).run()
+    """
+    # pylint: disable=too-many-arguments,unused-argument
+    return _unmix_node(source, _numpy_ucls_solver, locals(), name or "spec_unmix_ucls")
+
+
 def spec_unmix_nnls_node(
     source: TileNode,
     endmembers: EndmemberInput,
-    vld_msk: Optional[TileNode] = None,
+    *,
+    valid_msk_img: Optional[TileNode] = None,
     valid_msk_val: int = 1,
-    gain: float = 1,
+    gain: float = 1.0,
     weight: Optional[float] = None,
     file_format: Optional[str] = None,
-    *,
-    out_no_data_val: float = -9999.0,
     no_data_val: Optional[float] = None,
+    out_dtype: Any = np.float32,
+    out_no_data_val: Optional[float] = None,
     name: Optional[str] = None,
 ) -> TileNode:
     """
@@ -784,14 +861,17 @@ def spec_unmix_nnls_node(
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode` with the
                    endmembers' bands.
     :param endmembers: Endmembers table or file (bands as rows).
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
-    :param gain: Gain divisor of image and endmembers when ``> 1``
-                 (Default = ``1``).
-    :param weight: Optional Scarth et al. (2010) sum-to-one weight.
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
+    :param gain: Positive divisor of image and endmembers, applied when it is
+                 not ``1`` (Default = ``1.0``).
+    :param weight: Optional Scarth et al. (2010) sum-to-one weight (see
+                   :func:`spec_unmix_ucls`).
     :param file_format: Optional table format of an endmembers file.
-    :param out_no_data_val: Output no-data value (Default = ``-9999.0``).
     :param no_data_val: Optional input no-data value.
+    :param out_dtype: NumPy output data type (Default = ``numpy.float32``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``out_dtype``, ``-9999`` for float).
     :param name: Optional node name (Default = ``'spec_unmix_nnls'``).
     :return: :class:`~rsgispy.imageprocess.TileNode`.
 
@@ -803,126 +883,108 @@ def spec_unmix_nnls_node(
         fracs = spec_unmix_nnls_node(RasterSource("img.tif"), "endmembers.csv")
         TileGraph(DiskSink(fracs, "fracs_nnls.tif")).run()
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    # pylint: disable=too-many-arguments,unused-argument
     rsgispy.check_optional_dep(HAVE_SCIPY, "spec_unmix_nnls_node", "scipy", "unmixing")
-    return _unmix_node(
-        source,
-        vld_msk,
-        _scipy_nnls_solver,
-        (endmembers, gain, weight, file_format),
-        (valid_msk_val, out_no_data_val, no_data_val),
-        name or "spec_unmix_nnls",
-    )
+    return _unmix_node(source, _scipy_nnls_solver, locals(), name or "spec_unmix_nnls")
 
 
 def spec_unmix_nnls(
     input_img: str,
     output_img: str,
     endmembers: EndmemberInput,
+    *,
     valid_msk_img: Optional[str] = None,
     valid_msk_val: int = 1,
-    gain: float = 1,
+    gain: float = 1.0,
     weight: Optional[float] = None,
     file_format: Optional[str] = None,
-    *,
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
-    out_no_data_val: float = -9999.0,
+    datatype: int = rsgispy.TYPE_32FLOAT,
+    out_no_data_val: Optional[float] = None,
     calc_stats: bool = True,
     use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """
-    Perform non-negative least-squares (NNLS) linear
-    spectral unmixing using a batched active-set solver backed by
-    ``scipy.optimize.nnls``.
+    Perform non-negative least-squares (NNLS) linear spectral unmixing using
+    a batched active-set (Lawson–Hanson) solver (requires ``scipy``).
 
-    Pixels are not unmixed, and are written as ``out_no_data_val`` in every
-    band, when they are outside ``valid_msk_img``, or have a non-finite value,
-    the input image's no-data value or a value ``<= 0`` in any band. Values
-    ``<= 0`` are not valid reflectance: they are fill values (0 is a common
-    no-data value) or come from noise and atmospheric over-correction of dark
-    surfaces (e.g. water in the SWIR), and would give unreliable fractions.
-    Clip valid pixels to a small positive value first if they must be unmixed.
-    ``out_no_data_val`` is distinct from ``0``, which is a valid fraction.
+    Inputs, outputs and the valid pixel rule are as for
+    :func:`spec_unmix_ucls`.
 
     :param input_img: Path to the input image file.
-    :param output_img: Path to the output unmixed abundance image file.
+    :param output_img: Path to the output abundance image file.
     :param endmembers: :class:`pandas.DataFrame` (columns = class names,
                        rows = bands) or file path readable by
                        :func:`rsgispy.imagespectral.endmembers.read_endmembers_df`.
-    :param valid_msk_img: Optional path to the valid pixel mask image file
-                          (if ``None``, all finite positive pixels are
-                          unmixed).
-    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid
-                          pixels (Default = ``1``).
-    :param gain: Gain divisor applied to image and endmember spectra when
-                 greater than ``1`` (Default = ``1``).
-    :param weight: Optional Scarth et al. (2010) sum-to-one weight.
-    :param file_format: Optional format override when ``endmembers`` is a
-                        file path (Default = ``None``).
+    :param valid_msk_img: Optional path to a valid pixel mask image.
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid pixels
+                          (Default = ``1``).
+    :param gain: Positive divisor of both the image and the endmember spectra,
+                 applied when it is not ``1`` (Default = ``1.0``).
+    :param weight: Optional Scarth et al. (2010) sum-to-one weight (see
+                   :func:`spec_unmix_ucls`).
+    :param file_format: Optional format override when ``endmembers`` is a file
+                        path (Default = ``None``).
+    :param no_data_val: Input no-data value (Default = ``None``: the image
+                        header's).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: Output no-data value written to every band for
-                            pixels that are not unmixed, and recorded as the
-                            output no-data value (Default = ``-9999.0``).
+    :param datatype: Output ``rsgispy.TYPE_*`` data type
+                     (Default = ``rsgispy.TYPE_32FLOAT``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``datatype``, ``-9999`` for float).
     :param calc_stats: If ``True``, populate image statistics and pyramids
                        (Default = ``True``).
-    :param use_pbar: If ``True``, display a tqdm progress bar during
-                     processing (Default = ``True``).
+    :param use_pbar: If ``True``, display a tqdm progress bar during processing
+                     (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
 
     .. code:: python
 
         import rsgispy.imagespectral.unmixing as su
 
         su.spec_unmix_nnls(
-            "img.tif", "unmix_nnls.tif", "endmembers.csv", "mask.tif", 1
+            "img.tif", "unmix_nnls.tif", "endmembers.csv", valid_msk_img="mask.tif"
         )
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    # pylint: disable=too-many-arguments,unused-argument
     rsgispy.check_optional_dep(HAVE_SCIPY, "spec_unmix_nnls", "scipy", "unmixing")
-    _run_windowed_unmixer(
-        input_img=input_img,
-        valid_msk_img=valid_msk_img,
-        valid_msk_val=valid_msk_val,
-        output_img=output_img,
-        endmembers=endmembers,
-        solver_fn=_scipy_nnls_solver,
-        gdalformat=gdalformat,
-        gain=gain,
-        weight=weight,
-        file_format=file_format,
-        calc_stats=calc_stats,
-        use_pbar=use_pbar,
-        out_no_data_val=out_no_data_val,
-    )
+    _run_windowed_unmixer(input_img, output_img, _scipy_nnls_solver, locals())
 
 
 def spec_unmix_fcls_node(
     source: TileNode,
     endmembers: EndmemberInput,
-    vld_msk: Optional[TileNode] = None,
-    valid_msk_val: int = 1,
-    gain: float = 1,
-    file_format: Optional[str] = None,
     *,
-    out_no_data_val: float = -9999.0,
+    valid_msk_img: Optional[TileNode] = None,
+    valid_msk_val: int = 1,
+    gain: float = 1.0,
+    file_format: Optional[str] = None,
     no_data_val: Optional[float] = None,
+    out_dtype: Any = np.float32,
+    out_no_data_val: Optional[float] = None,
     name: Optional[str] = None,
 ) -> TileNode:
     """
     Tile-graph node of :func:`spec_unmix_fcls` (fully constrained
     least-squares unmixing, non-negative and sum-to-one, with given
     endmembers; requires ``scipy``), with the same outputs as
-    :func:`spec_unmix_ucls_node`.
+    :func:`spec_unmix_ucls_node`. It has no ``weight``: the fractions sum
+    to one exactly.
 
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode` with the
                    endmembers' bands.
     :param endmembers: Endmembers table or file (bands as rows).
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
-    :param gain: Gain divisor of image and endmembers when ``> 1``
-                 (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
+    :param gain: Positive divisor of image and endmembers, applied when it is
+                 not ``1`` (Default = ``1.0``).
     :param file_format: Optional table format of an endmembers file.
-    :param out_no_data_val: Output no-data value (Default = ``-9999.0``).
     :param no_data_val: Optional input no-data value.
+    :param out_dtype: NumPy output data type (Default = ``numpy.float32``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``out_dtype``, ``-9999`` for float).
     :param name: Optional node name (Default = ``'spec_unmix_fcls'``).
     :return: :class:`~rsgispy.imageprocess.TileNode`.
 
@@ -933,127 +995,209 @@ def spec_unmix_fcls_node(
         from rsgispy.imageutils.masking import gen_valid_mask_node
 
         img = RasterSource("img.tif")
-        fracs = spec_unmix_fcls_node(img, "endmembers.csv", gen_valid_mask_node(img))
+        fracs = spec_unmix_fcls_node(
+            img, "endmembers.csv", valid_msk_img=gen_valid_mask_node(img)
+        )
         TileGraph(DiskSink(fracs, "fracs_fcls.tif")).run()
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    # pylint: disable=too-many-arguments,unused-argument
     rsgispy.check_optional_dep(HAVE_SCIPY, "spec_unmix_fcls_node", "scipy", "unmixing")
-    return _unmix_node(
-        source,
-        vld_msk,
-        _scipy_fcls_solver,
-        (endmembers, gain, None, file_format),
-        (valid_msk_val, out_no_data_val, no_data_val),
-        name or "spec_unmix_fcls",
-    )
+    params = dict(locals(), weight=None)
+    return _unmix_node(source, _scipy_fcls_solver, params, name or "spec_unmix_fcls")
 
 
 def spec_unmix_fcls(
     input_img: str,
     output_img: str,
     endmembers: EndmemberInput,
+    *,
     valid_msk_img: Optional[str] = None,
     valid_msk_val: int = 1,
-    gain: float = 1,
+    gain: float = 1.0,
     file_format: Optional[str] = None,
-    *,
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
-    out_no_data_val: float = -9999.0,
+    datatype: int = rsgispy.TYPE_32FLOAT,
+    out_no_data_val: Optional[float] = None,
     calc_stats: bool = True,
     use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """
-    Perform fully constrained least-squares (FCLS:
-    non-negative and sum-to-one) linear spectral unmixing using a
-    batched affine-nullspace active-set solver with ``scipy.optimize.nnls``
-    fallback.
+    Perform fully constrained least-squares (FCLS: non-negative and
+    sum-to-one) linear spectral unmixing using a batched affine-nullspace
+    active-set solver with a ``scipy.optimize.nnls`` (Heinz–Chang) fallback
+    (requires ``scipy``).
 
-    Pixels are not unmixed, and are written as ``out_no_data_val`` in every
-    band, when they are outside ``valid_msk_img``, or have a non-finite value,
-    the input image's no-data value or a value ``<= 0`` in any band. Values
-    ``<= 0`` are not valid reflectance: they are fill values (0 is a common
-    no-data value) or come from noise and atmospheric over-correction of dark
-    surfaces (e.g. water in the SWIR), and would give unreliable fractions.
-    Clip valid pixels to a small positive value first if they must be unmixed.
-    ``out_no_data_val`` is distinct from ``0``, which is a valid fraction.
+    Inputs, outputs and the valid pixel rule are as for
+    :func:`spec_unmix_ucls`. There is no ``weight``: the fractions sum to one
+    exactly.
 
     :param input_img: Path to the input image file.
-    :param output_img: Path to the output unmixed abundance image file.
+    :param output_img: Path to the output abundance image file.
     :param endmembers: :class:`pandas.DataFrame` (columns = class names,
                        rows = bands) or file path readable by
                        :func:`rsgispy.imagespectral.endmembers.read_endmembers_df`.
-    :param valid_msk_img: Optional path to the valid pixel mask image file
-                          (if ``None``, all finite positive pixels are
-                          unmixed).
-    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid
-                          pixels (Default = ``1``).
-    :param gain: Gain divisor applied to image and endmember spectra when
-                 greater than ``1`` (Default = ``1``).
-    :param file_format: Optional format override when ``endmembers`` is a
-                        file path (Default = ``None``).
+    :param valid_msk_img: Optional path to a valid pixel mask image.
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` marking valid pixels
+                          (Default = ``1``).
+    :param gain: Positive divisor of both the image and the endmember spectra,
+                 applied when it is not ``1`` (Default = ``1.0``).
+    :param file_format: Optional format override when ``endmembers`` is a file
+                        path (Default = ``None``).
+    :param no_data_val: Input no-data value (Default = ``None``: the image
+                        header's).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: Output no-data value written to every band for
-                            pixels that are not unmixed, and recorded as the
-                            output no-data value (Default = ``-9999.0``).
+    :param datatype: Output ``rsgispy.TYPE_*`` data type
+                     (Default = ``rsgispy.TYPE_32FLOAT``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``datatype``, ``-9999`` for float).
     :param calc_stats: If ``True``, populate image statistics and pyramids
                        (Default = ``True``).
-    :param use_pbar: If ``True``, display a tqdm progress bar during
-                     processing (Default = ``True``).
+    :param use_pbar: If ``True``, display a tqdm progress bar during processing
+                     (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
 
     .. code:: python
 
         import rsgispy.imagespectral.unmixing as su
 
         su.spec_unmix_fcls(
-            "img.tif", "unmix_fcls.tif", "endmembers.csv", "mask.tif", 1
+            "img.tif", "unmix_fcls.tif", "endmembers.csv", valid_msk_img="mask.tif"
         )
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    # pylint: disable=too-many-arguments,unused-argument
     rsgispy.check_optional_dep(HAVE_SCIPY, "spec_unmix_fcls", "scipy", "unmixing")
     _run_windowed_unmixer(
-        input_img=input_img,
-        valid_msk_img=valid_msk_img,
-        valid_msk_val=valid_msk_val,
-        output_img=output_img,
-        endmembers=endmembers,
-        solver_fn=_scipy_fcls_solver,
-        gdalformat=gdalformat,
-        gain=gain,
-        weight=None,
-        file_format=file_format,
-        calc_stats=calc_stats,
-        use_pbar=use_pbar,
-        out_no_data_val=out_no_data_val,
+        input_img, output_img, _scipy_fcls_solver, dict(locals(), weight=None)
     )
+
+
+class _RescaleNode(TileNode):
+    """Clamp negative abundances to 0 and normalise them to sum to 1."""
+
+    def __init__(
+        self,
+        source: TileNode,
+        out_dtype: Any,
+        out_nd: float,
+        *,
+        band_nodata: Optional[Sequence[Optional[float]]] = None,
+        no_data_val: Optional[float] = None,
+        name: Optional[str] = None,
+    ) -> None:
+        super().__init__(inputs=(source,), name=name or "rescale_unmixing_results")
+        self.out_dtype = np.dtype(out_dtype)
+        self.out_nd = out_nd
+        self.band_nodata = list(band_nodata) if band_nodata is not None else None
+        self.no_data_val = no_data_val
+        self._nodatavals: List[Optional[float]] = []
+
+    def infer_meta(self, inputs: Sequence[NodeMeta]) -> NodeMeta:
+        n_bands = int(inputs[0].n_bands or 0)
+        self._nodatavals = (
+            list(self.band_nodata)
+            if self.band_nodata is not None
+            else _band_nodata(self.no_data_val, inputs[0].nodata, n_bands)
+        )
+        return inputs[0].replace(dtype=self.out_dtype, nodata=self.out_nd)
+
+    def evaluate(
+        self,
+        inputs: Sequence[TileTensor],
+        halo_y: int,
+        halo_x: int,
+        ctx: TileContext,
+        state: Any = None,
+    ) -> TileTensor:
+        aligned = inputs[0].crop(halo_y, halo_x)
+        blk = np.asarray(aligned.data, dtype=np.float64)
+        n_bands, win_h, win_w = (int(v) for v in blk.shape)
+        flat = np.moveaxis(blk, 0, -1).reshape(-1, n_bands)
+        vld = _valid_pxls(flat, self._nodatavals)
+        flat = np.where(flat < 0.0, 0.0, flat)
+        band_sum = np.sum(flat, axis=1)
+        vld &= np.isfinite(band_sum) & (band_sum > 0.0)
+        out_flat = np.zeros_like(flat)
+        out_flat[vld] = flat[vld] / band_sum[vld, np.newaxis]
+        return aligned.with_data(
+            _cast_out(out_flat, vld, win_h, win_w, self.out_dtype, self.out_nd)
+        )
+
+
+def rescale_unmixing_results_node(
+    source: TileNode,
+    *,
+    no_data_val: Optional[float] = None,
+    out_dtype: Any = np.float32,
+    out_no_data_val: Optional[float] = None,
+    name: Optional[str] = None,
+) -> TileNode:
+    """
+    Tile-graph node of :func:`rescale_unmixing_results`: negative abundances
+    of ``source`` are set to zero and each pixel's abundances normalised to
+    sum to ``1``. The band names are kept.
+
+    :param source: Upstream abundance :class:`~rsgispy.imageprocess.TileNode`
+                   (e.g. an unmixing node).
+    :param no_data_val: Optional abundance no-data value (Default = ``None``:
+                        that of ``source``).
+    :param out_dtype: NumPy output data type (Default = ``numpy.float32``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``out_dtype``, ``-9999`` for float).
+    :param name: Optional node name (Default = ``'rescale_unmixing_results'``).
+    :return: :class:`~rsgispy.imageprocess.TileNode`.
+
+    .. code:: python
+
+        from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph
+        from rsgispy.imagespectral.unmixing import (
+            rescale_unmixing_results_node, spec_unmix_ucls_node,
+        )
+
+        fracs = spec_unmix_ucls_node(RasterSource("img.tif"), "endmembers.csv")
+        TileGraph(DiskSink(rescale_unmixing_results_node(fracs), "fracs.tif")).run()
+    """
+    out_nd = _check_out_no_data_val(out_no_data_val, out_dtype)
+    return _RescaleNode(source, out_dtype, out_nd, no_data_val=no_data_val, name=name)
 
 
 def rescale_unmixing_results(
     input_img: str,
     output_img: str,
     *,
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
-    out_no_data_val: float = -9999.0,
+    datatype: int = rsgispy.TYPE_32FLOAT,
+    out_no_data_val: Optional[float] = None,
     calc_stats: bool = True,
     use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """
     Clamp negative abundances to zero and normalise each pixel's abundances
     so they sum to ``1.0`` across bands.
 
-    Pixels that are no data in ``input_img`` (its no-data value or a
-    non-finite value in any band) and pixels with no positive abundance,
-    which cannot be normalised, are written as ``out_no_data_val``.
+    Pixels that are no data in ``input_img`` (``no_data_val``, by default its
+    header value, or a non-finite value in any band) and pixels with no
+    positive abundance, which cannot be normalised, are written as
+    ``out_no_data_val``. The band names are kept.
 
     :param input_img: Path to the input unmixed abundance image file.
     :param output_img: Path to the output rescaled abundance image file.
+    :param no_data_val: Abundance no-data value (Default = ``None``: the
+                        header value).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: Output no-data value, also recorded in the output
-                            (Default = ``-9999.0``; ``0`` is a valid
-                            abundance).
+    :param datatype: Output ``rsgispy.TYPE_*`` data type
+                     (Default = ``rsgispy.TYPE_32FLOAT``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``datatype``, ``-9999`` for float;
+                            ``0`` is a valid abundance).
     :param calc_stats: If ``True``, populate image statistics and pyramids
                        (Default = ``True``).
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
                      (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
 
     .. code:: python
 
@@ -1061,45 +1205,35 @@ def rescale_unmixing_results(
 
         su.rescale_unmixing_results("unmix_ucls.tif", "unmix_rescaled.tif")
     """
-    # pylint: disable=too-many-arguments,too-many-locals
+    # pylint: disable=too-many-arguments
     ensure_file_exists(input_img, "Input image")
-    out_nd = _check_out_no_data_val(out_no_data_val)
-
-    with ExitStack() as stack:
-        src = stack.enter_context(rasterio.open(input_img, "r"))
-        dst = create_output_from_dataset(
-            stack=stack,
-            src=src,
-            output_img=output_img,
-            gdalformat=gdalformat,
-            out_rio_dtype="float32",
-            count=src.count,
+    _, out_np_dtype = _out_dtypes(datatype)
+    out_nd = _check_out_no_data_val(out_no_data_val, out_np_dtype)
+    with rasterio.open(input_img, "r") as src:
+        nodatavals = (
+            [no_data_val] * src.count if no_data_val is not None else list(src.nodatavals)
         )
-        dst.nodata = out_nd
-
-        for win in iter_dataset_windows(src.height, src.width, use_pbar=use_pbar):
-            win_h = int(win.height)
-            win_w = int(win.width)
-            blk = src.read(window=win).astype(np.float64, copy=True)
-            flat = np.moveaxis(blk, 0, -1).reshape(-1, src.count)
-            vld = _valid_pxls(flat, src.nodatavals)
-            flat = np.where(flat < 0.0, 0.0, flat)
-            band_sum = np.sum(flat, axis=1)
-            vld &= np.isfinite(band_sum) & (band_sum > 0.0)
-            out_flat = np.full(flat.shape, out_nd, dtype=np.float32)
-            out_flat[vld] = flat[vld] / band_sum[vld, np.newaxis]
-            out_blk = np.moveaxis(
-                out_flat.reshape((win_h, win_w, src.count)), -1, 0
-            )
-            dst.write(out_blk, window=win)
-
-    if calc_stats:
-        pop_img_stats(
-            output_img,
-            no_data_val=out_nd,
-            calc_pyramids=True,
-            use_pbar=use_pbar,
-        )
+        band_names = [
+            d if d else f"Band_{i + 1}" for i, d in enumerate(src.descriptions)
+        ]
+        grid = compute_spatial_intersection({input_img: src})
+    node = _RescaleNode(
+        _grid_sources([input_img], grid, [None], [np.float64])[0],
+        out_np_dtype,
+        out_nd,
+        band_nodata=nodatavals,
+    )
+    sink = WrapperDiskSink(
+        node,
+        output_img,
+        gdalformat=gdalformat,
+        datatype=datatype,
+        nodata=out_nd,
+        band_names=band_names,
+        calc_stats=calc_stats,
+        creation_opts=creation_opts,
+    )
+    run_wrapper_graph(sink, use_pbar=use_pbar)
 
 
 def _predict_refl_endmembers(
@@ -1111,7 +1245,7 @@ def _predict_refl_endmembers(
 
 
 class _PredictReflNode(TileNode):
-    """Predicted reflectance ``coefs @ endmembers`` (``float32`` blocks)."""
+    """Predicted reflectance ``coefs @ endmembers``."""
 
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
 
@@ -1120,7 +1254,7 @@ class _PredictReflNode(TileNode):
         source: TileNode,
         endmembers_arr: np.ndarray,
         band_names: Sequence[str],
-        out_nd: float,
+        out: Tuple[Any, float],
         *,
         band_nodata: Optional[Sequence[Optional[float]]] = None,
         no_data_val: Optional[float] = None,
@@ -1129,7 +1263,7 @@ class _PredictReflNode(TileNode):
         super().__init__(inputs=(source,), name=name or "predict_refl_linear_unmixing")
         self.endmembers_arr = endmembers_arr
         self.band_names = [str(n) for n in band_names]
-        self.out_nd = out_nd
+        self.out_dtype, self.out_nd = np.dtype(out[0]), out[1]
         self.band_nodata = list(band_nodata) if band_nodata is not None else None
         self.no_data_val = no_data_val
         self._nodatavals: List[Optional[float]] = []
@@ -1142,15 +1276,15 @@ class _PredictReflNode(TileNode):
                 f"Unmixing input of {self.label} has {n_in} bands, but "
                 f"endmembers define {m}."
             )
-        if self.band_nodata is not None:
-            self._nodatavals = list(self.band_nodata)
-        else:
-            nodata = self.no_data_val if self.no_data_val is not None else inputs[0].nodata
-            self._nodatavals = [nodata] * m
+        self._nodatavals = (
+            list(self.band_nodata)
+            if self.band_nodata is not None
+            else _band_nodata(self.no_data_val, inputs[0].nodata, m)
+        )
         return NodeMeta(
             n_bands=int(self.endmembers_arr.shape[1]),
             band_names=tuple(self.band_names),
-            dtype=np.float32,
+            dtype=self.out_dtype,
             nodata=self.out_nd,
         )
 
@@ -1168,35 +1302,40 @@ class _PredictReflNode(TileNode):
         win_h, win_w = int(blk.shape[1]), int(blk.shape[2])
         coefs_flat = np.moveaxis(blk, 0, -1).reshape(-1, m)
         vld = _valid_pxls(coefs_flat, self._nodatavals)
-        pred_flat = np.full((coefs_flat.shape[0], n_bands), self.out_nd, dtype=np.float32)
+        pred_flat = np.zeros((coefs_flat.shape[0], n_bands), dtype=np.float64)
         pred_flat[vld] = coefs_flat[vld] @ self.endmembers_arr
-        out_blk = np.moveaxis(pred_flat.reshape((win_h, win_w, n_bands)), -1, 0)
-        return aligned.with_data(out_blk)
+        return aligned.with_data(
+            _cast_out(pred_flat, vld, win_h, win_w, self.out_dtype, self.out_nd)
+        )
 
 
 def predict_refl_linear_unmixing_node(
     source: TileNode,
     endmembers: EndmemberInput,
-    file_format: Optional[str] = None,
     *,
-    out_no_data_val: float = -9999.0,
+    file_format: Optional[str] = None,
     no_data_val: Optional[float] = None,
+    out_dtype: Any = np.float32,
+    out_no_data_val: Optional[float] = None,
     name: Optional[str] = None,
 ) -> TileNode:
     """
     Tile-graph node of :func:`predict_refl_linear_unmixing`: the reflectance
     predicted from the abundances in the first ``n_endmembers`` bands of
-    ``source`` (e.g. an unmixing node) and the endmembers, one ``float32``
-    band per endmember band (named after the table's rows). Pixels where a
-    coefficient is non-finite or no data (``no_data_val``, by default that of
-    ``source``) are set to ``out_no_data_val``.
+    ``source`` (e.g. an unmixing node) and the endmembers, in the units of
+    the endmember table, one band per endmember band (named after the
+    table's rows). Pixels where a coefficient is non-finite or no data
+    (``no_data_val``, by default that of ``source``) are set to
+    ``out_no_data_val``.
 
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode` with the
                    abundances.
     :param endmembers: Endmembers table or file (bands as rows).
     :param file_format: Optional table format of an endmembers file.
-    :param out_no_data_val: Output no-data value (Default = ``-9999.0``).
     :param no_data_val: Optional no-data value of the abundances.
+    :param out_dtype: NumPy output data type (Default = ``numpy.float32``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``out_dtype``, ``-9999`` for float).
     :param name: Optional node name
                  (Default = ``'predict_refl_linear_unmixing'``).
     :return: :class:`~rsgispy.imageprocess.TileNode`.
@@ -1212,47 +1351,62 @@ def predict_refl_linear_unmixing_node(
         pred = predict_refl_linear_unmixing_node(fracs, "endmembers.csv")
         TileGraph(DiskSink(pred, "pred_refl.tif")).run()
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
-    out_nd = _check_out_no_data_val(out_no_data_val)
+    # pylint: disable=too-many-arguments
+    out_nd = _check_out_no_data_val(out_no_data_val, out_dtype)
     endmembers_arr, band_names = _predict_refl_endmembers(endmembers, file_format)
     return _PredictReflNode(
-        source, endmembers_arr, band_names, out_nd, no_data_val=no_data_val, name=name
+        source,
+        endmembers_arr,
+        band_names,
+        (out_dtype, out_nd),
+        no_data_val=no_data_val,
+        name=name,
     )
 
 
 def predict_refl_linear_unmixing(
-    in_unmix_coefs_img: str,
+    unmix_img: str,
     output_img: str,
     endmembers: EndmemberInput,
-    file_format: Optional[str] = None,
     *,
+    file_format: Optional[str] = None,
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
-    out_no_data_val: float = -9999.0,
+    datatype: int = rsgispy.TYPE_32FLOAT,
+    out_no_data_val: Optional[float] = None,
     calc_stats: bool = True,
     use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """
-    Predict per-band reflectance values from unmixed abundance coefficients and
-    an endmembers :class:`pandas.DataFrame` (or file path).
+    Predict per-band reflectance values, in the units of the endmember table,
+    from unmixed abundances and an endmembers :class:`pandas.DataFrame` (or
+    file path).
 
-    Pixels that are no data in ``in_unmix_coefs_img`` (its no-data value or a
-    non-finite value in any coefficient band, e.g. pixels the unmixing
-    skipped) are written as ``out_no_data_val``.
+    Pixels that are no data in ``unmix_img`` (``no_data_val``, by default its
+    header value, or a non-finite value in any abundance band, e.g. pixels
+    the unmixing skipped) are written as ``out_no_data_val``.
 
-    :param in_unmix_coefs_img: Path to the input abundance coefficients image.
+    :param unmix_img: Path to the input abundance image (the first
+                      ``n_endmembers`` bands are used).
     :param output_img: Path to the output predicted reflectance image.
     :param endmembers: :class:`pandas.DataFrame` (columns = class names,
                        rows = bands) or file path readable by
                        :func:`rsgispy.imagespectral.endmembers.read_endmembers_df`.
     :param file_format: Optional format override when ``endmembers`` is a file
                         path (Default = ``None``).
+    :param no_data_val: Abundance no-data value (Default = ``None``: the
+                        header value).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: Output no-data value, also recorded in the output
-                            (Default = ``-9999.0``).
+    :param datatype: Output ``rsgispy.TYPE_*`` data type
+                     (Default = ``rsgispy.TYPE_32FLOAT``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``datatype``, ``-9999`` for float).
     :param calc_stats: If ``True``, populate image statistics and pyramids
                        (Default = ``True``).
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
                      (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
 
     .. code:: python
 
@@ -1262,73 +1416,247 @@ def predict_refl_linear_unmixing(
             "unmix.tif", "pred_refl.tif", "endmembers.csv"
         )
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    ensure_file_exists(in_unmix_coefs_img, "Input unmixing coefficients image")
-    out_nd = _check_out_no_data_val(out_no_data_val)
+    # pylint: disable=too-many-arguments,too-many-locals
+    ensure_file_exists(unmix_img, "Input unmixing image")
+    _, out_np_dtype = _out_dtypes(datatype)
+    out_nd = _check_out_no_data_val(out_no_data_val, out_np_dtype)
     endmembers_arr, band_names = _predict_refl_endmembers(endmembers, file_format)
     m = int(endmembers_arr.shape[0])
-    with rasterio.open(in_unmix_coefs_img, "r") as src:
+    with rasterio.open(unmix_img, "r") as src:
         if src.count < m:
             raise rsgispy.RSGISPyException(
-                f"Unmixing image '{in_unmix_coefs_img}' has {src.count} bands, "
+                f"Unmixing image '{unmix_img}' has {src.count} bands, "
                 f"but endmembers define {m}."
             )
-        nodatavals = list(src.nodatavals)[:m]
+        nodatavals = (
+            [no_data_val] * m if no_data_val is not None else list(src.nodatavals)[:m]
+        )
+        grid = compute_spatial_intersection({unmix_img: src})
     node = _PredictReflNode(
-        RasterSource(in_unmix_coefs_img, bands=list(range(1, m + 1))),
+        _grid_sources([unmix_img], grid, [list(range(1, m + 1))], [np.float64])[0],
         endmembers_arr,
         band_names,
-        out_nd,
+        (out_np_dtype, out_nd),
         band_nodata=nodatavals,
     )
     sink = WrapperDiskSink(
         node,
         output_img,
         gdalformat=gdalformat,
-        datatype=rsgispy.TYPE_32FLOAT,
+        datatype=datatype,
         nodata=out_nd,
         band_names=band_names,
         calc_stats=calc_stats,
+        creation_opts=creation_opts,
     )
     run_wrapper_graph(sink, use_pbar=use_pbar)
 
 
+#: Output bands of :func:`calc_unmixing_rmse_residual_err`.
+_ERR_BAND_NAMES = ("RMSE", "RMSPE", "Residual")
+
+
+def _unmix_errors(
+    obs: np.ndarray, coefs: np.ndarray, endmembers_arr: np.ndarray
+) -> np.ndarray:
+    """
+    ``(n_pxls, 3)`` RMSE, RMSPE (%) and mean absolute residual of the
+    observed spectra ``obs`` (all ``> 0``) against ``coefs @ endmembers_arr``.
+    """
+    diff = obs - coefs @ endmembers_arr
+    n_bands = float(obs.shape[1])
+    rmse = np.sqrt(np.sum(diff * diff, axis=1) / n_bands)
+    rel = diff / obs
+    rmspe = np.sqrt(np.sum(rel * rel, axis=1) / n_bands) * 100.0
+    residual = np.sum(np.abs(diff), axis=1) / n_bands
+    return np.stack([rmse, rmspe, residual], axis=-1)
+
+
+class _UnmixErrNode(TileNode):
+    """RMSE, RMSPE and mean absolute residual of an unmixing (3 bands)."""
+
+    # pylint: disable=too-many-arguments
+
+    def __init__(
+        self,
+        inputs: Sequence[TileNode],
+        endmembers_arr: np.ndarray,
+        out: Tuple[Any, float],
+        *,
+        band_nodata: Optional[Tuple[Sequence[Optional[float]], Sequence[Optional[float]]]] = None,
+        no_data_val: Optional[float] = None,
+        name: Optional[str] = None,
+    ) -> None:
+        super().__init__(inputs=tuple(inputs), name=name or "calc_unmixing_rmse_residual_err")
+        self.endmembers_arr = endmembers_arr
+        self.out_dtype, self.out_nd = np.dtype(out[0]), out[1]
+        self.band_nodata = band_nodata
+        self.no_data_val = no_data_val
+        self._nodatavals: Tuple[List[Optional[float]], List[Optional[float]]] = ([], [])
+
+    def infer_meta(self, inputs: Sequence[NodeMeta]) -> NodeMeta:
+        m, n_bands = (int(v) for v in self.endmembers_arr.shape)
+        n_img, n_unmix = inputs[0].n_bands, inputs[1].n_bands
+        if n_img is not None and int(n_img) != n_bands:
+            raise rsgispy.RSGISPyException(
+                f"Reflectance input of {self.label} has {n_img} bands, expected "
+                f"{n_bands}."
+            )
+        if n_unmix is not None and int(n_unmix) < m:
+            raise rsgispy.RSGISPyException(
+                f"Unmixing input of {self.label} has {n_unmix} bands, expected at "
+                f"least {m}."
+            )
+        if self.band_nodata is not None:
+            self._nodatavals = (list(self.band_nodata[0]), list(self.band_nodata[1]))
+        else:
+            self._nodatavals = (
+                _band_nodata(self.no_data_val, inputs[0].nodata, n_bands),
+                _band_nodata(None, inputs[1].nodata, m),
+            )
+        return NodeMeta(
+            n_bands=3, band_names=_ERR_BAND_NAMES, dtype=self.out_dtype, nodata=self.out_nd
+        )
+
+    def evaluate(
+        self,
+        inputs: Sequence[TileTensor],
+        halo_y: int,
+        halo_x: int,
+        ctx: TileContext,
+        state: Any = None,
+    ) -> TileTensor:
+        aligned = [t.crop(halo_y, halo_x) for t in inputs]
+        m, n_bands = (int(v) for v in self.endmembers_arr.shape)
+        obs = np.asarray(aligned[0].data, dtype=np.float64)
+        win_h, win_w = int(obs.shape[1]), int(obs.shape[2])
+        obs_flat = np.moveaxis(obs, 0, -1).reshape(-1, n_bands)
+        coefs = np.asarray(aligned[1].data[:m], dtype=np.float64)
+        coef_flat = np.moveaxis(coefs, 0, -1).reshape(-1, m)
+        vld = _valid_refl_pxls(obs_flat, self._nodatavals[0]) & _valid_pxls(
+            coef_flat, self._nodatavals[1]
+        )
+        out_flat = np.zeros((obs_flat.shape[0], 3), dtype=np.float64)
+        if np.any(vld):
+            out_flat[vld] = _unmix_errors(
+                obs_flat[vld], coef_flat[vld], self.endmembers_arr
+            )
+        return aligned[0].with_data(
+            _cast_out(out_flat, vld, win_h, win_w, self.out_dtype, self.out_nd)
+        )
+
+
+def calc_unmixing_rmse_residual_err_node(
+    source: TileNode,
+    unmix: TileNode,
+    endmembers: EndmemberInput,
+    *,
+    file_format: Optional[str] = None,
+    no_data_val: Optional[float] = None,
+    out_dtype: Any = np.float32,
+    out_no_data_val: Optional[float] = None,
+    name: Optional[str] = None,
+) -> TileNode:
+    """
+    Tile-graph node of :func:`calc_unmixing_rmse_residual_err`: the
+    ``RMSE``, ``RMSPE`` and ``Residual`` bands of the reflectance ``source``
+    against the reflectance predicted from the abundances ``unmix`` (e.g. an
+    unmixing node; its first ``n_endmembers`` bands are used).
+
+    :param source: Reflectance :class:`~rsgispy.imageprocess.TileNode`, in
+                   the units of the endmember table.
+    :param unmix: Abundance :class:`~rsgispy.imageprocess.TileNode` (its
+                  no-data value is taken from its metadata).
+    :param endmembers: Endmembers table or file (bands as rows).
+    :param file_format: Optional table format of an endmembers file.
+    :param no_data_val: Optional reflectance no-data value (Default = ``None``:
+                        that of ``source``).
+    :param out_dtype: NumPy output data type (Default = ``numpy.float32``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``out_dtype``, ``-9999`` for float).
+    :param name: Optional node name
+                 (Default = ``'calc_unmixing_rmse_residual_err'``).
+    :return: :class:`~rsgispy.imageprocess.TileNode`.
+
+    .. code:: python
+
+        from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph
+        from rsgispy.imagespectral.unmixing import (
+            calc_unmixing_rmse_residual_err_node, spec_unmix_fcls_node,
+        )
+
+        img = RasterSource("img.tif")
+        fracs = spec_unmix_fcls_node(img, "endmembers.csv")
+        err = calc_unmixing_rmse_residual_err_node(img, fracs, "endmembers.csv")
+        TileGraph([DiskSink(fracs, "fracs.tif"), DiskSink(err, "err.tif")]).run()
+    """
+    # pylint: disable=too-many-arguments
+    out_nd = _check_out_no_data_val(out_no_data_val, out_dtype)
+    _, _, _, endmembers_arr = prepare_endmembers_array(endmembers, file_format=file_format)
+    return _UnmixErrNode(
+        [source, unmix], endmembers_arr, (out_dtype, out_nd), no_data_val=no_data_val,
+        name=name,
+    )
+
+
 def calc_unmixing_rmse_residual_err(
     input_img: str,
-    input_unmix_img: str,
+    unmix_img: str,
     output_img: str,
     endmembers: EndmemberInput,
-    file_format: Optional[str] = None,
     *,
+    file_format: Optional[str] = None,
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
-    out_no_data_val: float = -9999.0,
+    datatype: int = rsgispy.TYPE_32FLOAT,
+    out_no_data_val: Optional[float] = None,
     calc_stats: bool = True,
     use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """
-    Calculate linear unmixing prediction RMSE, RMSPE, and mean absolute residual
-    error against the original reference image.
+    Calculate the error of a linear unmixing against the original image.
 
-    Output bands are: Band 1 ``RMSE``, Band 2 ``RMSPE`` (percentage), and
-    Band 3 ``Residual``. Pixels that are zero in every band or no data in
-    ``input_img``, or no data in ``input_unmix_img`` (e.g. pixels the
-    unmixing skipped), are written as ``out_no_data_val``.
+    For each pixel, with :math:`r_b` the observed and :math:`\\hat{r}_b` the
+    predicted reflectance (abundances times endmembers) of band :math:`b`
+    out of :math:`n`, the three output bands are:
+
+    * ``RMSE`` :math:`= \\sqrt{\\frac{1}{n} \\sum_b (r_b - \\hat{r}_b)^2}`, in
+      the units of the image (and endmember table);
+    * ``RMSPE`` :math:`= 100 \\sqrt{\\frac{1}{n} \\sum_b ((r_b - \\hat{r}_b) /
+      r_b)^2}`, the root mean square of the errors as a percentage of the
+      observed value of each band;
+    * ``Residual`` :math:`= \\frac{1}{n} \\sum_b |r_b - \\hat{r}_b|`, the mean
+      absolute residual.
+
+    Pixels that are not valid reflectance in ``input_img`` (a non-finite
+    value, the no-data value or a value ``<= 0`` in any band, as for the
+    unmixing functions), or no data in ``unmix_img`` (e.g. pixels the
+    unmixing skipped), are written as ``out_no_data_val``. The band names
+    are always set.
 
     :param input_img: Path to the original reference reflectance image file.
-    :param input_unmix_img: Path to the unmixed abundance coefficients image.
+    :param unmix_img: Path to the abundance image (the first ``n_endmembers``
+                      bands are used; its header no-data value is used).
     :param output_img: Path to the 3-band output error image file.
     :param endmembers: :class:`pandas.DataFrame` (columns = class names,
                        rows = bands) or file path readable by
                        :func:`rsgispy.imagespectral.endmembers.read_endmembers_df`.
     :param file_format: Optional format override when ``endmembers`` is a file
                         path (Default = ``None``).
+    :param no_data_val: No-data value of ``input_img`` (Default = ``None``:
+                        the header value).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: Output no-data value, also recorded in the output
-                            (Default = ``-9999.0``; ``0`` is a valid error).
-    :param calc_stats: If ``True``, assign band names and calculate image
-                       statistics and pyramids (Default = ``True``).
+    :param datatype: Output ``rsgispy.TYPE_*`` data type
+                     (Default = ``rsgispy.TYPE_32FLOAT``).
+    :param out_no_data_val: Output no-data value (Default = ``None``: the
+                            default for ``datatype``, ``-9999`` for float;
+                            ``0`` is a valid error).
+    :param calc_stats: If ``True``, calculate image statistics and pyramids
+                       (Default = ``True``).
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
                      (Default = ``True``).
+    :param creation_opts: Optional GDAL creation options.
 
     .. code:: python
 
@@ -1338,20 +1666,17 @@ def calc_unmixing_rmse_residual_err(
             "s2_refl.tif", "unmix.tif", "unmix_err.tif", "endmembers.csv"
         )
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    out_nd = _check_out_no_data_val(out_no_data_val)
+    # pylint: disable=too-many-arguments,too-many-locals
+    _, out_np_dtype = _out_dtypes(datatype)
+    out_nd = _check_out_no_data_val(out_no_data_val, out_np_dtype)
     _, m, n_bands, endmembers_arr = prepare_endmembers_array(
         endmembers, file_format=file_format
     )
-
     with ExitStack() as stack:
-        datasets, paths = open_multi_image_datasets(
-            stack, [input_img, input_unmix_img]
-        )
+        datasets, paths = open_multi_image_datasets(stack, [input_img, unmix_img])
         src_orig = datasets[paths[0]]
-        src_unmix = datasets[paths[1]]
+        src_unmix = datasets[paths[-1]]
         grid = compute_spatial_intersection(datasets)
-
         if src_orig.count != n_bands:
             raise rsgispy.RSGISPyException(
                 f"Input image '{input_img}' has {src_orig.count} bands, "
@@ -1359,91 +1684,32 @@ def calc_unmixing_rmse_residual_err(
             )
         if src_unmix.count < m:
             raise rsgispy.RSGISPyException(
-                f"Unmixed image '{input_unmix_img}' has {src_unmix.count} bands, "
+                f"Unmixed image '{unmix_img}' has {src_unmix.count} bands, "
                 f"expected at least {m}."
             )
-
-        dst = open_output_dataset(
-            stack=stack,
-            output_img=output_img,
-            gdalformat=gdalformat,
-            out_rio_dtype="float32",
-            grid=grid,
-            count=3,
+        img_nd = (
+            [no_data_val] * n_bands
+            if no_data_val is not None
+            else list(src_orig.nodatavals)
         )
-        dst.nodata = out_nd
-
-        orig_xoff, orig_yoff = grid.offsets[paths[0]]
-        unmix_xoff, unmix_yoff = grid.offsets[paths[1]]
-
-        for win in iter_dataset_windows(
-            grid.height, grid.width, use_pbar=use_pbar
-        ):
-            win_h = int(win.height)
-            win_w = int(win.width)
-            orig_win = Window(
-                int(win.col_off) + orig_xoff,
-                int(win.row_off) + orig_yoff,
-                win_w,
-                win_h,
-            )
-            unmix_win = Window(
-                int(win.col_off) + unmix_xoff,
-                int(win.row_off) + unmix_yoff,
-                win_w,
-                win_h,
-            )
-
-            orig_blk = src_orig.read(window=orig_win).astype(
-                np.float64, copy=False
-            )
-            unmix_blk = src_unmix.read(
-                list(range(1, m + 1)), window=unmix_win
-            ).astype(np.float64, copy=False)
-
-            orig_flat = np.moveaxis(orig_blk, 0, -1).reshape(-1, n_bands)
-            unmix_flat = np.moveaxis(unmix_blk, 0, -1).reshape(-1, m)
-
-            vld = (
-                np.logical_not(np.all(orig_flat == 0.0, axis=1))
-                & _valid_pxls(orig_flat, src_orig.nodatavals)
-                & _valid_pxls(unmix_flat, src_unmix.nodatavals)
-            )
-            out_flat = np.full((orig_flat.shape[0], 3), out_nd, dtype=np.float32)
-
-            if np.any(vld):
-                v_orig = orig_flat[vld]
-                v_coef = unmix_flat[vld]
-                pred_refl = v_coef @ endmembers_arr
-                diff = v_orig - pred_refl
-
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    norm_diff = np.where(v_orig != 0.0, diff / v_orig, 0.0)
-
-                rmse = np.sqrt(np.sum(diff * diff, axis=1) / float(n_bands))
-                rmspe = (
-                    np.sqrt(np.sum(norm_diff * norm_diff, axis=1) / float(n_bands))
-                    * 100.0
-                )
-                residual = np.sum(np.abs(diff), axis=1) / float(n_bands)
-
-                err_stack = np.stack([rmse, rmspe, residual], axis=-1)
-                err_stack = np.nan_to_num(
-                    err_stack, nan=0.0, posinf=0.0, neginf=0.0
-                )
-                out_flat[vld] = err_stack.astype(np.float32, copy=False)
-
-            out_blk = np.moveaxis(out_flat.reshape((win_h, win_w, 3)), -1, 0)
-            dst.write(out_blk, window=win)
-
-    if calc_stats:
-        set_band_names(output_img, ["RMSE", "RMSPE", "Residual"], feedback=False)
-        pop_img_stats(
-            output_img,
-            no_data_val=out_nd,
-            calc_pyramids=True,
-            use_pbar=use_pbar,
-        )
+        unmix_nd = list(src_unmix.nodatavals)[:m]
+    sources = _grid_sources(
+        [paths[0], paths[-1]], grid, [None, list(range(1, m + 1))], [np.float64] * 2
+    )
+    node = _UnmixErrNode(
+        sources, endmembers_arr, (out_np_dtype, out_nd), band_nodata=(img_nd, unmix_nd)
+    )
+    sink = WrapperDiskSink(
+        node,
+        output_img,
+        gdalformat=gdalformat,
+        datatype=datatype,
+        nodata=out_nd,
+        band_names=list(_ERR_BAND_NAMES),
+        calc_stats=calc_stats,
+        creation_opts=creation_opts,
+    )
+    run_wrapper_graph(sink, use_pbar=use_pbar)
 
 
 def summarise_multi_endmember_linear_unmixing(
@@ -1451,36 +1717,45 @@ def summarise_multi_endmember_linear_unmixing(
     out_unmix_img: str,
     out_ref_img: str,
     in_unmixed_datasets: Sequence[ImageEndmemberInfo],
-    tmp_dir: str = "tmp",
     *,
+    metric: str = "rmse",
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
-    out_no_data_val: float = 999.0,
+    out_no_data_val: Optional[float] = None,
     calc_stats: bool = True,
     use_pbar: bool = True,
 ) -> None:
     """
-    Merge multiple linear spectral unmixing results by selecting the model with
-    the lowest Root Mean Square Percentage Error (RMSPE) at each pixel.
+    Merge multiple linear spectral unmixing results by selecting, at each
+    pixel, the model with the lowest error (``metric``: the ``RMSE`` or
+    ``RMSPE`` of :func:`calc_unmixing_rmse_residual_err`).
 
     A model is not considered at pixels where its abundances are no data (its
     no-data value or a non-finite value in any band). Pixels with no usable
-    model, or that are zero in every band or no data in ``input_img``, are
-    written as ``out_no_data_val`` in ``out_unmix_img`` and ``0`` in
-    ``out_ref_img``.
+    model, or that are not valid reflectance in ``input_img`` (a non-finite
+    value, the no-data value or a value ``<= 0`` in any band), are written as
+    ``out_no_data_val`` in ``out_unmix_img`` and ``0`` in ``out_ref_img``.
+
+    .. versionchanged:: 0.5.1
+       ``out_no_data_val`` defaults to ``-9999`` (it was ``999``), the
+       unused ``tmp_dir`` argument was removed, and the selection metric is
+       an argument (it was always the RMSPE).
 
     :param input_img: Path to the original input reflectance image file.
     :param out_unmix_img: Path to the combined output abundance image file.
     :param out_ref_img: Path to the 1-based reference index image indicating
-                        which candidate dataset achieved the lowest RMSPE per
+                        which candidate dataset achieved the lowest error per
                         pixel (``0`` for invalid pixels).
     :param in_unmixed_datasets: Sequence of
                                 :class:`rsgispy.imagespectral.endmembers.ImageEndmemberInfo`
                                 objects describing each candidate unmixing run.
-    :param tmp_dir: Retained for API compatibility (Default = ``'tmp'``).
+    :param metric: Error used to choose the model: ``'rmse'`` (Default) or
+                   ``'rmspe'``.
+    :param no_data_val: No-data value of ``input_img`` (Default = ``None``:
+                        the header value).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
     :param out_no_data_val: No-data value of ``out_unmix_img``
-                            (Default = ``999.0``, as in earlier versions; pass
-                            ``-9999.0`` to match the unmixing functions).
+                            (Default = ``None``: ``-9999``).
     :param calc_stats: If ``True``, set band names and compute statistics and
                        pyramids (Default = ``True``).
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
@@ -1502,7 +1777,12 @@ def summarise_multi_endmember_linear_unmixing(
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements
-    _ = tmp_dir
+    metric_key = str(metric).lower()
+    if metric_key not in ("rmse", "rmspe"):
+        raise rsgispy.RSGISPyException(
+            f"metric must be 'rmse' or 'rmspe', got {metric!r}."
+        )
+    err_col = 0 if metric_key == "rmse" else 1
     unmix_nodata = _check_out_no_data_val(out_no_data_val)
     if (
         not isinstance(in_unmixed_datasets, (list, tuple))
@@ -1541,7 +1821,7 @@ def summarise_multi_endmember_linear_unmixing(
 
         resolved_ds_names.append(ds_names)
         em_infos.append((em_m, em_n, em_arr))
-        img_paths.append(ds_info.in_unmix_img)
+        img_paths.append(ds_info.unmix_img)
         for name in ds_names:
             if name not in endmember_names:
                 endmember_names.append(name)
@@ -1562,12 +1842,12 @@ def summarise_multi_endmember_linear_unmixing(
             ds_names = resolved_ds_names[ds_idx]
             if u_ds.count != len(ds_names):
                 raise rsgispy.RSGISPyException(
-                    f"Band count ({u_ds.count}) of '{ds_info.in_unmix_img}' "
+                    f"Band count ({u_ds.count}) of '{ds_info.unmix_img}' "
                     f"does not match endmember names ({len(ds_names)})."
                 )
             if em_m != u_ds.count:
                 raise rsgispy.RSGISPyException(
-                    f"Band count ({u_ds.count}) of '{ds_info.in_unmix_img}' "
+                    f"Band count ({u_ds.count}) of '{ds_info.unmix_img}' "
                     f"does not match endmember count ({em_m})."
                 )
             if em_n != src_orig.count:
@@ -1622,11 +1902,14 @@ def summarise_multi_endmember_linear_unmixing(
                 np.float64, copy=False
             )
             orig_flat = np.moveaxis(orig_blk, 0, -1).reshape(-1, src_orig.count)
-            vld = np.logical_not(np.all(orig_flat == 0.0, axis=1)) & _valid_pxls(
-                orig_flat, src_orig.nodatavals
+            orig_nd = (
+                [no_data_val] * src_orig.count
+                if no_data_val is not None
+                else list(src_orig.nodatavals)
             )
+            vld = _valid_refl_pxls(orig_flat, orig_nd)
 
-            best_rmspe = np.full(n_pxls, np.inf, dtype=np.float64)
+            best_err = np.full(n_pxls, np.inf, dtype=np.float64)
             best_ref = np.zeros(n_pxls, dtype=np.int32)
             best_abund = np.full(
                 (n_pxls, n_out_bands), unmix_nodata, dtype=np.float32
@@ -1650,28 +1933,19 @@ def summarise_multi_endmember_linear_unmixing(
                     u_flat = np.moveaxis(u_blk, 0, -1).reshape(-1, u_ds.count)
                     v_coef = u_flat[vld]
 
-                    _, n_bands_m, em_arr = em_infos[ds_idx]
-                    pred_refl = v_coef @ em_arr
-                    diff = v_orig - pred_refl
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        norm_diff = np.where(v_orig != 0.0, diff / v_orig, 0.0)
-                    rmspe = (
-                        np.sqrt(
-                            np.sum(norm_diff * norm_diff, axis=1)
-                            / float(n_bands_m)
-                        )
-                        * 100.0
-                    )
+                    em_arr = em_infos[ds_idx][2]
                     coef_ok = _valid_pxls(v_coef, u_ds.nodatavals)
+                    with np.errstate(invalid="ignore", over="ignore"):
+                        rmspe = _unmix_errors(v_orig, v_coef, em_arr)[:, err_col]
                     rmspe = np.where(
                         coef_ok & np.isfinite(rmspe), rmspe, np.inf
                     )
 
                     v_idx = np.flatnonzero(vld)
-                    better = rmspe < best_rmspe[v_idx]
+                    better = rmspe < best_err[v_idx]
                     if np.any(better):
                         win_pxls = v_idx[better]
-                        best_rmspe[win_pxls] = rmspe[better]
+                        best_err[win_pxls] = rmspe[better]
                         best_ref[win_pxls] = ds_idx + 1
                         best_abund[win_pxls, :] = 0.0
                         for local_b, global_b in enumerate(

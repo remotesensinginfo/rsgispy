@@ -17,6 +17,40 @@ Removed
 * ``exhcon_linear_spec_unmix`` (exhaustive grid search over abundances); use
   ``spec_unmix_fcls``.
 
+Changed
+~~~~~~~
+
+* **Unmixing arguments.** In ``spec_unmix_ucls``, ``spec_unmix_nnls``,
+  ``spec_unmix_fcls`` and their nodes, only the input, output and endmembers
+  are positional; the rest are keyword-only. The nodes' mask argument is
+  ``valid_msk_img`` (it was ``vld_msk``). The file functions take
+  ``no_data_val``, ``datatype`` and ``creation_opts``, and the nodes
+  ``out_dtype``. ``out_no_data_val=None`` gives the default for the output
+  type (-9999 for float).
+* **gain** must be positive and divides the image and endmember spectra
+  whenever it is not ``1``; it was ignored below ``1`` in the unmixing
+  functions and the endmember readers (``read_endmembers_df``,
+  ``convert_mtxt_to_df``, ``coerce_endmembers_df``, ``plot_endmembers``).
+  ``weight`` must be positive and finite.
+* ``predict_refl_linear_unmixing`` and ``calc_unmixing_rmse_residual_err``
+  name the abundance image ``unmix_img`` (it was ``in_unmix_coefs_img`` /
+  ``input_unmix_img``), and ``ImageEndmemberInfo`` names it ``unmix_img``
+  (it was ``in_unmix_img``).
+* ``calc_unmixing_rmse_residual_err`` skips pixels with any band ``<= 0``,
+  as the unmixing functions do (it only skipped all-zero pixels), and always
+  sets the band names. New nodes: ``rescale_unmixing_results_node`` and
+  ``calc_unmixing_rmse_residual_err_node``.
+* ``summarise_multi_endmember_linear_unmixing``: the no-data default is
+  -9999 (it was 999), ``tmp_dir`` was removed, the model is chosen by
+  ``metric='rmse'`` by default (it was always the RMSPE), and input pixels
+  with any band ``<= 0`` are skipped.
+* ``calc_ppi``: ``niters``, ``lthres``, ``uthres`` and ``img_gain`` are
+  ``n_skewers``, ``lower_thres``, ``upper_thres`` and ``gain``, all
+  keyword-only; ``no_data_val``, ``valid_msk_img`` and ``creation_opts``
+  were added. The skewers are isotropic random unit vectors (they were
+  uniform in a cube, which favours its diagonals), so counts differ.
+* ``extract_avg_endmembers`` takes ``no_data_val`` and ``gain``.
+
 0.5.0
 -----
 
