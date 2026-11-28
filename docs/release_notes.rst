@@ -4,6 +4,16 @@ Release notes
 0.5.1
 -----
 
+This release reworks spectral unmixing. The ``pysptools``, ``cvxopt`` and
+``pyMCR`` wrappers and the exhaustive unmixer are removed, and the unmixing
+and endmember functions share one set of argument names and rules. New
+functions estimate the number of endmembers and extract them from an image
+(HySime, HFC, ATGP, VCA, N-FINDR, PPI selection), and a new
+:mod:`rsgispy.imagespectral.mesma` module adds spectral libraries and
+multi-endmember and variable-endmember unmixing (MESMA, library pruning,
+AutoMCU, SUnSAL, ELMM). Several argument names and defaults change; see the
+lists below if you upgrade from 0.5.0.
+
 Removed
 ~~~~~~~
 
