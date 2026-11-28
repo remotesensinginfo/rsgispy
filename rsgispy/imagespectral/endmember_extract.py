@@ -43,6 +43,7 @@ import rsgispy
 from rsgispy._tilegraph._sample import pixel_keys
 from rsgispy.imageprocess import ensure_file_exists, iter_dataset_windows, same_pixel_grid
 from rsgispy.imagespectral.endmembers import _check_gain, _normalise_endmembers_df
+from rsgispy.imagespectral.transforms import _canonicalise_eigenvector_signs
 
 __all__ = [
     "estimate_n_endmembers_hysime",
@@ -544,7 +545,12 @@ def _vca(pxls: np.ndarray, n_em: int, rng: np.random.Generator) -> List[int]:
         )
     r_mean = r_mat.mean(axis=1, keepdims=True)
     r_o = r_mat - r_mean
-    u_d = np.linalg.svd(r_o @ r_o.T / n_pxls)[0][:, :n_em]
+    # Singular vectors are only defined up to sign, and BLAS libraries differ
+    # (e.g. OpenBLAS and Apple Accelerate); fix the signs so the projections,
+    # and so the selected pixels, are the same on every platform.
+    u_d = _canonicalise_eigenvector_signs(
+        np.linalg.svd(r_o @ r_o.T / n_pxls)[0][:, :n_em]
+    )
     x_p = u_d.T @ r_o
     p_y = float(np.sum(r_mat**2)) / n_pxls
     p_x = float(np.sum(x_p**2)) / n_pxls + float(np.sum(r_mean**2))
@@ -563,7 +569,9 @@ def _vca(pxls: np.ndarray, n_em: int, rng: np.random.Generator) -> List[int]:
         y_mat = np.vstack([x_low, np.full((1, n_pxls), scale)])
     else:
         # High SNR: projective projection onto the p-dimensional subspace.
-        u_d = np.linalg.svd(r_mat @ r_mat.T / n_pxls)[0][:, :n_em]
+        u_d = _canonicalise_eigenvector_signs(
+            np.linalg.svd(r_mat @ r_mat.T / n_pxls)[0][:, :n_em]
+        )
         x_p = u_d.T @ r_mat
         u_mean = x_p.mean(axis=1, keepdims=True)
         y_mat = x_p / (u_mean.T @ x_p)

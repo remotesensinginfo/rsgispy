@@ -203,3 +203,30 @@ def test_vca_low_snr_branch(tmp_path, monkeypatch):
     with pytest.raises(rsgispy.RSGISPyException, match="max_pxls"):
         ee.extract_endmembers_vca(noisy["img"], n_endmembers=4, max_pxls=0,
                                   use_pbar=False)
+
+
+@pytest.mark.parametrize("noise_sd", [0.0005, 0.1])  # high- and low-SNR branch
+def test_vca_independent_of_svd_signs(tmp_path, monkeypatch, noise_sd):
+    """
+    Singular vectors are only defined up to sign, and BLAS libraries differ
+    (macOS CI with Apple Accelerate gave different pixels): VCA fixes the
+    signs, so flipping them gives the same endmembers.
+    """
+    scene = make_mixture_scene(tmp_path / "s.tif", shape=(40, 40), noise_sd=noise_sd,
+                               n_pure_per_em=10)
+    ref = ee.extract_endmembers_vca(scene["img"], n_endmembers=4, rnd_seed=1,
+                                    use_pbar=False)
+    real_svd = np.linalg.svd
+    for flips in ([-1, 1, 1, 1], [1, 1, -1, 1], [-1, -1, -1, -1]):
+
+        def _flipped_svd(mat, *args, _flips=flips, **kwargs):
+            u_mat, s_vals, vt_mat = real_svd(mat, *args, **kwargs)
+            signs = np.ones(u_mat.shape[1])
+            signs[: len(_flips)] = _flips
+            return u_mat * signs, s_vals, (vt_mat.T * signs).T
+
+        monkeypatch.setattr(np.linalg, "svd", _flipped_svd)
+        out = ee.extract_endmembers_vca(scene["img"], n_endmembers=4, rnd_seed=1,
+                                        use_pbar=False)
+        pd.testing.assert_frame_equal(out, ref)
+        monkeypatch.setattr(np.linalg, "svd", real_svd)
