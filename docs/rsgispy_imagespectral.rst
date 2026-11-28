@@ -60,6 +60,7 @@ Submodules
    :maxdepth: 1
 
    imagespectral/classification
+   imagespectral/endmember_extract
    imagespectral/endmembers
    imagespectral/indices
    imagespectral/preprocessing
