@@ -41,9 +41,8 @@ Conventions shared by the functions of this module:
   from ``0``, which is a valid fraction or error.
 
 .. versionchanged:: 0.5.1
-   The ``pysptools`` / ``cvxopt`` / ``pyMCR`` wrappers
-   (``spec_unmix_spts_*``, ``spec_unmix_pymcr_*``) and
-   ``exhcon_linear_spec_unmix`` were removed. The valid mask argument of
+   The optional-package wrappers and the exhaustive unmixer were removed
+   (see the release notes). The valid mask argument of
    the nodes is ``valid_msk_img`` (it was ``vld_msk``), only the input,
    output and endmembers arguments are positional, ``gain`` is applied
    below ``1`` too, and the file functions take ``no_data_val``,
