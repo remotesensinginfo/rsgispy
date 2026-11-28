@@ -1014,7 +1014,10 @@ def calc_ppi(
     legitimately negative, so unlike the unmixing functions values ``<= 0``
     are valid here: a pixel is skipped only when it is outside
     ``valid_msk_img``, non-finite or the no-data value in any band. Skipped
-    pixels and pixels never extreme are both written as ``0``.
+    pixels and pixels never extreme are both written as ``0``. Select
+    endmembers from the counts with
+    :func:`~rsgispy.imagespectral.endmember_extract.select_ppi_endmembers`
+    (MNF -> PPI -> select -> unmix).
 
     Boardman, J.W., Kruse, F.A. and Green, R.O. (1995) Mapping target
     signatures via partial unmixing of AVIRIS data. Summaries of the Fifth

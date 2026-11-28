@@ -17,6 +17,17 @@ Removed
 * ``exhcon_linear_spec_unmix`` (exhaustive grid search over abundances); use
   ``spec_unmix_fcls``.
 
+Added
+~~~~~
+
+* :mod:`rsgispy.imagespectral.endmember_extract`: estimating the number of
+  endmembers (``estimate_n_endmembers_hysime``, HySime;
+  ``estimate_n_endmembers_hfc``, HFC virtual dimensionality), extracting
+  them (``extract_endmembers_atgp``, ``extract_endmembers_vca``,
+  ``extract_endmembers_nfindr``) and selecting endmembers from PPI counts
+  (``select_ppi_endmembers``). They stream the image and work on a seeded
+  sample of valid pixels that does not depend on the block size.
+
 Changed
 ~~~~~~~
 
