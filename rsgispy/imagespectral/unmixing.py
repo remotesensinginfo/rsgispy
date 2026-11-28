@@ -1,9 +1,10 @@
 # pylint: disable=too-many-lines
 """
 The imagespectral.unmixing module provides linear spectral unmixing solvers,
-abundance rescaling, reflectance prediction, RMSE/RMSPE evaluation, and
-multi-endmember model summarisation using ``rasterio``, ``numpy``, and
-``pandas``.
+abundance rescaling, reflectance prediction and RMSE/RMSPE evaluation using
+``rasterio``, ``numpy``, and ``pandas``. Multi-endmember (MESMA, AutoMCU),
+sparse (SUnSAL) and variable-endmember (ELMM) unmixing are in
+:mod:`rsgispy.imagespectral.mesma`.
 
 Unmixing solvers (each with a tile-graph ``*_node`` variant):
 
@@ -55,7 +56,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import rasterio
-from rasterio.windows import Window
 
 import rsgispy
 from rsgispy._tilegraph._wrap import (
@@ -72,19 +72,14 @@ from rsgispy.imageprocess import (
     cast_result_block,
     compute_spatial_intersection,
     ensure_file_exists,
-    iter_dataset_windows,
     open_multi_image_datasets,
-    open_output_dataset,
 )
 from rsgispy.imagespectral.endmembers import (
     EndmemberInput,
-    ImageEndmemberInfo,
     _check_gain,
     coerce_endmembers_df,
     prepare_endmembers_array,
 )
-from rsgispy.imageutils.metadata import set_band_names
-from rsgispy.imageutils.stats import pop_img_stats, pop_thmt_img_stats
 
 try:
     import scipy.optimize
@@ -107,7 +102,6 @@ __all__: List[str] = [
     "predict_refl_linear_unmixing_node",
     "calc_unmixing_rmse_residual_err",
     "calc_unmixing_rmse_residual_err_node",
-    "summarise_multi_endmember_linear_unmixing",
 ]
 
 
@@ -1710,271 +1704,3 @@ def calc_unmixing_rmse_residual_err(
         creation_opts=creation_opts,
     )
     run_wrapper_graph(sink, use_pbar=use_pbar)
-
-
-def summarise_multi_endmember_linear_unmixing(
-    input_img: str,
-    out_unmix_img: str,
-    out_ref_img: str,
-    in_unmixed_datasets: Sequence[ImageEndmemberInfo],
-    *,
-    metric: str = "rmse",
-    no_data_val: Optional[float] = None,
-    gdalformat: str = "GTIFF",
-    out_no_data_val: Optional[float] = None,
-    calc_stats: bool = True,
-    use_pbar: bool = True,
-) -> None:
-    """
-    Merge multiple linear spectral unmixing results by selecting, at each
-    pixel, the model with the lowest error (``metric``: the ``RMSE`` or
-    ``RMSPE`` of :func:`calc_unmixing_rmse_residual_err`).
-
-    A model is not considered at pixels where its abundances are no data (its
-    no-data value or a non-finite value in any band). Pixels with no usable
-    model, or that are not valid reflectance in ``input_img`` (a non-finite
-    value, the no-data value or a value ``<= 0`` in any band), are written as
-    ``out_no_data_val`` in ``out_unmix_img`` and ``0`` in ``out_ref_img``.
-
-    .. versionchanged:: 0.5.1
-       ``out_no_data_val`` defaults to ``-9999`` (it was ``999``), the
-       unused ``tmp_dir`` argument was removed, and the selection metric is
-       an argument (it was always the RMSPE).
-
-    :param input_img: Path to the original input reflectance image file.
-    :param out_unmix_img: Path to the combined output abundance image file.
-    :param out_ref_img: Path to the 1-based reference index image indicating
-                        which candidate dataset achieved the lowest error per
-                        pixel (``0`` for invalid pixels).
-    :param in_unmixed_datasets: Sequence of
-                                :class:`rsgispy.imagespectral.endmembers.ImageEndmemberInfo`
-                                objects describing each candidate unmixing run.
-    :param metric: Error used to choose the model: ``'rmse'`` (Default) or
-                   ``'rmspe'``.
-    :param no_data_val: No-data value of ``input_img`` (Default = ``None``:
-                        the header value).
-    :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
-    :param out_no_data_val: No-data value of ``out_unmix_img``
-                            (Default = ``None``: ``-9999``).
-    :param calc_stats: If ``True``, set band names and compute statistics and
-                       pyramids (Default = ``True``).
-    :param use_pbar: If ``True``, display a tqdm progress bar during processing
-                     (Default = ``True``).
-
-    .. code:: python
-
-        import rsgispy.imagespectral.endmembers as em
-        import rsgispy.imagespectral.unmixing as su
-
-        info_a = em.ImageEndmemberInfo("unmix_a.tif", "em_a.csv")
-        info_b = em.ImageEndmemberInfo("unmix_b.tif", "em_b.csv")
-        su.summarise_multi_endmember_linear_unmixing(
-            "s2_refl.tif",
-            "unmix_best.tif",
-            "unmix_ref.tif",
-            [info_a, info_b],
-        )
-    """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
-    # pylint: disable=too-many-locals,too-many-branches,too-many-statements
-    metric_key = str(metric).lower()
-    if metric_key not in ("rmse", "rmspe"):
-        raise rsgispy.RSGISPyException(
-            f"metric must be 'rmse' or 'rmspe', got {metric!r}."
-        )
-    err_col = 0 if metric_key == "rmse" else 1
-    unmix_nodata = _check_out_no_data_val(out_no_data_val)
-    if (
-        not isinstance(in_unmixed_datasets, (list, tuple))
-        or not in_unmixed_datasets
-    ):
-        raise rsgispy.RSGISPyException(
-            "in_unmixed_datasets must be a non-empty list of ImageEndmemberInfo."
-        )
-
-    endmember_names: List[str] = []
-    em_infos: List[Tuple[int, int, np.ndarray]] = []
-    resolved_ds_names: List[List[str]] = []
-    img_paths = [input_img]
-
-    for ds_info in in_unmixed_datasets:
-        if not isinstance(ds_info, ImageEndmemberInfo):
-            raise rsgispy.RSGISPyException(
-                "in_unmixed_datasets must contain ImageEndmemberInfo instances."
-            )
-        em_names, em_m, em_n, em_arr = prepare_endmembers_array(
-            ds_info.endmembers, file_format=ds_info.file_format
-        )
-        if ds_info.endmember_names is not None:
-            if not isinstance(ds_info.endmember_names, (list, tuple)):
-                raise rsgispy.RSGISPyException(
-                    "unmixed_dataset.endmember_names must be a list or tuple."
-                )
-            if em_m != len(ds_info.endmember_names):
-                raise rsgispy.RSGISPyException(
-                    f"Endmember count ({em_m}) does not match "
-                    f"endmember_names length ({len(ds_info.endmember_names)})."
-                )
-            ds_names = [str(name) for name in ds_info.endmember_names]
-        else:
-            ds_names = em_names
-
-        resolved_ds_names.append(ds_names)
-        em_infos.append((em_m, em_n, em_arr))
-        img_paths.append(ds_info.unmix_img)
-        for name in ds_names:
-            if name not in endmember_names:
-                endmember_names.append(name)
-
-    name_to_band: Dict[str, int] = {
-        name: idx for idx, name in enumerate(endmember_names)
-    }
-    n_out_bands = len(endmember_names)
-    n_models = len(in_unmixed_datasets)
-    ref_dtype = "uint8" if n_models <= 254 else "uint16"
-
-    with ExitStack() as stack:
-        datasets, resolved_paths = open_multi_image_datasets(stack, img_paths)
-        src_orig = datasets[resolved_paths[0]]
-        for ds_idx, ds_info in enumerate(in_unmixed_datasets):
-            u_ds = datasets[resolved_paths[ds_idx + 1]]
-            em_m, em_n, _ = em_infos[ds_idx]
-            ds_names = resolved_ds_names[ds_idx]
-            if u_ds.count != len(ds_names):
-                raise rsgispy.RSGISPyException(
-                    f"Band count ({u_ds.count}) of '{ds_info.unmix_img}' "
-                    f"does not match endmember names ({len(ds_names)})."
-                )
-            if em_m != u_ds.count:
-                raise rsgispy.RSGISPyException(
-                    f"Band count ({u_ds.count}) of '{ds_info.unmix_img}' "
-                    f"does not match endmember count ({em_m})."
-                )
-            if em_n != src_orig.count:
-                raise rsgispy.RSGISPyException(
-                    f"Input image '{input_img}' band count ({src_orig.count}) "
-                    f"does not match endmember band count ({em_n})."
-                )
-
-        grid = compute_spatial_intersection(datasets)
-        dst_unmix = open_output_dataset(
-            stack=stack,
-            output_img=out_unmix_img,
-            gdalformat=gdalformat,
-            out_rio_dtype="float32",
-            grid=grid,
-            count=n_out_bands,
-        )
-        dst_unmix.nodata = unmix_nodata
-        for b_idx, b_name in enumerate(endmember_names, start=1):
-            dst_unmix.set_band_description(b_idx, b_name)
-
-        dst_ref = open_output_dataset(
-            stack=stack,
-            output_img=out_ref_img,
-            gdalformat=gdalformat,
-            out_rio_dtype=ref_dtype,
-            grid=grid,
-            count=1,
-        )
-        dst_ref.nodata = 0
-
-        orig_xoff, orig_yoff = grid.offsets[resolved_paths[0]]
-        model_band_maps = [
-            [name_to_band[name] for name in ds_names]
-            for ds_names in resolved_ds_names
-        ]
-
-        for win in iter_dataset_windows(
-            grid.height, grid.width, use_pbar=use_pbar
-        ):
-            win_h = int(win.height)
-            win_w = int(win.width)
-            n_pxls = win_h * win_w
-
-            orig_win = Window(
-                int(win.col_off) + orig_xoff,
-                int(win.row_off) + orig_yoff,
-                win_w,
-                win_h,
-            )
-            orig_blk = src_orig.read(window=orig_win).astype(
-                np.float64, copy=False
-            )
-            orig_flat = np.moveaxis(orig_blk, 0, -1).reshape(-1, src_orig.count)
-            orig_nd = (
-                [no_data_val] * src_orig.count
-                if no_data_val is not None
-                else list(src_orig.nodatavals)
-            )
-            vld = _valid_refl_pxls(orig_flat, orig_nd)
-
-            best_err = np.full(n_pxls, np.inf, dtype=np.float64)
-            best_ref = np.zeros(n_pxls, dtype=np.int32)
-            best_abund = np.full(
-                (n_pxls, n_out_bands), unmix_nodata, dtype=np.float32
-            )
-
-            if np.any(vld):
-                v_orig = orig_flat[vld]
-                for ds_idx in range(n_models):
-                    u_path = resolved_paths[ds_idx + 1]
-                    u_ds = datasets[u_path]
-                    u_xoff, u_yoff = grid.offsets[u_path]
-                    u_win = Window(
-                        int(win.col_off) + u_xoff,
-                        int(win.row_off) + u_yoff,
-                        win_w,
-                        win_h,
-                    )
-                    u_blk = u_ds.read(window=u_win).astype(
-                        np.float64, copy=False
-                    )
-                    u_flat = np.moveaxis(u_blk, 0, -1).reshape(-1, u_ds.count)
-                    v_coef = u_flat[vld]
-
-                    em_arr = em_infos[ds_idx][2]
-                    coef_ok = _valid_pxls(v_coef, u_ds.nodatavals)
-                    with np.errstate(invalid="ignore", over="ignore"):
-                        rmspe = _unmix_errors(v_orig, v_coef, em_arr)[:, err_col]
-                    rmspe = np.where(
-                        coef_ok & np.isfinite(rmspe), rmspe, np.inf
-                    )
-
-                    v_idx = np.flatnonzero(vld)
-                    better = rmspe < best_err[v_idx]
-                    if np.any(better):
-                        win_pxls = v_idx[better]
-                        best_err[win_pxls] = rmspe[better]
-                        best_ref[win_pxls] = ds_idx + 1
-                        best_abund[win_pxls, :] = 0.0
-                        for local_b, global_b in enumerate(
-                            model_band_maps[ds_idx]
-                        ):
-                            best_abund[win_pxls, global_b] = v_coef[
-                                better, local_b
-                            ]
-
-            out_unmix_blk = np.moveaxis(
-                best_abund.reshape((win_h, win_w, n_out_bands)), -1, 0
-            )
-            dst_unmix.write(out_unmix_blk, window=win)
-            dst_ref.write(
-                best_ref.astype(ref_dtype).reshape((1, win_h, win_w)), window=win
-            )
-
-    if calc_stats:
-        set_band_names(out_unmix_img, endmember_names, feedback=False)
-        pop_img_stats(
-            out_unmix_img,
-            no_data_val=unmix_nodata,
-            calc_pyramids=True,
-            use_pbar=use_pbar,
-        )
-        pop_thmt_img_stats(
-            out_ref_img,
-            add_clr_tab=True,
-            calc_pyramids=True,
-            ignore_zero=True,
-            use_pbar=use_pbar,
-        )

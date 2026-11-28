@@ -632,10 +632,9 @@ available when they fail (e.g. no sand pixels in the narrow NDVI window):
   spectral library read with
   :func:`~rsgispy.imagespectral.endmembers.read_endmembers_df` (in the same
   units as the image).
-* **Multiple endmember sets** (MESMA): unmix with several smaller sets
-  (e.g. water–vegetation and vegetation–sand) and keep, per pixel, the model
-  with the lowest error, with
-  :func:`~rsgispy.imagespectral.unmixing.summarise_multi_endmember_linear_unmixing`.
+* **Multiple endmember sets** (MESMA): build a spectral library of several
+  spectra per class and let :func:`~rsgispy.imagespectral.mesma.mesma` keep,
+  per pixel, the endmember model with the lowest error.
 
 Differences from the published tool
 -----------------------------------

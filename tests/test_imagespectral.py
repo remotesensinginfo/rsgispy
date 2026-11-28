@@ -340,63 +340,6 @@ def test_unmixing_downstream_metrics(tmp_path):
     assert int(np.sum(ppi)) > 0
 
 
-def test_summarise_multi_endmember_linear_unmixing(tmp_path):
-    """Verify multi-model summary picks lower-RMSPE model using DataFrame/file columns."""
-    refl_path = tmp_path / "refl.tif"
-    em_a_path = tmp_path / "em_a.csv"
-    unmix_a_path = tmp_path / "unmix_a.tif"
-    unmix_b_path = tmp_path / "unmix_b.tif"
-    out_unmix = tmp_path / "best_unmix.tif"
-    out_ref = tmp_path / "best_ref.tif"
-
-    em_veg = np.array([0.1, 0.3, 0.8], dtype=np.float64)
-    em_soil = np.array([0.5, 0.4, 0.2], dtype=np.float64)
-    em_water = np.array([0.2, 0.1, 0.05], dtype=np.float64)
-
-    em_a_df = pd.DataFrame({"Veg": em_veg, "Soil": em_soil})
-    em_b_df = pd.DataFrame({"Veg": em_veg, "Water": em_water})
-    em.write_endmembers_df(em_a_df, str(em_a_path))
-
-    refl = np.zeros((3, 2, 2), dtype=np.float32)
-    refl[:, :, 0] = em_soil[:, None]
-    refl[:, :, 1] = em_water[:, None]
-    _write_raster(refl_path, refl, origin=(0.0, 20.0), res=10.0)
-
-    coef_a = np.zeros((2, 2, 2), dtype=np.float32)
-    coef_a[1, :, 0] = 1.0
-    _write_raster(unmix_a_path, coef_a, origin=(0.0, 20.0), res=10.0)
-
-    coef_b = np.zeros((2, 2, 2), dtype=np.float32)
-    coef_b[1, :, 1] = 1.0
-    _write_raster(unmix_b_path, coef_b, origin=(0.0, 20.0), res=10.0)
-
-    info_a = em.ImageEndmemberInfo(str(unmix_a_path), str(em_a_path))
-    info_b = em.ImageEndmemberInfo(str(unmix_b_path), em_b_df)
-    assert info_a == em.ImageEndmemberInfo(str(unmix_a_path), str(em_a_path))
-    assert info_b == em.ImageEndmemberInfo(str(unmix_b_path), em_b_df.copy())
-    assert info_a != info_b
-
-    su.summarise_multi_endmember_linear_unmixing(
-        str(refl_path),
-        str(out_unmix),
-        str(out_ref),
-        [info_a, info_b],
-        calc_stats=True,
-        use_pbar=False,
-    )
-
-    with rasterio.open(out_ref) as src:
-        ref = src.read(1)
-    assert np.all(ref[:, 0] == 1)
-    assert np.all(ref[:, 1] == 2)
-
-    with rasterio.open(out_unmix) as src:
-        comb = src.read()
-        assert list(src.descriptions) == ["Veg", "Soil", "Water"]
-    np.testing.assert_allclose(comb[:, 0, 0], [0.0, 1.0, 0.0], atol=1e-6)
-    np.testing.assert_allclose(comb[:, 0, 1], [0.0, 0.0, 1.0], atol=1e-6)
-
-
 def test_numpy_ucls_unmixer(tmp_path):
     """Verify recommended pure-NumPy UCLS unmixing with DataFrame and CSV files."""
     img_path = tmp_path / "refl.tif"
@@ -632,29 +575,6 @@ def test_unmixing_no_data_outputs(tmp_path):
         err = src.read()
     np.testing.assert_allclose(err[:, 0, 0], 0.0, atol=1e-5)
     assert np.all(err[:, skipped] == -9999.0)
-
-    # Multi-model summary: a model's no data pixels are never selected.
-    alt_path = tmp_path / "alt.tif"
-    alt = fcls.copy()
-    alt[:, 0, 0] = -9999.0
-    _write_raster(alt_path, alt, origin=(0.0, 30.0), res=10.0, nodata=-9999.0)
-    best_path = tmp_path / "best.tif"
-    ref_path = tmp_path / "best_ref.tif"
-    su.summarise_multi_endmember_linear_unmixing(
-        str(img_path), str(best_path), str(ref_path),
-        [em.ImageEndmemberInfo(str(alt_path), em_df),
-         em.ImageEndmemberInfo(str(fcls_path), em_df)],
-        out_no_data_val=-9999.0, calc_stats=True, use_pbar=False,
-    )
-    with rasterio.open(best_path) as src:
-        assert src.nodata == -9999.0
-        best = src.read()
-    with rasterio.open(ref_path) as src:
-        ref = src.read(1)
-    assert ref[0, 0] == 2 and ref[0, 1] == 1
-    np.testing.assert_allclose(best[:, 0, 0], [1.0, 0.0], atol=1e-6)
-    assert np.all(ref[skipped] == 0)
-    assert np.all(best[:, skipped] == -9999.0)
 
 
 @pytest.mark.skipif(not su.HAVE_SCIPY, reason="scipy not installed")
@@ -1337,49 +1257,6 @@ def test_whiten_image_filters_nan_and_nodata(tmp_path, monkeypatch):
         np.testing.assert_allclose(cov, np.eye(3), atol=5e-2)
 
 
-def test_summarise_multi_endmember_unmixing_nodata_alignment(tmp_path):
-    em_mat = np.array([[0.8, 0.2, 0.1], [0.1, 0.7, 0.9]], dtype=np.float32)
-    em_df = pd.DataFrame(em_mat.T, columns=["EM_A", "EM_B"])
-
-    # Pixel (0,0) is all-zero (invalid); remaining pixels are valid combinations
-    orig = np.zeros((3, 4, 4), dtype=np.float32)
-    for b in range(3):
-        orig[b, :, :] = 0.6 * em_mat[0, b] + 0.4 * em_mat[1, b]
-    orig[:, 0, 0] = 0.0
-
-    abund = np.zeros((2, 4, 4), dtype=np.float32)
-    abund[0, :, :] = 0.6
-    abund[1, :, :] = 0.4
-
-    orig_img = write_raster(tmp_path / "orig.tif", orig, origin=(500000.0, 5800000.0))
-    abund_img = write_raster(tmp_path / "abund1.tif", abund, origin=(500000.0, 5800000.0))
-    out_unmix = str(tmp_path / "sum_unmix.tif")
-    out_ref = str(tmp_path / "sum_ref.tif")
-
-    ds_info = em.ImageEndmemberInfo(
-        unmix_img=abund_img,
-        endmembers=em_df,
-        endmember_names=["EM_A", "EM_B"],
-    )
-    su.summarise_multi_endmember_linear_unmixing(
-        input_img=orig_img,
-        out_unmix_img=out_unmix,
-        out_ref_img=out_ref,
-        in_unmixed_datasets=[ds_info],
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_unmix) as dst_u, rasterio.open(out_ref) as dst_r:
-        assert dst_u.nodata == -9999.0
-        assert dst_r.nodata == 0.0
-        u_arr = dst_u.read()
-        r_arr = dst_r.read(1)
-        assert np.all(u_arr[:, 0, 0] == -9999.0)
-        assert r_arr[0, 0] == 0
-        assert np.allclose(u_arr[:, 1, 1], [0.6, 0.4], atol=1e-4)
-        assert r_arr[1, 1] == 1
-
-
 def _consistency_scene(tmp_path):
     """A 3x3, 4-band reflectance image mixed from two endmembers, plus a mask."""
     em_df = pd.DataFrame(
@@ -1506,30 +1383,6 @@ def test_unmixing_api_consistency(tmp_path):
     np.testing.assert_allclose(res_mem["e"][:, 0, 0], 0.0, atol=1e-4)
     np.testing.assert_allclose(res_mem["r"][:, 0, 0], [1.0, 0.0], atol=1e-6)
     assert np.all(res_mem["e"][:, 0, 2] == -9999.0)
-
-
-def test_summarise_multi_endmember_defaults(tmp_path):
-    """The summary defaults to -9999 no data, has no tmp_dir and takes a metric."""
-    sig = inspect.signature(su.summarise_multi_endmember_linear_unmixing)
-    assert "tmp_dir" not in sig.parameters
-    assert sig.parameters["out_no_data_val"].default is None
-    assert sig.parameters["metric"].default == "rmse"
-    img, _, em_df, _ = _consistency_scene(tmp_path)
-    out = str(tmp_path / "fcls.tif")
-    su.spec_unmix_fcls(img, out, em_df, calc_stats=False, use_pbar=False)
-    best = str(tmp_path / "best.tif")
-    ref = str(tmp_path / "ref.tif")
-    info = em.ImageEndmemberInfo(out, em_df)
-    for metric in ("rmse", "rmspe"):
-        su.summarise_multi_endmember_linear_unmixing(
-            img, best, ref, [info], metric=metric, calc_stats=False, use_pbar=False
-        )
-        with rasterio.open(best) as src:
-            assert src.nodata == -9999.0 and src.descriptions == ("Soil", "Veg")
-    with pytest.raises(rsgispy.RSGISPyException, match="metric"):
-        su.summarise_multi_endmember_linear_unmixing(
-            img, best, ref, [info], metric="mae", use_pbar=False
-        )
 
 
 def test_ppi_argument_names_gain_and_no_data(tmp_path):

@@ -63,6 +63,7 @@ Submodules
    imagespectral/endmember_extract
    imagespectral/endmembers
    imagespectral/indices
+   imagespectral/mesma
    imagespectral/preprocessing
    imagespectral/spectra
    imagespectral/transforms
