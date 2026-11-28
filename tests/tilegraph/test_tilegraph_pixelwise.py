@@ -288,16 +288,16 @@ def test_index_difference_chain_matches_files(tmp_path):
     files = {k: str(tmp_path / f"{k}.tif") for k in ("i1", "i2", "diff", "ratio")}
     ic_idx.calc_indices(base, files["i1"], bands, ["NDVI"], calc_stats=False, use_pbar=False)
     ic_idx.calc_indices(chng, files["i2"], bands, ["NDVI"], calc_stats=False, use_pbar=False)
-    icm.image_difference(files["i1"], files["i2"], files["diff"], base_img_no_data=-999,
-                         chng_img_no_data=-999, no_data_val=-999, calc_stats=False,
+    icm.image_difference(files["i1"], files["i2"], files["diff"], base_no_data_val=-999,
+                         chng_no_data_val=-999, out_no_data_val=-999, calc_stats=False,
                          use_pbar=False)
     icm.image_ratio(base, chng, files["ratio"], img_base_bands=[2, 3],
                     img_chng_bands=[1, 3], calc_stats=False, use_pbar=False)
 
     nd1 = ic_idx.calc_indices_node(RasterSource(base), bands, ["NDVI"])
     nd2 = ic_idx.calc_indices_node(RasterSource(chng), bands, ["NDVI"])
-    diff = icm.image_difference_node(nd1, nd2, base_img_no_data=-999, chng_img_no_data=-999,
-                                     no_data_val=-999)
+    diff = icm.image_difference_node(nd1, nd2, base_no_data_val=-999, chng_no_data_val=-999,
+                                     out_no_data_val=-999)
     meta = _meta(diff)
     assert (meta.n_bands, meta.dtype, meta.nodata) == (1, np.float64, -999)
     out = str(tmp_path / "chain.tif")
@@ -318,7 +318,7 @@ def test_image_difference_node_with_std_params_and_mask(tmp_path):
     base, chng = pg._change_pair(str(tmp_path))  # pylint: disable=protected-access
     msk = pg._mask_img(str(tmp_path))  # pylint: disable=protected-access
     out_file = str(tmp_path / "d.tif")
-    icm.image_difference(base, chng, out_file, vld_msk_img=msk, apply_std=True,
+    icm.image_difference(base, chng, out_file, valid_msk_img=msk, apply_std=True,
                          calc_stats=False, use_pbar=False)
     params = icm._change_std_params(  # pylint: disable=protected-access
         base, chng, msk, 1, [1, 2, 3], [1, 2, 3], (0, 0), (pg.WIDTH, pg.HEIGHT), False
@@ -390,7 +390,7 @@ def test_tasseled_cap_and_pca_nodes_match_files(tmp_path):
                          valid_msk_img=msk, gain=10000.0, calc_stats=False, use_pbar=False)
     tc = st.calc_tasseled_cap_node(SelectBands(RasterSource(img), [4, 3]),
                                    coeffs=[[0.5, 0.5], [0.3, -0.7]], gain=10000.0,
-                                   vld_msk=RasterSource(msk, dtype=np.uint8))
+                                   valid_msk_img=RasterSource(msk, dtype=np.uint8))
     meta = _meta(tc)
     assert (meta.band_names, meta.dtype, meta.nodata) == (("TC_1", "TC_2"), np.float32, 0.0)
     np.testing.assert_array_equal(_run_mem(tc), _read(tc_file))
@@ -408,7 +408,8 @@ def test_tasseled_cap_and_pca_nodes_match_files(tmp_path):
     mnf_file = str(tmp_path / "mnf.tif")
     info = st.calc_mnf(img, mnf_file, n_components=2, valid_msk_img=msk, calc_stats=False,
                        use_pbar=False)
-    mnf = st.mnf_projection_node(RasterSource(img), info, RasterSource(msk, dtype=np.uint8))
+    mnf = st.mnf_projection_node(RasterSource(img), info,
+                                 valid_msk_img=RasterSource(msk, dtype=np.uint8))
     np.testing.assert_array_equal(_run_mem(mnf), _read(mnf_file))
     with pytest.raises(rsgispy.RSGISPyException, match="calc_pca"):
         st.pca_projection_node(RasterSource(img), {})
@@ -421,13 +422,13 @@ def test_sam_scm_nodes_match_files(tmp_path):
     ems = pg._endmembers()  # pylint: disable=protected-access
     files = {k: str(tmp_path / f"{k}.tif") for k in ("ang", "cls", "min", "corr", "ccls")}
     sc.spectral_angle_mapper(img, files["ang"], ems, out_class_img=files["cls"],
-                             out_min_angle_img=files["min"], img_gain=10000.0,
+                             out_min_angle_img=files["min"],
                              max_angle=0.3, calc_stats=False, use_pbar=False)
     sc.spectral_correlation_mapper(img, files["corr"], ems, out_class_img=files["ccls"],
                                    min_corr=0.5, calc_stats=False, use_pbar=False)
     src = RasterSource(img)
     for output, key in (("scores", "ang"), ("class", "cls"), ("best", "min")):
-        node = sc.spectral_angle_mapper_node(src, ems, img_gain=10000.0, max_angle=0.3,
+        node = sc.spectral_angle_mapper_node(src, ems, max_angle=0.3,
                                              output=output)
         np.testing.assert_array_equal(_run_mem(node), _read(files[key]), err_msg=output)
     meta = _meta(sc.spectral_angle_mapper_node(src, ems, output="class"))

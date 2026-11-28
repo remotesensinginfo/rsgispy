@@ -160,9 +160,9 @@ PARAM_DEFAULTS = [
     (f"{_CHNG}:change_vector_analysis", "centre_on_threshold", True),
     (f"{_CHNG}:slow_feature_analysis", "centre_on_threshold", True),
     (f"{_CHNG}:multivariate_alteration_detection", "centre_on_threshold", False),
-    (f"{_CHNG}:change_vector_analysis", "no_data_val", -9999.0),
-    (f"{_CHNG}:slow_feature_analysis", "no_data_val", -9999.0),
-    (f"{_CHNG}:multivariate_alteration_detection", "no_data_val", -9999.0),
+    (f"{_CHNG}:change_vector_analysis", "out_no_data_val", -9999.0),
+    (f"{_CHNG}:slow_feature_analysis", "out_no_data_val", -9999.0),
+    (f"{_CHNG}:multivariate_alteration_detection", "out_no_data_val", -9999.0),
     # Every function that can use K-means takes rnd_seed (Default = 42).
     (f"{_CHNG}:change_vector_analysis", "rnd_seed", 42),
     (f"{_CHNG}:slow_feature_analysis", "rnd_seed", 42),

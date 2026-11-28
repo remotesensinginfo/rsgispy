@@ -95,8 +95,8 @@ def run_workflow(
     diff_img = os.path.join(out_dir, "indices_diff.tif")
     icm.image_difference(
         idx_imgs["t1"], idx_imgs["t2"], diff_img,
-        vld_msk_img=vld_img,
-        no_data_val=-999.0,
+        valid_msk_img=vld_img,
+        out_no_data_val=-999.0,
         use_pbar=use_pbar,
     )
 
@@ -105,10 +105,10 @@ def run_workflow(
     ratio_img = os.path.join(out_dir, "swir1_ratio.tif")
     icm.image_ratio(
         s2_img_t1, s2_img_t2, ratio_img,
-        vld_msk_img=vld_img,
+        valid_msk_img=vld_img,
         img_base_bands=swir1,
         img_chng_bands=swir1,
-        no_data_val=-999.0,
+        out_no_data_val=-999.0,
         use_pbar=use_pbar,
     )
     # [end-step-2-difference]
@@ -161,7 +161,7 @@ def run_workflow(
     cva_dist_img = os.path.join(out_dir, "cva_magnitude.tif")
     cva_info = icm.change_vector_analysis(
         s2_img_t1, s2_img_t2, cva_img, cva_dist_img,
-        vld_msk_img=vld_img,
+        valid_msk_img=vld_img,
         img_base_bands=list(cva_bands),  # e.g. Red, NIR, SWIR1, SWIR2
         img_chng_bands=list(cva_bands),
         use_pbar=use_pbar,
@@ -194,7 +194,7 @@ def run_workflow(
         icm.slow_feature_analysis(
             s2_img_t1, s2_img_t2, sfa_img,
             os.path.join(out_dir, "sfa_distance.tif"),
-            vld_msk_img=vld_img,
+            valid_msk_img=vld_img,
             img_base_bands=list(cva_bands),
             img_chng_bands=list(cva_bands),
             use_pbar=use_pbar,
@@ -204,7 +204,7 @@ def run_workflow(
             s2_img_t1, s2_img_t2, mad_img,
             os.path.join(out_dir, "irmad_chi2.tif"),
             os.path.join(out_dir, "irmad_variates.tif"),
-            vld_msk_img=vld_img,
+            valid_msk_img=vld_img,
             img_base_bands=list(cva_bands),
             img_chng_bands=list(cva_bands),
             use_kmeans=False,  # Otsu threshold on the chi-square distance
@@ -228,14 +228,14 @@ def run_workflow(
     otsu_thres = poc.find_class_otsu_outliers(
         idx_imgs["t2"], lc_img, forest_loss_img,
         low_thres=True,  # low NDVI values are the outliers
-        img_mask_val=forest_id,
+        valid_msk_val=forest_id,
         img_band=1,  # NDVI
         plot_thres_file=os.path.join(out_dir, "forest_ndvi_t2_otsu.png"),
         use_pbar=use_pbar,
     )
     li_thres = poc.find_class_li_outliers(
         idx_imgs["t2"], lc_img, os.path.join(out_dir, "forest_loss_li.tif"),
-        low_thres=True, img_mask_val=forest_id, img_band=1, use_pbar=use_pbar,
+        low_thres=True, valid_msk_val=forest_id, img_band=1, use_pbar=use_pbar,
     )
     print(f"Forest NDVI thresholds: Otsu {otsu_thres:.3f}, Li {li_thres:.3f}")
 
@@ -245,7 +245,7 @@ def run_workflow(
         poc.find_class_pyod_outliers(
             s2_img_t2, lc_img, os.path.join(out_dir, "forest_loss_iforest.tif"),
             IForest(contamination=0.1, random_state=42),
-            img_mask_val=forest_id,
+            valid_msk_val=forest_id,
             img_bands=list(cva_bands),
             use_pbar=use_pbar,
         )

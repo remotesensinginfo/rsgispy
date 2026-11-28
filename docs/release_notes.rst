@@ -82,6 +82,30 @@ Changed
   were added. The skewers are isotropic random unit vectors (they were
   uniform in a cube, which favours its diagonals), so counts differ.
 * ``extract_avg_endmembers`` takes ``no_data_val`` and ``gain``.
+* ``spectral_angle_mapper``, ``spectral_correlation_mapper`` and their
+  nodes: ``img_gain`` and ``endmembers_gain`` were removed (the angles and
+  correlations do not change when the image or the endmembers are scaled, so
+  they had no effect), the nodes' mask is ``valid_msk_img`` (it was
+  ``vld_msk``), and only the input, output and endmembers are positional.
+* ``pca_projection_node``, ``mnf_projection_node`` and
+  ``calc_tasseled_cap_node`` take ``valid_msk_img`` (it was ``vld_msk``); the
+  Tasseled Cap functions take their options as keywords only, and ``gain``
+  must be positive.
+* ``calc_continuum_removal_img``: the input no-data value is ``no_data_val``
+  (it was ``in_no_data_val``) and the output one ``out_no_data_val`` (it was
+  ``no_data_val``; default -9999).
+* Change detection (``image_difference``, ``image_ratio``,
+  ``change_vector_analysis``, ``slow_feature_analysis``,
+  ``multivariate_alteration_detection`` and the nodes): the valid mask is
+  ``valid_msk_img`` / ``valid_msk_val`` (it was ``vld_msk_img`` /
+  ``vld_msk_val``, and ``vld_msk`` for the nodes), the input no-data values
+  ``base_no_data_val`` / ``chng_no_data_val`` (they were ``base_img_no_data``
+  / ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+  ``no_data_val``). ``image_difference`` and ``image_ratio`` (and their
+  nodes) write invalid pixels as -9999 by default and set it as the no-data
+  value; they wrote ``0`` with no no-data value, which looked like "no
+  change". The ``find_class_*_outliers`` functions take ``valid_msk_img`` /
+  ``valid_msk_val`` (they were ``in_msk_img`` / ``img_mask_val``).
 
 0.5.0
 -----

@@ -103,11 +103,13 @@ def test_image_difference_and_ratio_multiband(tmp_path):
 
     icm.image_difference(str(base_path), str(chng_path), str(diff_path), use_pbar=False)
     # Pixel (0, 1) has a no-data (0) band on the change date and pixel (1, 1)
-    # on both dates, so neither is compared (every band must be valid).
+    # on both dates, so neither is compared (every band must be valid): they
+    # are the output no data, -9999 by default.
     exp_diff = base_arr - chng_arr
-    exp_diff[:, 0, 1] = 0.0
-    exp_diff[:, 1, 1] = 0.0
+    exp_diff[:, 0, 1] = -9999.0
+    exp_diff[:, 1, 1] = -9999.0
     with rasterio.open(diff_path) as src:
+        assert src.nodata == -9999.0
         np.testing.assert_allclose(src.read(), exp_diff, atol=1e-6)
 
     icm.image_ratio(
@@ -122,7 +124,7 @@ def test_image_difference_and_ratio_multiband(tmp_path):
         r = src.read()
     assert np.isclose(r[0, 0, 0], 2.0)  # band 2: 4 / 2
     assert np.isclose(r[1, 0, 0], 2.0)  # band 1: 10 / 5
-    assert np.isclose(r[1, 0, 1], 0.0)  # a no-data band: pixel not compared
+    assert np.isclose(r[1, 0, 1], -9999.0)  # a no-data band: pixel not compared
 
 
 def test_change_vector_analysis(tmp_path):
@@ -254,7 +256,7 @@ def test_band_change_no_mask_requires_both_dates(tmp_path, func_name):
     base_path, chng_path, hole = _make_one_date_hole_pair(tmp_path)
     out_img = tmp_path / f"{func_name}.tif"
     getattr(icm, func_name)(
-        base_path, chng_path, str(out_img), no_data_val=-9999.0, use_pbar=False
+        base_path, chng_path, str(out_img), out_no_data_val=-9999.0, use_pbar=False
     )
     with rasterio.open(out_img) as src:
         out_arr = src.read()
@@ -270,7 +272,7 @@ def test_cva_no_mask_requires_both_dates(tmp_path):
     out_dist = tmp_path / "cva_dist.tif"
     icm.change_vector_analysis(
         base_path, chng_path, str(out_bin), str(out_dist),
-        no_data_val=-9999.0, use_pbar=False,
+        out_no_data_val=-9999.0, use_pbar=False,
     )
     with rasterio.open(out_bin) as src:
         bin_arr = src.read(1)
@@ -291,7 +293,7 @@ def test_sfa_mad_no_mask_requires_both_dates(tmp_path):
     sfa_dist = tmp_path / "sfa_dist.tif"
     icm.slow_feature_analysis(
         base_path, chng_path, str(sfa_bin), str(sfa_dist),
-        sfa_max_iter=10, no_data_val=-9999.0, use_pbar=False,
+        sfa_max_iter=10, out_no_data_val=-9999.0, use_pbar=False,
     )
     with rasterio.open(sfa_bin) as src:
         assert np.all(src.read(1)[hole] == 255)
@@ -303,7 +305,7 @@ def test_sfa_mad_no_mask_requires_both_dates(tmp_path):
     mad_vars = tmp_path / "mad_vars.tif"
     icm.multivariate_alteration_detection(
         base_path, chng_path, str(mad_bin), str(mad_dist), str(mad_vars),
-        mad_max_iter=10, use_kmeans=False, no_data_val=-9999.0, use_pbar=False,
+        mad_max_iter=10, use_kmeans=False, out_no_data_val=-9999.0, use_pbar=False,
     )
     with rasterio.open(mad_bin) as src:
         assert np.all(src.read(1)[hole] == 255)
@@ -832,8 +834,8 @@ def test_image_ratio_zero_denominator_is_no_data(tmp_path):
     _write_raster(base_path, np.array([[[10.0, 6.0]]], dtype=np.float32))
     _write_raster(chng_path, np.array([[[0.0, 3.0]]], dtype=np.float32))
     out = tmp_path / "ratio.tif"
-    icm.image_ratio(str(base_path), str(chng_path), str(out), no_data_val=-9999.0,
-                    base_img_no_data=-1, chng_img_no_data=-1, use_pbar=False)
+    icm.image_ratio(str(base_path), str(chng_path), str(out), out_no_data_val=-9999.0,
+                    base_no_data_val=-1, chng_no_data_val=-1, use_pbar=False)
     with rasterio.open(out) as src:
         np.testing.assert_allclose(src.read(1), [[-9999.0, 2.0]])
 
@@ -862,10 +864,10 @@ def test_changedetect_streaming_and_binary_nodata_255(tmp_path, monkeypatch):
         base_img,
         chng_img,
         out_diff,
-        vld_msk_img=msk_img,
-        vld_msk_val=1,
+        valid_msk_img=msk_img,
+        valid_msk_val=1,
         apply_std=True,
-        no_data_val=-999.0,
+        out_no_data_val=-999.0,
         calc_stats=False,
         use_pbar=False,
     )
@@ -880,10 +882,10 @@ def test_changedetect_streaming_and_binary_nodata_255(tmp_path, monkeypatch):
         base_img,
         chng_img,
         out_ratio,
-        vld_msk_img=msk_img,
-        vld_msk_val=1,
+        valid_msk_img=msk_img,
+        valid_msk_val=1,
         apply_std=False,
-        no_data_val=-999.0,
+        out_no_data_val=-999.0,
         calc_stats=False,
         use_pbar=False,
     )
@@ -901,8 +903,8 @@ def test_changedetect_streaming_and_binary_nodata_255(tmp_path, monkeypatch):
         chng_img,
         cva_bin,
         cva_dist,
-        vld_msk_img=msk_img,
-        vld_msk_val=1,
+        valid_msk_img=msk_img,
+        valid_msk_val=1,
         calc_stats=False,
         use_pbar=False,
     )
@@ -913,8 +915,8 @@ def test_changedetect_streaming_and_binary_nodata_255(tmp_path, monkeypatch):
         chng_img,
         sfa_bin,
         sfa_dist,
-        vld_msk_img=msk_img,
-        vld_msk_val=1,
+        valid_msk_img=msk_img,
+        valid_msk_val=1,
         sfa_max_iter=5,
         calc_stats=False,
         use_pbar=False,
@@ -928,8 +930,8 @@ def test_changedetect_streaming_and_binary_nodata_255(tmp_path, monkeypatch):
         mad_bin,
         mad_dist,
         mad_vars,
-        vld_msk_img=msk_img,
-        vld_msk_val=1,
+        valid_msk_img=msk_img,
+        valid_msk_val=1,
         mad_max_iter=5,
         use_kmeans=False,
         calc_stats=False,

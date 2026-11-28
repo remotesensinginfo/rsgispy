@@ -29,6 +29,7 @@ from rsgispy._tilegraph._wrap import (
     run_wrapper_graph,
 )
 from rsgispy.imageprocess import (
+    validate_out_nodata,
     IntersectionGrid,
     NodeMeta,
     TileContext,
@@ -143,7 +144,7 @@ def _finish_binary_change_img(
 def _validate_change_inputs(
     in_base_img: str,
     in_chng_img: str,
-    vld_msk_img: Optional[str],
+    valid_msk_img: Optional[str],
     img_base_bands: Optional[Sequence[int]],
     img_chng_bands: Optional[Sequence[int]],
 ) -> Tuple[List[int], List[int], int, int]:
@@ -194,9 +195,9 @@ def _validate_change_inputs(
         )
 
     img_size_x, img_size_y = get_img_size(in_base_img)
-    if vld_msk_img is not None:
-        ensure_file_exists(vld_msk_img, "Valid mask image")
-        msk_size_x, msk_size_y = get_img_size(vld_msk_img)
+    if valid_msk_img is not None:
+        ensure_file_exists(valid_msk_img, "Valid mask image")
+        msk_size_x, msk_size_y = get_img_size(valid_msk_img)
         if (msk_size_x, msk_size_y) != (img_size_x, img_size_y):
             raise rsgispy.RSGISPyException(
                 "Valid mask image dimensions do not match input images."
@@ -208,20 +209,20 @@ def _validate_change_inputs(
 def _both_dates_valid(
     base_arr: np.ndarray,
     chng_arr: np.ndarray,
-    base_img_no_data: float,
-    chng_img_no_data: float,
+    base_no_data_val: float,
+    chng_no_data_val: float,
 ) -> np.ndarray:
     """
-    Return the valid-pixel mask used when no ``vld_msk_img`` is given: a pixel
+    Return the valid-pixel mask used when no ``valid_msk_img`` is given: a pixel
     is valid only when **every** band of **both** dates is finite and not
     equal to that image's no-data value (a pixel with one missing band is
     not compared). Arrays are ``(n_bands, ...)``.
     """
     base_vld = np.all(
-        (base_arr != base_img_no_data) & np.isfinite(base_arr), axis=0
+        (base_arr != base_no_data_val) & np.isfinite(base_arr), axis=0
     )
     chng_vld = np.all(
-        (chng_arr != chng_img_no_data) & np.isfinite(chng_arr), axis=0
+        (chng_arr != chng_no_data_val) & np.isfinite(chng_arr), axis=0
     )
     return base_vld & chng_vld
 
@@ -229,12 +230,12 @@ def _both_dates_valid(
 def _prepare_change_inputs(
     in_base_img: str,
     in_chng_img: str,
-    vld_msk_img: Optional[str],
-    vld_msk_val: int,
+    valid_msk_img: Optional[str],
+    valid_msk_val: int,
     img_base_bands: Optional[Sequence[int]],
     img_chng_bands: Optional[Sequence[int]],
-    base_img_no_data: float,
-    chng_img_no_data: float,
+    base_no_data_val: float,
+    chng_no_data_val: float,
     apply_std: bool,
     min_valid_pxls: int = 0,
 ) -> Tuple[int, int, int, int, np.ndarray, np.ndarray, np.ndarray]:
@@ -250,7 +251,7 @@ def _prepare_change_inputs(
     base_bands, chng_bands, img_size_x, img_size_y = _validate_change_inputs(
         in_base_img=in_base_img,
         in_chng_img=in_chng_img,
-        vld_msk_img=vld_msk_img,
+        valid_msk_img=valid_msk_img,
         img_base_bands=img_base_bands,
         img_chng_bands=img_chng_bands,
     )
@@ -267,28 +268,28 @@ def _prepare_change_inputs(
     base_arr = np.nan_to_num(
         base_arr,
         copy=True,
-        nan=base_img_no_data,
-        posinf=base_img_no_data,
-        neginf=base_img_no_data,
+        nan=base_no_data_val,
+        posinf=base_no_data_val,
+        neginf=base_no_data_val,
     )
     chng_arr = np.nan_to_num(
         chng_arr,
         copy=True,
-        nan=chng_img_no_data,
-        posinf=chng_img_no_data,
-        neginf=chng_img_no_data,
+        nan=chng_no_data_val,
+        posinf=chng_no_data_val,
+        neginf=chng_no_data_val,
     )
 
-    if vld_msk_img is not None:
-        vld_msk_arr = get_img_data_as_arr(vld_msk_img, img_bands=[1])[0]
+    if valid_msk_img is not None:
+        vld_msk_arr = get_img_data_as_arr(valid_msk_img, img_bands=[1])[0]
     else:
         vld_msk_arr = np.where(
-            _both_dates_valid(base_arr, chng_arr, base_img_no_data, chng_img_no_data),
-            int(vld_msk_val),
+            _both_dates_valid(base_arr, chng_arr, base_no_data_val, chng_no_data_val),
+            int(valid_msk_val),
             0,
         )
 
-    vld_flat = vld_msk_arr.reshape(n_pxls) == vld_msk_val
+    vld_flat = vld_msk_arr.reshape(n_pxls) == valid_msk_val
     pxl_ids = np.flatnonzero(vld_flat)
     if pxl_ids.size < min_valid_pxls:
         raise rsgispy.RSGISPyException(
@@ -339,31 +340,31 @@ def _read_change_window(
     base_bands: Sequence[int],
     chng_bands: Sequence[int],
     win: rasterio.windows.Window,
-    vld_msk_val: int,
-    base_img_no_data: float,
-    chng_img_no_data: float,
+    valid_msk_val: int,
+    base_no_data_val: float,
+    chng_no_data_val: float,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Read and sanitise one window of base/change bands and its 2D valid mask."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     base_blk = np.nan_to_num(
         base_src.read(base_bands, window=win, out_dtype=np.float64),
         copy=True,
-        nan=base_img_no_data,
-        posinf=base_img_no_data,
-        neginf=base_img_no_data,
+        nan=base_no_data_val,
+        posinf=base_no_data_val,
+        neginf=base_no_data_val,
     )
     chng_blk = np.nan_to_num(
         chng_src.read(chng_bands, window=win, out_dtype=np.float64),
         copy=True,
-        nan=chng_img_no_data,
-        posinf=chng_img_no_data,
-        neginf=chng_img_no_data,
+        nan=chng_no_data_val,
+        posinf=chng_no_data_val,
+        neginf=chng_no_data_val,
     )
     if msk_src is not None:
-        vld_2d = msk_src.read(1, window=win) == vld_msk_val
+        vld_2d = msk_src.read(1, window=win) == valid_msk_val
     else:
         vld_2d = _both_dates_valid(
-            base_blk, chng_blk, base_img_no_data, chng_img_no_data
+            base_blk, chng_blk, base_no_data_val, chng_no_data_val
         )
     return base_blk, chng_blk, vld_2d
 
@@ -371,8 +372,8 @@ def _read_change_window(
 def _change_std_params(
     in_base_img: str,
     in_chng_img: str,
-    vld_msk_img: Optional[str],
-    vld_msk_val: int,
+    valid_msk_img: Optional[str],
+    valid_msk_val: int,
     base_bands: Sequence[int],
     chng_bands: Sequence[int],
     nodata: Tuple[float, float],
@@ -386,7 +387,7 @@ def _change_std_params(
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     n_bands = len(base_bands)
-    base_img_no_data, chng_img_no_data = nodata
+    base_no_data_val, chng_no_data_val = nodata
     img_x, img_y = img_size
     mean_b = np.zeros(n_bands, dtype=np.float64)
     std_b = np.ones(n_bands, dtype=np.float64)
@@ -396,8 +397,8 @@ def _change_std_params(
         base_src = stack.enter_context(rasterio.open(in_base_img, "r"))
         chng_src = stack.enter_context(rasterio.open(in_chng_img, "r"))
         msk_src = (
-            stack.enter_context(rasterio.open(vld_msk_img, "r"))
-            if vld_msk_img is not None
+            stack.enter_context(rasterio.open(valid_msk_img, "r"))
+            if valid_msk_img is not None
             else None
         )
         n_vld = 0
@@ -411,9 +412,9 @@ def _change_std_params(
                 base_bands,
                 chng_bands,
                 win,
-                vld_msk_val,
-                base_img_no_data,
-                chng_img_no_data,
+                valid_msk_val,
+                base_no_data_val,
+                chng_no_data_val,
             )
             if np.any(vld_2d):
                 b_v = b_blk[:, vld_2d]
@@ -442,11 +443,13 @@ class _BandChangeNode(TileNode):
         super().__init__(inputs=tuple(inputs), name=name or f"image_{op_kind}")
         self.op_kind = op_kind
         self.has_mask = len(inputs) > 2
-        self.vld_msk_val = settings["vld_msk_val"]
-        self.base_nd = settings["base_img_no_data"]
-        self.chng_nd = settings["chng_img_no_data"]
-        self.no_data_val = settings["no_data_val"]
-        self.fill_val = 0.0 if self.no_data_val is None else float(self.no_data_val)
+        self.valid_msk_val = settings["valid_msk_val"]
+        self.base_nd = settings["base_no_data_val"]
+        self.chng_nd = settings["chng_no_data_val"]
+        self.no_data_val = float(
+            validate_out_nodata(settings["out_no_data_val"], np.dtype(np.float64))
+        )
+        self.fill_val = self.no_data_val
         std_params = settings["std_params"]
         self.std_params: Optional[Tuple[np.ndarray, ...]] = (
             tuple(np.asarray(v, dtype=np.float64).ravel() for v in std_params)
@@ -501,7 +504,7 @@ class _BandChangeNode(TileNode):
             neginf=self.chng_nd,
         )
         if self.has_mask:
-            vld_2d = aligned[2].data[0] == self.vld_msk_val
+            vld_2d = aligned[2].data[0] == self.valid_msk_val
         else:
             vld_2d = _both_dates_valid(b_blk, c_blk, self.base_nd, self.chng_nd)
         out_blk = np.full(b_blk.shape, self.fill_val, dtype=np.float64)
@@ -537,26 +540,26 @@ def _band_change_node(
     base: TileNode,
     chng: TileNode,
     op_kind: str,
-    vld_msk: Optional[TileNode],
+    valid_msk_img: Optional[TileNode],
     settings: Mapping[str, Any],
     name: Optional[str],
 ) -> TileNode:
     """Build a :class:`_BandChangeNode`."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    inputs = [base, chng] + ([vld_msk] if vld_msk is not None else [])
+    inputs = [base, chng] + ([valid_msk_img] if valid_msk_img is not None else [])
     return _BandChangeNode(inputs, op_kind, settings, name=name)
 
 
 def image_difference_node(
     base: TileNode,
     chng: TileNode,
-    vld_msk: Optional[TileNode] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[TileNode] = None,
+    valid_msk_val: int = 1,
     std_params: Optional[Sequence[Sequence[float]]] = None,
     *,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
-    no_data_val: Optional[float] = None,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
+    out_no_data_val: Optional[float] = None,
     name: Optional[str] = None,
 ) -> TileNode:
     """
@@ -565,10 +568,10 @@ def image_difference_node(
     bands, for chaining in a :class:`~rsgispy.imageprocess.TileGraph` (e.g.
     the difference of two index nodes, followed by a filter).
 
-    Valid pixels are those where band 1 of ``vld_msk`` equals
-    ``vld_msk_val`` or, without a mask, where both dates have data (as in
-    :func:`image_difference`); other pixels are set to ``no_data_val`` (or
-    ``0`` when it is ``None``). Standardisation (``apply_std`` in
+    Valid pixels are those where band 1 of ``valid_msk_img`` equals
+    ``valid_msk_val`` or, without a mask, where both dates have data (as in
+    :func:`image_difference`); other pixels are set to ``out_no_data_val``
+    (``None``: ``-9999``). Standardisation (``apply_std`` in
     :func:`image_difference`) needs whole-image statistics, so supply them as
     ``std_params = (mean_base, std_base, mean_chng, std_chng)`` (one value per
     band each). The node outputs ``float64`` blocks with the bands of
@@ -576,13 +579,14 @@ def image_difference_node(
 
     :param base: Node of the base (reference) image.
     :param chng: Node of the change image.
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param vld_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param std_params: Optional per-band ``(mean_base, std_base, mean_chng,
                        std_chng)`` to standardise each band first.
-    :param base_img_no_data: No-data value of ``base`` (Default = ``0``).
-    :param chng_img_no_data: No-data value of ``chng`` (Default = ``0``).
-    :param no_data_val: Optional output no-data value.
+    :param base_no_data_val: No-data value of ``base`` (Default = ``0``).
+    :param chng_no_data_val: No-data value of ``chng`` (Default = ``0``).
+    :param out_no_data_val: Output no-data value (Default = ``None``:
+                            ``-9999``).
     :param name: Optional node name (Default = ``'image_difference'``).
     :return: :class:`~rsgispy.imageprocess.TileNode`.
 
@@ -596,32 +600,40 @@ def image_difference_node(
         ndvi1 = calc_indices_node(RasterSource("t1.tif"), bands, ["NDVI"])
         ndvi2 = calc_indices_node(RasterSource("t2.tif"), bands, ["NDVI"])
         diff = image_difference_node(
-            ndvi1, ndvi2, base_img_no_data=-999, chng_img_no_data=-999,
-            no_data_val=-999,
+            ndvi1, ndvi2, base_no_data_val=-999, chng_no_data_val=-999,
+            out_no_data_val=-999,
         )
         TileGraph(DiskSink(diff, "dndvi.tif")).run()
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     settings = {
-        "vld_msk_val": vld_msk_val,
-        "base_img_no_data": base_img_no_data,
-        "chng_img_no_data": chng_img_no_data,
-        "no_data_val": no_data_val,
+        "valid_msk_val": valid_msk_val,
+        "base_no_data_val": base_no_data_val,
+        "chng_no_data_val": chng_no_data_val,
+        "out_no_data_val": out_no_data_val,
         "std_params": std_params,
     }
-    return _band_change_node(base, chng, "difference", vld_msk, settings, name)
+    return _band_change_node(base, chng, "difference", valid_msk_img, settings, name)
 
 
 def image_ratio_node(
     base: TileNode,
     chng: TileNode,
-    vld_msk: Optional[TileNode] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[TileNode] = None,
+    valid_msk_val: int = 1,
     std_params: Optional[Sequence[Sequence[float]]] = None,
     *,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
-    no_data_val: Optional[float] = None,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
+    out_no_data_val: Optional[float] = None,
     name: Optional[str] = None,
 ) -> TileNode:
     """
@@ -632,13 +644,14 @@ def image_ratio_node(
 
     :param base: Node of the base (reference) image.
     :param chng: Node of the change image.
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param vld_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param std_params: Optional per-band ``(mean_base, std_base, mean_chng,
                        std_chng)`` to standardise each band first.
-    :param base_img_no_data: No-data value of ``base`` (Default = ``0``).
-    :param chng_img_no_data: No-data value of ``chng`` (Default = ``0``).
-    :param no_data_val: Optional output no-data value.
+    :param base_no_data_val: No-data value of ``base`` (Default = ``0``).
+    :param chng_no_data_val: No-data value of ``chng`` (Default = ``0``).
+    :param out_no_data_val: Output no-data value (Default = ``None``:
+                            ``-9999``).
     :param name: Optional node name (Default = ``'image_ratio'``).
     :return: :class:`~rsgispy.imageprocess.TileNode`.
 
@@ -651,16 +664,24 @@ def image_ratio_node(
         t1 = lee_filter_node(RasterSource("s1_t1.tif"), 5)
         t2 = lee_filter_node(RasterSource("s1_t2.tif"), 5)
         TileGraph(DiskSink(image_ratio_node(t1, t2), "ratio.tif")).run()
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     settings = {
-        "vld_msk_val": vld_msk_val,
-        "base_img_no_data": base_img_no_data,
-        "chng_img_no_data": chng_img_no_data,
-        "no_data_val": no_data_val,
+        "valid_msk_val": valid_msk_val,
+        "base_no_data_val": base_no_data_val,
+        "chng_no_data_val": chng_no_data_val,
+        "out_no_data_val": out_no_data_val,
         "std_params": std_params,
     }
-    return _band_change_node(base, chng, "ratio", vld_msk, settings, name)
+    return _band_change_node(base, chng, "ratio", valid_msk_img, settings, name)
 
 
 def _stream_band_change_op(
@@ -668,16 +689,16 @@ def _stream_band_change_op(
     in_chng_img: str,
     output_img: str,
     op_kind: str,
-    vld_msk_img: Optional[str],
-    vld_msk_val: int,
+    valid_msk_img: Optional[str],
+    valid_msk_val: int,
     apply_std: bool,
     img_base_bands: Optional[Sequence[int]],
     img_chng_bands: Optional[Sequence[int]],
     gdalformat: str,
     datatype: Optional[int],
-    no_data_val: Optional[float],
-    base_img_no_data: float,
-    chng_img_no_data: float,
+    out_no_data_val: Optional[float],
+    base_no_data_val: float,
+    chng_no_data_val: float,
     calc_stats: bool,
     use_pbar: bool,
 ) -> None:
@@ -689,11 +710,14 @@ def _stream_band_change_op(
     # pylint: disable=too-many-locals
     out_dtype = rsgispy.TYPE_32FLOAT if datatype is None else datatype
     rsgispy.get_rasterio_datatype(out_dtype)
+    out_no_data_val = float(validate_out_nodata(
+        out_no_data_val, np.dtype(rsgispy.get_numpy_datatype(out_dtype))
+    ))
 
     base_bands, chng_bands, img_x, img_y = _validate_change_inputs(
         in_base_img=in_base_img,
         in_chng_img=in_chng_img,
-        vld_msk_img=vld_msk_img,
+        valid_msk_img=valid_msk_img,
         img_base_bands=img_base_bands,
         img_chng_bands=img_chng_bands,
     )
@@ -702,11 +726,11 @@ def _stream_band_change_op(
         std_params = _change_std_params(
             in_base_img,
             in_chng_img,
-            vld_msk_img,
-            vld_msk_val,
+            valid_msk_img,
+            valid_msk_val,
             base_bands,
             chng_bands,
-            (base_img_no_data, chng_img_no_data),
+            (base_no_data_val, chng_no_data_val),
             (img_x, img_y),
             use_pbar,
         )
@@ -714,23 +738,23 @@ def _stream_band_change_op(
     with rasterio.open(in_base_img, "r") as base_src:
         grid = IntersectionGrid.from_dataset(base_src)
     # The inputs were checked above (same extent; mask of the same size).
-    vld_msk = None
-    if vld_msk_img is not None:
-        with rasterio.open(vld_msk_img, "r") as msk_src:
+    msk_node = None
+    if valid_msk_img is not None:
+        with rasterio.open(valid_msk_img, "r") as msk_src:
             msk_dtype = msk_src.dtypes[0]
-        vld_msk = GridRasterSource(vld_msk_img, grid, bands=1, dtype=msk_dtype)
+        msk_node = GridRasterSource(valid_msk_img, grid, bands=1, dtype=msk_dtype)
     settings = {
-        "vld_msk_val": vld_msk_val,
-        "base_img_no_data": base_img_no_data,
-        "chng_img_no_data": chng_img_no_data,
-        "no_data_val": no_data_val,
+        "valid_msk_val": valid_msk_val,
+        "base_no_data_val": base_no_data_val,
+        "chng_no_data_val": chng_no_data_val,
+        "out_no_data_val": out_no_data_val,
         "std_params": std_params,
     }
     node = _band_change_node(
         GridRasterSource(in_base_img, grid, bands=base_bands),
         GridRasterSource(in_chng_img, grid, bands=chng_bands),
         "difference" if op_kind == "diff" else "ratio",
-        vld_msk,
+        msk_node,
         settings,
         None,
     )
@@ -739,7 +763,7 @@ def _stream_band_change_op(
         output_img,
         gdalformat=gdalformat,
         datatype=out_dtype,
-        nodata=no_data_val,
+        nodata=out_no_data_val,
         calc_stats=calc_stats,
     )
     run_wrapper_graph(sink, use_pbar=use_pbar)
@@ -803,7 +827,7 @@ def _warn_not_converged(
         f"was {last_change:.3g}, above {eps_param}={epsilon:g}. The "
         "reweighting may have locked on to part of the image (one type of "
         "land cover), so check the result. Restricting the analysis with a "
-        "valid mask (vld_msk_img) to areas of comparable land cover usually "
+        "valid mask (valid_msk_img) to areas of comparable land cover usually "
         "helps.",
         UserWarning,
         stacklevel=3,
@@ -814,17 +838,17 @@ def image_difference(
     in_base_img: str,
     in_chng_img: str,
     out_diff_img: str,
-    vld_msk_img: Optional[str] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
     apply_std: bool = False,
     img_base_bands: Optional[Sequence[int]] = None,
     img_chng_bands: Optional[Sequence[int]] = None,
     *,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
-    no_data_val: Optional[float] = None,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
+    out_no_data_val: Optional[float] = None,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
     calc_stats: bool = True,
     use_pbar: bool = True,
 ) -> None:
@@ -835,14 +859,14 @@ def image_difference(
     :param in_base_img: Path to the input base (reference) image file.
     :param in_chng_img: Path to the input change image file.
     :param out_diff_img: Path to the output difference image file.
-    :param vld_msk_img: Optional path to a valid-pixel mask image (band 1 used).
+    :param valid_msk_img: Optional path to a valid-pixel mask image (band 1 used).
                         If ``None`` (Default), a pixel is valid only where
                         **both** images have data: every selected band of
                         each image is finite and not equal to
-                        ``base_img_no_data`` / ``chng_img_no_data``. Pixels
+                        ``base_no_data_val`` / ``chng_no_data_val``. Pixels
                         with a missing band on either date are written as
                         no data.
-    :param vld_msk_val: Pixel value in ``vld_msk_img`` indicating valid pixels
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` indicating valid pixels
                         (Default = ``1``).
     :param apply_std: If ``True``, standardise each band prior to differencing
                       (Default = ``False``).
@@ -852,11 +876,11 @@ def image_difference(
     :param datatype: Optional ``rsgispy.TYPE_*`` output data type
                      (Default = ``None``, which uses
                      :data:`rsgispy.TYPE_32FLOAT`).
-    :param no_data_val: Optional output no-data value, written to invalid
-                        pixels (Default = ``None``: invalid pixels are
-                        written as ``0`` and no no-data value is set).
-    :param base_img_no_data: No-data value in ``in_base_img`` (Default = ``0``).
-    :param chng_img_no_data: No-data value in ``in_chng_img`` (Default = ``0``).
+    :param out_no_data_val: Output no-data value, written to invalid pixels and
+                            set on the output (Default = ``None``: the default
+                            for ``datatype``, ``-9999`` for float).
+    :param base_no_data_val: No-data value in ``in_base_img`` (Default = ``0``).
+    :param chng_no_data_val: No-data value in ``in_chng_img`` (Default = ``0``).
     :param calc_stats: If ``True``, compute output image statistics and pyramids
                        (Default = ``True``).
     :param use_pbar: If ``True``, display a progress bar during processing
@@ -867,6 +891,14 @@ def image_difference(
         import rsgispy.changedetect.imgchngmthds as icm
 
         icm.image_difference("t1.tif", "t2.tif", "diff.tif")
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     _stream_band_change_op(
@@ -874,16 +906,16 @@ def image_difference(
         in_chng_img=in_chng_img,
         output_img=out_diff_img,
         op_kind="diff",
-        vld_msk_img=vld_msk_img,
-        vld_msk_val=vld_msk_val,
+        valid_msk_img=valid_msk_img,
+        valid_msk_val=valid_msk_val,
         apply_std=apply_std,
         img_base_bands=img_base_bands,
         img_chng_bands=img_chng_bands,
         gdalformat=gdalformat,
         datatype=datatype,
-        no_data_val=no_data_val,
-        base_img_no_data=base_img_no_data,
-        chng_img_no_data=chng_img_no_data,
+        out_no_data_val=out_no_data_val,
+        base_no_data_val=base_no_data_val,
+        chng_no_data_val=chng_no_data_val,
         calc_stats=calc_stats,
         use_pbar=use_pbar,
     )
@@ -893,17 +925,17 @@ def image_ratio(
     in_base_img: str,
     in_chng_img: str,
     out_ratio_img: str,
-    vld_msk_img: Optional[str] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
     apply_std: bool = False,
     img_base_bands: Optional[Sequence[int]] = None,
     img_chng_bands: Optional[Sequence[int]] = None,
     *,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
-    no_data_val: Optional[float] = None,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
+    out_no_data_val: Optional[float] = None,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
     calc_stats: bool = True,
     use_pbar: bool = True,
 ) -> None:
@@ -914,14 +946,14 @@ def image_ratio(
     :param in_base_img: Path to the input base (reference) image file.
     :param in_chng_img: Path to the input change image file.
     :param out_ratio_img: Path to the output ratio image file.
-    :param vld_msk_img: Optional path to a valid-pixel mask image (band 1 used).
+    :param valid_msk_img: Optional path to a valid-pixel mask image (band 1 used).
                         If ``None`` (Default), a pixel is valid only where
                         **both** images have data: every selected band of
                         each image is finite and not equal to
-                        ``base_img_no_data`` / ``chng_img_no_data``. Pixels
+                        ``base_no_data_val`` / ``chng_no_data_val``. Pixels
                         with a missing band on either date are written as
                         no data.
-    :param vld_msk_val: Pixel value in ``vld_msk_img`` indicating valid pixels
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` indicating valid pixels
                         (Default = ``1``).
     :param apply_std: If ``True``, standardise each band prior to ratioing
                       (Default = ``False``).
@@ -931,11 +963,11 @@ def image_ratio(
     :param datatype: Optional ``rsgispy.TYPE_*`` output data type
                      (Default = ``None``, which uses
                      :data:`rsgispy.TYPE_32FLOAT`).
-    :param no_data_val: Optional output no-data value, written to invalid
-                        pixels (Default = ``None``: invalid pixels are
-                        written as ``0`` and no no-data value is set).
-    :param base_img_no_data: No-data value in ``in_base_img`` (Default = ``0``).
-    :param chng_img_no_data: No-data value in ``in_chng_img`` (Default = ``0``).
+    :param out_no_data_val: Output no-data value, written to invalid pixels and
+                            set on the output (Default = ``None``: the default
+                            for ``datatype``, ``-9999`` for float).
+    :param base_no_data_val: No-data value in ``in_base_img`` (Default = ``0``).
+    :param chng_no_data_val: No-data value in ``in_chng_img`` (Default = ``0``).
     :param calc_stats: If ``True``, compute output image statistics and pyramids
                        (Default = ``True``).
     :param use_pbar: If ``True``, display a progress bar during processing
@@ -946,6 +978,14 @@ def image_ratio(
         import rsgispy.changedetect.imgchngmthds as icm
 
         icm.image_ratio("t1.tif", "t2.tif", "ratio.tif")
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     _stream_band_change_op(
@@ -953,16 +993,16 @@ def image_ratio(
         in_chng_img=in_chng_img,
         output_img=out_ratio_img,
         op_kind="ratio",
-        vld_msk_img=vld_msk_img,
-        vld_msk_val=vld_msk_val,
+        valid_msk_img=valid_msk_img,
+        valid_msk_val=valid_msk_val,
         apply_std=apply_std,
         img_base_bands=img_base_bands,
         img_chng_bands=img_chng_bands,
         gdalformat=gdalformat,
         datatype=datatype,
-        no_data_val=no_data_val,
-        base_img_no_data=base_img_no_data,
-        chng_img_no_data=chng_img_no_data,
+        out_no_data_val=out_no_data_val,
+        base_no_data_val=base_no_data_val,
+        chng_no_data_val=chng_no_data_val,
         calc_stats=calc_stats,
         use_pbar=use_pbar,
     )
@@ -973,8 +1013,8 @@ def change_vector_analysis(
     in_chng_img: str,
     out_chng_img: str,
     out_chng_dist_img: str,
-    vld_msk_img: Optional[str] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
     apply_std: bool = False,
     img_base_bands: Optional[Sequence[int]] = None,
     img_chng_bands: Optional[Sequence[int]] = None,
@@ -984,9 +1024,9 @@ def change_vector_analysis(
     centre_on_threshold: bool = True,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
-    no_data_val: float = -9999.0,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
+    out_no_data_val: float = -9999.0,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
     calc_stats: bool = True,
     use_pbar: bool = True,
 ) -> Dict[str, Any]:
@@ -1009,14 +1049,14 @@ def change_vector_analysis(
                               ``centre_on_threshold=True`` (so values above
                               ``0`` are change), otherwise the magnitude
                               itself.
-    :param vld_msk_img: Optional path to a valid-pixel mask image (band 1 used).
+    :param valid_msk_img: Optional path to a valid-pixel mask image (band 1 used).
                         If ``None`` (Default), a pixel is valid only where
                         **both** images have data: every selected band of
                         each image is finite and not equal to
-                        ``base_img_no_data`` / ``chng_img_no_data``. Pixels
+                        ``base_no_data_val`` / ``chng_no_data_val``. Pixels
                         with a missing band on either date are written as
                         no data.
-    :param vld_msk_val: Pixel value in ``vld_msk_img`` indicating valid pixels
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` indicating valid pixels
                         (Default = ``1``).
     :param apply_std: If ``True``, standardise each band prior to CVA
                       (Default = ``False``).
@@ -1038,13 +1078,13 @@ def change_vector_analysis(
                                 (Otsu or K-means), so ``distance > 0`` is the
                                 same as the binary change map. If ``False``,
                                 write the distance itself.
-    :param no_data_val: Output no-data value for ``out_chng_dist_img``,
+    :param out_no_data_val: Output no-data value for ``out_chng_dist_img``,
                         written to invalid pixels and set as the file's
                         no-data value (Default = ``-9999``, which a valid
                         distance cannot normally take). Invalid pixels are
                         ``255`` (no data) in ``out_chng_img``.
-    :param base_img_no_data: No-data value in ``in_base_img`` (Default = ``0``).
-    :param chng_img_no_data: No-data value in ``in_chng_img`` (Default = ``0``).
+    :param base_no_data_val: No-data value in ``in_base_img`` (Default = ``0``).
+    :param chng_no_data_val: No-data value in ``in_chng_img`` (Default = ``0``).
     :param calc_stats: If ``True``, compute output image statistics and pyramids
                        (thematic statistics for ``out_chng_img``)
                        (Default = ``True``).
@@ -1067,6 +1107,14 @@ def change_vector_analysis(
             "t1.tif", "t2.tif", "cva_bin.tif", "cva_dist.tif"
         )
         print(out["threshold"], out["n_change"] / out["n_valid"])
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     out_dtype = rsgispy.TYPE_32FLOAT if datatype is None else datatype
@@ -1081,12 +1129,12 @@ def change_vector_analysis(
     _, img_x, img_y, n_pxls, pxl_ids, base_flat, chng_flat = _prepare_change_inputs(
         in_base_img=in_base_img,
         in_chng_img=in_chng_img,
-        vld_msk_img=vld_msk_img,
-        vld_msk_val=vld_msk_val,
+        valid_msk_img=valid_msk_img,
+        valid_msk_val=valid_msk_val,
         img_base_bands=img_base_bands,
         img_chng_bands=img_chng_bands,
-        base_img_no_data=base_img_no_data,
-        chng_img_no_data=chng_img_no_data,
+        base_no_data_val=base_no_data_val,
+        chng_no_data_val=chng_no_data_val,
         apply_std=apply_std,
         min_valid_pxls=50,
     )
@@ -1100,7 +1148,7 @@ def change_vector_analysis(
     )
     dist_offset = chng_thres if centre_on_threshold else 0.0
 
-    l2_flat_arr = np.full(n_pxls, float(no_data_val), dtype=np.float32)
+    l2_flat_arr = np.full(n_pxls, float(out_no_data_val), dtype=np.float32)
     l2_flat_arr[pxl_ids] = (l2_norm - dist_offset).astype(np.float32, copy=False)
     l2_dist_img = l2_flat_arr.reshape((1, img_y, img_x))
 
@@ -1110,7 +1158,7 @@ def change_vector_analysis(
         ref_img=in_base_img,
         gdalformat=gdalformat,
         datatype=out_dtype,
-        no_data_val=no_data_val,
+        no_data_val=out_no_data_val,
         calc_stats=False,
         use_pbar=use_pbar,
     )
@@ -1133,7 +1181,7 @@ def change_vector_analysis(
     if calc_stats:
         pop_img_stats(
             out_chng_dist_img,
-            no_data_val=no_data_val,
+            no_data_val=out_no_data_val,
             calc_pyramids=True,
             use_pbar=use_pbar,
         )
@@ -1153,8 +1201,8 @@ def slow_feature_analysis(
     in_chng_img: str,
     out_chng_img: str,
     out_chng_dist_img: str,
-    vld_msk_img: Optional[str] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
     apply_std: bool = False,
     img_base_bands: Optional[Sequence[int]] = None,
     img_chng_bands: Optional[Sequence[int]] = None,
@@ -1168,9 +1216,9 @@ def slow_feature_analysis(
     centre_on_threshold: bool = True,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
-    no_data_val: float = -9999.0,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
+    out_no_data_val: float = -9999.0,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
     calc_stats: bool = True,
     use_pbar: bool = True,
 ) -> Dict[str, Any]:
@@ -1191,14 +1239,14 @@ def slow_feature_analysis(
                               ``centre_on_threshold=True`` (so values above
                               ``0`` are change), otherwise the square root of
                               the chi-square distance itself.
-    :param vld_msk_img: Optional path to a valid-pixel mask image (band 1 used).
+    :param valid_msk_img: Optional path to a valid-pixel mask image (band 1 used).
                         If ``None`` (Default), a pixel is valid only where
                         **both** images have data: every selected band of
                         each image is finite and not equal to
-                        ``base_img_no_data`` / ``chng_img_no_data``. Pixels
+                        ``base_no_data_val`` / ``chng_no_data_val``. Pixels
                         with a missing band on either date are written as
                         no data.
-    :param vld_msk_val: Pixel value in ``vld_msk_img`` indicating valid pixels
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` indicating valid pixels
                         (Default = ``1``).
     :param apply_std: If ``True``, standardise each band prior to SFA
                       (Default = ``False``).
@@ -1227,13 +1275,13 @@ def slow_feature_analysis(
                                 (Otsu or K-means), so ``distance > 0`` is the
                                 same as the binary change map. If ``False``,
                                 write the distance itself.
-    :param no_data_val: Output no-data value for ``out_chng_dist_img``,
+    :param out_no_data_val: Output no-data value for ``out_chng_dist_img``,
                         written to invalid pixels and set as the file's
                         no-data value (Default = ``-9999``, which a valid
                         distance cannot normally take). Invalid pixels are
                         ``255`` (no data) in ``out_chng_img``.
-    :param base_img_no_data: No-data value in ``in_base_img`` (Default = ``0``).
-    :param chng_img_no_data: No-data value in ``in_chng_img`` (Default = ``0``).
+    :param base_no_data_val: No-data value in ``in_base_img`` (Default = ``0``).
+    :param chng_no_data_val: No-data value in ``in_chng_img`` (Default = ``0``).
     :param calc_stats: If ``True``, compute output image statistics and pyramids
                        (thematic statistics for ``out_chng_img``)
                        (Default = ``True``).
@@ -1258,7 +1306,7 @@ def slow_feature_analysis(
 
         If ``sfa_max_iter`` (> 1) is reached without meeting ``sfa_epsilon``
         a ``UserWarning`` is given. Over a varied scene the reweighting can
-        lock on to one land cover; restrict ``vld_msk_img`` to areas of
+        lock on to one land cover; restrict ``valid_msk_img`` to areas of
         comparable land cover. ``sfa_max_iter=1`` gives SFA without
         reweighting and no warning.
 
@@ -1271,6 +1319,14 @@ def slow_feature_analysis(
         )
         if not out["converged"]:
             print(f"Stopped after {out['n_iter']} iterations")
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements
@@ -1285,12 +1341,12 @@ def slow_feature_analysis(
         _prepare_change_inputs(
             in_base_img=in_base_img,
             in_chng_img=in_chng_img,
-            vld_msk_img=vld_msk_img,
-            vld_msk_val=vld_msk_val,
+            valid_msk_img=valid_msk_img,
+            valid_msk_val=valid_msk_val,
             img_base_bands=img_base_bands,
             img_chng_bands=img_chng_bands,
-            base_img_no_data=base_img_no_data,
-            chng_img_no_data=chng_img_no_data,
+            base_no_data_val=base_no_data_val,
+            chng_no_data_val=chng_no_data_val,
             apply_std=apply_std,
             min_valid_pxls=50,
         )
@@ -1396,7 +1452,7 @@ def slow_feature_analysis(
     )
     dist_offset = chng_thres if centre_on_threshold else 0.0
 
-    dist_flat = np.full(n_pxls, float(no_data_val), dtype=np.float32)
+    dist_flat = np.full(n_pxls, float(out_no_data_val), dtype=np.float32)
     dist_flat[pxl_ids] = (sqrt_chi2 - dist_offset).astype(np.float32, copy=False)
     create_img_from_array_ref_img(
         data_arr=dist_flat.reshape((1, img_y, img_x)),
@@ -1404,7 +1460,7 @@ def slow_feature_analysis(
         ref_img=in_base_img,
         gdalformat=gdalformat,
         datatype=out_dtype,
-        no_data_val=no_data_val,
+        no_data_val=out_no_data_val,
         calc_stats=False,
         use_pbar=use_pbar,
     )
@@ -1426,7 +1482,7 @@ def slow_feature_analysis(
     if calc_stats:
         pop_img_stats(
             out_chng_dist_img,
-            no_data_val=no_data_val,
+            no_data_val=out_no_data_val,
             calc_pyramids=True,
             use_pbar=use_pbar,
         )
@@ -1462,8 +1518,8 @@ def multivariate_alteration_detection(
     out_chng_img: str,
     out_chng_dist_img: str,
     out_chng_mads_img: str,
-    vld_msk_img: Optional[str] = None,
-    vld_msk_val: int = 1,
+    valid_msk_img: Optional[str] = None,
+    valid_msk_val: int = 1,
     apply_std: bool = False,
     img_base_bands: Optional[Sequence[int]] = None,
     img_chng_bands: Optional[Sequence[int]] = None,
@@ -1476,9 +1532,9 @@ def multivariate_alteration_detection(
     mad_regularisation: float = 0.0,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
-    no_data_val: float = -9999.0,
-    base_img_no_data: float = 0,
-    chng_img_no_data: float = 0,
+    out_no_data_val: float = -9999.0,
+    base_no_data_val: float = 0,
+    chng_no_data_val: float = 0,
     calc_stats: bool = True,
     use_pbar: bool = True,
 ) -> Dict[str, Any]:
@@ -1499,14 +1555,14 @@ def multivariate_alteration_detection(
                               map when ``centre_on_threshold=True`` (so values
                               above ``0`` are change).
     :param out_chng_mads_img: Path to the output MAD variates multi-band image.
-    :param vld_msk_img: Optional path to a valid-pixel mask image (band 1 used).
+    :param valid_msk_img: Optional path to a valid-pixel mask image (band 1 used).
                         If ``None`` (Default), a pixel is valid only where
                         **both** images have data: every selected band of
                         each image is finite and not equal to
-                        ``base_img_no_data`` / ``chng_img_no_data``. Pixels
+                        ``base_no_data_val`` / ``chng_no_data_val``. Pixels
                         with a missing band on either date are written as
                         no data.
-    :param vld_msk_val: Pixel value in ``vld_msk_img`` indicating valid pixels
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` indicating valid pixels
                         (Default = ``1``).
     :param apply_std: If ``True``, standardise each band prior to MAD
                       (Default = ``False``).
@@ -1542,13 +1598,13 @@ def multivariate_alteration_detection(
                                 K-means), so ``distance > 0`` is the same as
                                 the binary change map. If ``False``
                                 (Default), write the distance itself.
-    :param no_data_val: Output no-data value for ``out_chng_dist_img`` and
+    :param out_no_data_val: Output no-data value for ``out_chng_dist_img`` and
                         ``out_chng_mads_img``, written to invalid pixels and
                         set as the files' no-data value (Default = ``-9999``).
                         Invalid pixels are ``255`` (no data) in
                         ``out_chng_img``.
-    :param base_img_no_data: No-data value in ``in_base_img`` (Default = ``0``).
-    :param chng_img_no_data: No-data value in ``in_chng_img`` (Default = ``0``).
+    :param base_no_data_val: No-data value in ``in_base_img`` (Default = ``0``).
+    :param chng_no_data_val: No-data value in ``in_chng_img`` (Default = ``0``).
     :param calc_stats: If ``True``, compute output image statistics and pyramids
                        (thematic statistics for ``out_chng_img``)
                        (Default = ``True``).
@@ -1578,7 +1634,7 @@ def multivariate_alteration_detection(
         a ``UserWarning`` is given. Over a varied scene (e.g. water, forest
         and farmland, years apart) the reweighting can lock on to one land
         cover so that most of the rest is labelled change; restrict
-        ``vld_msk_img`` to areas of comparable land cover.
+        ``valid_msk_img`` to areas of comparable land cover.
         ``mad_max_iter=1`` gives MAD without reweighting and no warning.
 
     .. code:: python
@@ -1589,6 +1645,14 @@ def multivariate_alteration_detection(
             "t1.tif", "t2.tif", "mad_bin.tif", "mad_dist.tif", "mad_vars.tif"
         )
         print(out["canonical_correlations"], out["converged"])
+
+    .. versionchanged:: 0.5.1
+       The valid mask arguments are ``valid_msk_img`` / ``valid_msk_val``
+       (they were ``vld_msk_img`` / ``vld_msk_val``, and ``vld_msk`` for the
+       nodes), the input no-data values ``base_no_data_val`` /
+       ``chng_no_data_val`` (they were ``base_img_no_data`` /
+       ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+       ``no_data_val``), as in the rest of the package.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-statements
@@ -1613,12 +1677,12 @@ def multivariate_alteration_detection(
         _prepare_change_inputs(
             in_base_img=in_base_img,
             in_chng_img=in_chng_img,
-            vld_msk_img=vld_msk_img,
-            vld_msk_val=vld_msk_val,
+            valid_msk_img=valid_msk_img,
+            valid_msk_val=valid_msk_val,
             img_base_bands=img_base_bands,
             img_chng_bands=img_chng_bands,
-            base_img_no_data=base_img_no_data,
-            chng_img_no_data=chng_img_no_data,
+            base_no_data_val=base_no_data_val,
+            chng_no_data_val=chng_no_data_val,
             apply_std=apply_std,
             min_valid_pxls=50,
         )
@@ -1732,7 +1796,7 @@ def multivariate_alteration_detection(
     )
     dist_offset = chng_thres if centre_on_threshold else 0.0
 
-    fill_val = float(no_data_val)
+    fill_val = float(out_no_data_val)
     dist_flat = np.full(n_pxls, fill_val, dtype=np.float32)
     dist_flat[pxl_ids] = (sqrt_chi2 - dist_offset).astype(np.float32, copy=False)
     create_img_from_array_ref_img(
@@ -1741,7 +1805,7 @@ def multivariate_alteration_detection(
         ref_img=in_base_img,
         gdalformat=gdalformat,
         datatype=out_dtype,
-        no_data_val=no_data_val,
+        no_data_val=out_no_data_val,
         calc_stats=False,
         use_pbar=use_pbar,
     )
@@ -1754,7 +1818,7 @@ def multivariate_alteration_detection(
         ref_img=in_base_img,
         gdalformat=gdalformat,
         datatype=out_dtype,
-        no_data_val=no_data_val,
+        no_data_val=out_no_data_val,
         calc_stats=False,
         use_pbar=use_pbar,
     )
@@ -1776,13 +1840,13 @@ def multivariate_alteration_detection(
     if calc_stats:
         pop_img_stats(
             out_chng_dist_img,
-            no_data_val=no_data_val,
+            no_data_val=out_no_data_val,
             calc_pyramids=True,
             use_pbar=use_pbar,
         )
         pop_img_stats(
             out_chng_mads_img,
-            no_data_val=no_data_val,
+            no_data_val=out_no_data_val,
             calc_pyramids=True,
             use_pbar=use_pbar,
         )

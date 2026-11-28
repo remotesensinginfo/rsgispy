@@ -1448,3 +1448,29 @@ def test_extract_avg_endmembers_no_data_val_and_gain(tmp_path):
     np.testing.assert_allclose(with_nd["a"].to_numpy(), [0.2, 0.2])
     all_px = em.extract_avg_endmembers(img, gdf, class_col="c")
     np.testing.assert_allclose(all_px["a"].to_numpy(), [(9.0 + 3 * 2000.0) / 4] * 2)
+
+
+def test_spectral_similarity_consistent_api(tmp_path):
+    """SAM / SCM: no gain arguments (scale-invariant), valid_msk_img, keyword-only."""
+    for fn in (sc.spectral_angle_mapper, sc.spectral_correlation_mapper,
+               sc.spectral_angle_mapper_node, sc.spectral_correlation_mapper_node):
+        params = inspect.signature(fn).parameters
+        assert not {"img_gain", "endmembers_gain", "vld_msk"} & set(params)
+        assert params["valid_msk_img"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert params["file_format"].kind is inspect.Parameter.KEYWORD_ONLY
+    em_df = pd.DataFrame({"a": [0.2, 0.4, 0.6], "b": [0.6, 0.3, 0.1]},
+                         index=pd.Index(["b1", "b2", "b3"], name="band"))
+    cube = np.array([[[0.25, 0.5]], [[0.38, 0.3]], [[0.55, 0.12]]], dtype=np.float32)
+    img = str(tmp_path / "s.tif")
+    _write_raster(img, cube)
+    scaled = str(tmp_path / "s_x10000.tif")
+    _write_raster(scaled, cube * 10000.0)
+    for fn in (sc.spectral_angle_mapper, sc.spectral_correlation_mapper):
+        out_a, out_b = str(tmp_path / "a.tif"), str(tmp_path / "b.tif")
+        fn(img, out_a, em_df, calc_stats=False, use_pbar=False)
+        # Image x 10000 and endmembers 0-1: the scores do not change.
+        fn(scaled, out_b, em_df, calc_stats=False, use_pbar=False)
+        with rasterio.open(out_a) as s_a, rasterio.open(out_b) as s_b:
+            np.testing.assert_allclose(s_a.read(), s_b.read(), atol=1e-5)
+        with pytest.raises(TypeError):
+            fn(img, out_a, em_df, str(tmp_path / "cls.tif"))
