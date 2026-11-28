@@ -250,11 +250,10 @@ def test_extract_avg_endmembers(tmp_path):
     )
 
 
-def test_exhcon_unmixing_and_downstream_metrics(tmp_path):
-    """Verify exhaustive constrained unmixing, rescaling, prediction, error, and PPI."""
+def test_unmixing_downstream_metrics(tmp_path):
+    """Verify abundance rescaling, reflectance prediction, error images and PPI."""
     img_path = tmp_path / "refl.tif"
     em_path = tmp_path / "em.csv"
-    exh_path = tmp_path / "exh.tif"
     resc_path = tmp_path / "resc.tif"
     pred_path = tmp_path / "pred.tif"
     err_path = tmp_path / "err.tif"
@@ -274,25 +273,6 @@ def test_exhcon_unmixing_and_downstream_metrics(tmp_path):
     arr[:, 1, 0] = 0.5 * em1 + 0.5 * em2
     arr[:, 1, 1] = [0.0, 0.0, 0.0]
     _write_raster(img_path, arr, origin=(0.0, 20.0), res=10.0)
-
-    su.exhcon_linear_spec_unmix(
-        str(img_path),
-        str(exh_path),
-        gdalformat="GTIFF",
-        datatype=rsgispy.TYPE_32FLOAT,
-        endmembers=str(em_path),
-        step_res=0.1,
-        use_pbar=False,
-    )
-    with rasterio.open(exh_path) as src:
-        out_exh = src.read()
-        assert list(src.descriptions) == ["Soil", "Veg", "RMSE"]
-    assert out_exh.shape == (3, 2, 2)
-    np.testing.assert_allclose(out_exh[:, 0, 0], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(out_exh[:, 0, 1], [0.0, 1.0, 0.0], atol=1e-5)
-    # The all-zero (zero-norm) pixel is not unmixed: no data.
-    np.testing.assert_allclose(out_exh[:, 1, 1], [-9999.0] * 3)
-    assert abs((out_exh[0, 1, 0] + out_exh[1, 1, 0]) - 1.0) < 1e-5
 
     raw_coef_path = tmp_path / "raw_coef.tif"
     raw_coef = np.array(
@@ -418,122 +398,7 @@ def test_summarise_multi_endmember_linear_unmixing(tmp_path):
     np.testing.assert_allclose(comb[:, 0, 1], [0.0, 0.0, 1.0], atol=1e-6)
 
 
-@pytest.mark.skipif(not su.HAVE_PYSPTOOLS, reason="pysptools not installed")
-def test_pysptools_unmixers(tmp_path):
-    """Verify PySptools UCLS, NNLS, and FCLS end-to-end when installed."""
-    img_path = tmp_path / "refl.tif"
-    msk_path = tmp_path / "msk.tif"
-    em_path = tmp_path / "em.csv"
-
-    em1 = np.array([0.2, 0.4, 0.8], dtype=np.float64)
-    em2 = np.array([0.6, 0.2, 0.1], dtype=np.float64)
-    em_df = pd.DataFrame({"Soil": em1, "Veg": em2})
-    em.write_endmembers_df(em_df, str(em_path))
-
-    arr = np.zeros((3, 2, 2), dtype=np.float32)
-    arr[:, 0, 0] = 0.3 * em1 + 0.7 * em2
-    arr[:, 0, 1] = em1
-    arr[:, 1, 0] = em2
-    arr[:, 1, 1] = 0.5 * em1 + 0.5 * em2
-    _write_raster(img_path, arr, origin=(0.0, 20.0), res=10.0)
-
-    msk = np.ones((1, 2, 2), dtype=np.uint8)
-    _write_raster(msk_path, msk, origin=(0.0, 20.0), res=10.0)
-
-    out_ucls = tmp_path / "ucls.tif"
-    su.spec_unmix_spts_ucls(
-        str(img_path),
-        str(out_ucls),
-        str(em_path),
-        str(msk_path),
-        1,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_ucls) as src:
-        assert list(src.descriptions) == ["Soil", "Veg"]
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-3)
-
-    out_nnls = tmp_path / "nnls.tif"
-    su.spec_unmix_spts_nnls(
-        str(img_path),
-        str(out_nnls),
-        em_df,
-        str(msk_path),
-        1,
-        weight=10.0,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_nnls) as src:
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-    if su.HAVE_CVXOPT:
-        out_fcls = tmp_path / "fcls.tif"
-        su.spec_unmix_spts_fcls(
-            str(img_path),
-            str(out_fcls),
-            str(em_path),
-            str(msk_path),
-            1,
-            calc_stats=False,
-            use_pbar=False,
-        )
-        with rasterio.open(out_fcls) as src:
-            np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-
-@pytest.mark.skipif(not su.HAVE_PYMCR, reason="pymcr not installed")
-def test_pymcr_unmixers(tmp_path):
-    """Verify PyMCR NNLS and FCLS end-to-end when installed."""
-    img_path = tmp_path / "refl.tif"
-    msk_path = tmp_path / "msk.tif"
-    em_path = tmp_path / "em.json"
-
-    em1 = np.array([0.2, 0.4, 0.8], dtype=np.float64)
-    em2 = np.array([0.6, 0.2, 0.1], dtype=np.float64)
-    em_df = pd.DataFrame({"Soil": em1, "Veg": em2})
-    em.write_endmembers_df(em_df, str(em_path))
-
-    arr = np.zeros((3, 2, 2), dtype=np.float32)
-    arr[:, 0, 0] = 0.3 * em1 + 0.7 * em2
-    arr[:, 0, 1] = em1
-    arr[:, 1, 0] = em2
-    arr[:, 1, 1] = 0.5 * em1 + 0.5 * em2
-    _write_raster(img_path, arr, origin=(0.0, 20.0), res=10.0)
-
-    msk = np.ones((1, 2, 2), dtype=np.uint8)
-    _write_raster(msk_path, msk, origin=(0.0, 20.0), res=10.0)
-
-    out_nnls = tmp_path / "pymcr_nnls.tif"
-    su.spec_unmix_pymcr_nnls(
-        str(img_path),
-        str(out_nnls),
-        str(em_path),
-        str(msk_path),
-        1,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_nnls) as src:
-        assert list(src.descriptions) == ["Soil", "Veg"]
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-    out_fcls = tmp_path / "pymcr_fcls.tif"
-    su.spec_unmix_pymcr_fcls(
-        str(img_path),
-        str(out_fcls),
-        em_df,
-        str(msk_path),
-        1,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_fcls) as src:
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-
-def test_recommended_numpy_ucls_unmixer(tmp_path):
+def test_numpy_ucls_unmixer(tmp_path):
     """Verify recommended pure-NumPy UCLS unmixing with DataFrame and CSV files."""
     img_path = tmp_path / "refl.tif"
     msk_path = tmp_path / "msk.tif"
@@ -593,7 +458,7 @@ def test_recommended_numpy_ucls_unmixer(tmp_path):
 
 
 @pytest.mark.skipif(not su.HAVE_SCIPY, reason="scipy not installed")
-def test_recommended_scipy_nnls_fcls_unmixers(tmp_path):
+def test_scipy_nnls_fcls_unmixers(tmp_path):
     """Verify recommended SciPy NNLS and FCLS unmixers using DataFrame and files."""
     img_path = tmp_path / "refl.tif"
     msk_path = tmp_path / "msk.tif"
@@ -799,31 +664,6 @@ def test_unmixing_no_data_outputs(tmp_path):
     assert np.all(ref[skipped] == 0)
     assert np.all(best[:, skipped] == -9999.0)
 
-    # Exhaustive search: no data where not unmixed, sized to the data type.
-    exh_path = tmp_path / "exh.tif"
-    su.exhcon_linear_spec_unmix(
-        str(img_path), str(exh_path), em_df, step_res=0.1, use_pbar=False
-    )
-    with rasterio.open(exh_path) as src:
-        assert src.nodata == -9999.0
-        exh = src.read()
-    np.testing.assert_allclose(exh[:2, 0, 0], [1.0, 0.0], atol=1e-5)
-    assert np.all(exh[:, 1, 2] == -9999.0)  # input no data
-    assert np.all(exh[:, 2, 0] == -9999.0)  # non-finite
-    exh_u8 = tmp_path / "exh_u8.tif"
-    su.exhcon_linear_spec_unmix(
-        str(img_path), str(exh_u8), em_df, step_res=0.1, gain=100.0,
-        datatype=rsgispy.TYPE_8UINT, use_pbar=False,
-    )
-    with rasterio.open(exh_u8) as src:
-        assert src.nodata == 255.0
-        assert np.all(src.read()[:, 1, 2] == 255)
-    with pytest.raises(rsgispy.RSGISPyException):
-        su.exhcon_linear_spec_unmix(
-            str(img_path), str(exh_u8), em_df, datatype=rsgispy.TYPE_8UINT,
-            out_no_data_val=-9999.0, use_pbar=False,
-        )
-
 
 @pytest.mark.skipif(not su.HAVE_SCIPY, reason="scipy not installed")
 def test_batched_nnls_fcls_equivalence_and_edge_cases():
@@ -876,16 +716,6 @@ def test_optional_dependency_friendly_errors(monkeypatch, tmp_path):
     checks = [
         (su.spec_unmix_nnls, {"HAVE_SCIPY": False}, "scipy"),
         (su.spec_unmix_fcls, {"HAVE_SCIPY": False}, "scipy"),
-        (su.spec_unmix_spts_ucls, {"HAVE_PYSPTOOLS": False}, "pysptools"),
-        (su.spec_unmix_spts_nnls, {"HAVE_PYSPTOOLS": False}, "pysptools"),
-        (su.spec_unmix_spts_fcls, {"HAVE_PYSPTOOLS": False}, "pysptools"),
-        (
-            su.spec_unmix_spts_fcls,
-            {"HAVE_PYSPTOOLS": True, "HAVE_CVXOPT": False},
-            "cvxopt",
-        ),
-        (su.spec_unmix_pymcr_nnls, {"HAVE_PYMCR": False}, "pyMCR"),
-        (su.spec_unmix_pymcr_fcls, {"HAVE_PYMCR": False}, "pyMCR"),
     ]
     for fn, flags, pkg in checks:
         with monkeypatch.context() as mp:

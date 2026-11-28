@@ -787,9 +787,7 @@ within a fixed distance. These cannot (see :ref:`tilegraph-chainable`):
   node (``pca_projection_node``, ``img_norm_params_node``, …), as in step 9.
   The same applies to the scene statistics some indices need
   (``Brightness_Scaled``, ``DPSVI``), the categories of one-hot encoding and
-  the grey-level range of GLCM texture;
-* **optional backends** — unmixing with ``pysptools`` or ``pyMCR`` keeps its
-  file-based functions.
+  the grey-level range of GLCM texture.
 
 A few file-based functions keep their own processing loop although a builder
 exists: :func:`~rsgispy.ml.predict.predict_raster` and the other prediction

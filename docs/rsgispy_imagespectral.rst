@@ -29,8 +29,7 @@ wrappers around these builders and give the same result):
   (``output='scores'``, ``'best'``, ``'class'`` or ``'all'``);
 * :mod:`~rsgispy.imagespectral.unmixing`: ``spec_unmix_ucls_node``,
   ``spec_unmix_nnls_node``, ``spec_unmix_fcls_node`` (given endmembers) and
-  ``predict_refl_linear_unmixing_node``. The ``pysptools`` and ``pyMCR``
-  unmixing functions stay file-based.
+  ``predict_refl_linear_unmixing_node``.
 
 .. code-block:: python
 
