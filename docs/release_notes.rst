@@ -16,6 +16,11 @@ Removed
   the endmembers they were given, so they were not fixed-endmember unmixing.
 * ``exhcon_linear_spec_unmix`` (exhaustive grid search over abundances); use
   ``spec_unmix_fcls``.
+* ``summarise_multi_endmember_linear_unmixing`` and ``ImageEndmemberInfo``.
+  To choose per pixel between endmember sets, put their spectra in one
+  spectral library (a class per material) and run ``mesma``: it fits every
+  model of the library and keeps the lowest-RMSE model that passes its
+  constraints (``levels`` sets the number of classes per model).
 
 Added
 ~~~~~
@@ -27,6 +32,17 @@ Added
   ``extract_endmembers_nfindr``) and selecting endmembers from PPI counts
   (``select_ppi_endmembers``). They stream the image and work on a seeded
   sample of valid pixels that does not depend on the block size.
+* Spectral libraries (spectra grouped into classes):
+  ``make_spectral_library``, ``coerce_spectral_library``,
+  ``library_classes``, ``read_spectral_library`` and
+  ``write_spectral_library`` in :mod:`rsgispy.imagespectral.endmembers`, and
+  ``extract_avg_endmembers(per='polygon' | 'pixel')`` to build one from
+  training polygons.
+* :mod:`rsgispy.imagespectral.mesma`: MESMA (``mesma``, ``mesma_node``,
+  ``mesma_models``), library pruning (``calc_library_ear_masa_cob``,
+  ``prune_library``, ``select_library_ies``), AutoMCU (``automcu``), sparse
+  unmixing (``sunsal``) and the extended linear mixing model (``elmm``),
+  each with a tile-graph node.
 
 Changed
 ~~~~~~~
@@ -45,16 +61,11 @@ Changed
   ``weight`` must be positive and finite.
 * ``predict_refl_linear_unmixing`` and ``calc_unmixing_rmse_residual_err``
   name the abundance image ``unmix_img`` (it was ``in_unmix_coefs_img`` /
-  ``input_unmix_img``), and ``ImageEndmemberInfo`` names it ``unmix_img``
-  (it was ``in_unmix_img``).
+  ``input_unmix_img``).
 * ``calc_unmixing_rmse_residual_err`` skips pixels with any band ``<= 0``,
   as the unmixing functions do (it only skipped all-zero pixels), and always
   sets the band names. New nodes: ``rescale_unmixing_results_node`` and
   ``calc_unmixing_rmse_residual_err_node``.
-* ``summarise_multi_endmember_linear_unmixing``: the no-data default is
-  -9999 (it was 999), ``tmp_dir`` was removed, the model is chosen by
-  ``metric='rmse'`` by default (it was always the RMSPE), and input pixels
-  with any band ``<= 0`` are skipped.
 * ``calc_ppi``: ``niters``, ``lthres``, ``uthres`` and ``img_gain`` are
   ``n_skewers``, ``lower_thres``, ``upper_thres`` and ``gain``, all
   keyword-only; ``no_data_val``, ``valid_msk_img`` and ``creation_opts``

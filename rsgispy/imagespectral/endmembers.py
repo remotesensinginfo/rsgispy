@@ -61,7 +61,6 @@ def _check_gain(gain: float) -> float:
 
 __all__: List[str] = [
     "EndmemberInput",
-    "ImageEndmemberInfo",
     "extract_avg_endmembers",
     "read_endmembers_df",
     "write_endmembers_df",
@@ -71,83 +70,16 @@ __all__: List[str] = [
     "plot_endmembers",
     "are_endmembers_equal",
     "calc_ppi",
+    "make_spectral_library",
+    "coerce_spectral_library",
+    "library_classes",
+    "read_spectral_library",
+    "write_spectral_library",
 ]
 
-
-class ImageEndmemberInfo:
-    """
-    Container associating an unmixed abundance image with the endmembers
-    :class:`pandas.DataFrame` (or file path) and optional endmember class
-    names used to produce it.
-
-    :param unmix_img: Path to the linear unmixed abundance image file.
-    :param endmembers: :class:`pandas.DataFrame` (columns = class names,
-                       rows = bands) or file path readable by
-                       :func:`read_endmembers_df`.
-    :param endmember_names: Optional ordered sequence of endmember names
-                            matching the bands of ``unmix_img``. Inferred
-                            from the DataFrame columns when ``None``.
-    :param file_format: Optional format override when ``endmembers`` is a file
-                        path (e.g., ``'csv'``, ``'parquet'``, ``'excel'``,
-                        ``'json'``, ``'feather'``, ``'pickle'``).
-
-    .. code:: python
-
-        import rsgispy.imagespectral.endmembers as em
-
-        info = em.ImageEndmemberInfo(
-            unmix_img="unmix.tif",
-            endmembers="endmembers.csv",
-        )
-    """
-
-    def __init__(
-        self,
-        unmix_img: str,
-        endmembers: EndmemberInput,
-        endmember_names: Optional[Sequence[str]] = None,
-        file_format: Optional[str] = None,
-    ) -> None:
-        self.unmix_img = unmix_img
-        self.endmembers = endmembers
-        self.file_format = file_format
-        if endmember_names is not None:
-            self.endmember_names: Optional[List[str]] = [
-                str(n) for n in endmember_names
-            ]
-        elif isinstance(endmembers, pd.DataFrame):
-            self.endmember_names = [str(c) for c in endmembers.columns]
-        else:
-            self.endmember_names = None
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ImageEndmemberInfo):
-            return NotImplemented
-        if isinstance(self.endmembers, pd.DataFrame) or isinstance(
-            other.endmembers, pd.DataFrame
-        ):
-            if not (
-                isinstance(self.endmembers, pd.DataFrame)
-                and isinstance(other.endmembers, pd.DataFrame)
-            ):
-                return False
-            em_eq = self.endmembers.equals(other.endmembers)
-        else:
-            em_eq = os.fspath(self.endmembers) == os.fspath(other.endmembers)
-        return (
-            self.unmix_img == other.unmix_img
-            and em_eq
-            and self.endmember_names == other.endmember_names
-            and self.file_format == other.file_format
-        )
-
-    def __repr__(self) -> str:
-        return (
-            f"ImageEndmemberInfo(unmix_img={self.unmix_img!r}, "
-            f"endmembers={self.endmembers!r}, "
-            f"endmember_names={self.endmember_names!r}, "
-            f"file_format={self.file_format!r})"
-        )
+#: Separator of the class and spectrum names in the flat column names of a
+#: spectral library file (``"<class>::<spectrum>"``).
+LIBRARY_SEP = "::"
 
 
 def _resolve_table_format(
@@ -721,6 +653,7 @@ def extract_avg_endmembers(
     small_poly_fallback: bool = True,
     no_data_val: Optional[float] = None,
     gain: float = 1.0,
+    per: str = "class",
 ) -> pd.DataFrame:
     """
     Extract the mean spectral signature per class/polygon in ``vec_file`` and
@@ -757,7 +690,15 @@ def extract_avg_endmembers(
                         the image header's).
     :param gain: Positive divisor of the extracted spectra, applied when it
                  is not ``1`` (Default = ``1.0``).
-    :return: :class:`pandas.DataFrame` of shape ``(n_bands, n_classes)``.
+    :param per: ``'class'`` (Default): one mean spectrum per class;
+                ``'polygon'``: one mean spectrum per polygon (named
+                ``<class>_<feature index>``); ``'pixel'``: every pixel's
+                spectrum (``<class>_<feature index>_<n>``; held in memory). With
+                ``'polygon'`` and ``'pixel'`` the result is a spectral library
+                (:func:`make_spectral_library`) labelled with the classes,
+                e.g. for :mod:`rsgispy.imagespectral.mesma`.
+    :return: :class:`pandas.DataFrame` of shape ``(n_bands, n_classes)``, or a
+             spectral library.
 
     .. code:: python
 
@@ -780,6 +721,11 @@ def extract_avg_endmembers(
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     ensure_file_exists(input_img, "Input image")
     gain = _check_gain(gain)
+    per_key = str(per).lower()
+    if per_key not in ("class", "polygon", "pixel"):
+        raise rsgispy.RSGISPyException(
+            f"per must be 'class', 'polygon' or 'pixel', got {per!r}."
+        )
 
     gdf = read_vec_gdf(vec_file, vec_lyr)
     if gdf.empty:
@@ -850,6 +796,7 @@ def extract_avg_endmembers(
 
         nodata_val = no_data_val if no_data_val is not None else src.nodata
         class_pxls: Dict[str, List[np.ndarray]] = {}
+        class_poly_ids: Dict[str, List[int]] = {}
         class_order: List[str] = []
 
         for idx, (geom, cls_lbl) in enumerate(zip(geom_series, poly_labels)):
@@ -925,20 +872,40 @@ def extract_avg_endmembers(
 
             if cls_lbl not in class_pxls:
                 class_pxls[cls_lbl] = []
+                class_poly_ids[cls_lbl] = []
                 class_order.append(cls_lbl)
             class_pxls[cls_lbl].append(pxls)
+            class_poly_ids[cls_lbl].append(idx)
 
-    em_cols: Dict[str, np.ndarray] = {
-        cls_lbl: np.mean(np.vstack(class_pxls[cls_lbl]), axis=0)
-        for cls_lbl in class_order
-    }
-    em_df = _normalise_endmembers_df(
-        pd.DataFrame(em_cols, index=pd.Index(band_labels, name="band"))
-    )
+    band_idx = pd.Index(band_labels, name="band")
+    if per_key == "class":
+        em_cols: Dict[str, np.ndarray] = {
+            cls_lbl: np.mean(np.vstack(class_pxls[cls_lbl]), axis=0)
+            for cls_lbl in class_order
+        }
+        em_df = _normalise_endmembers_df(pd.DataFrame(em_cols, index=band_idx))
+    else:
+        lib_cols: Dict[str, np.ndarray] = {}
+        lib_classes: List[str] = []
+        for cls_lbl in class_order:
+            for poly_id, pxls in zip(
+                class_poly_ids[cls_lbl], class_pxls[cls_lbl], strict=True
+            ):
+                if per_key == "polygon":
+                    lib_cols[f"{cls_lbl}_{poly_id}"] = np.mean(pxls, axis=0)
+                    lib_classes.append(cls_lbl)
+                else:
+                    for p_idx, spec in enumerate(pxls):
+                        lib_cols[f"{cls_lbl}_{poly_id}_{p_idx}"] = spec
+                        lib_classes.append(cls_lbl)
+        em_df = make_spectral_library(pd.DataFrame(lib_cols, index=band_idx), lib_classes)
     if gain != 1.0:
         em_df = em_df / gain
     if out_file is not None:
-        write_endmembers_df(em_df, out_file, file_format=file_format)
+        if per_key == "class":
+            write_endmembers_df(em_df, out_file, file_format=file_format)
+        else:
+            write_spectral_library(em_df, out_file, file_format=file_format)
     return em_df
 
 
@@ -1259,3 +1226,154 @@ def calc_ppi(
             calc_pyramids=True,
             use_pbar=use_pbar,
         )
+
+
+def _library_from_flat(df: pd.DataFrame) -> pd.DataFrame:
+    """Spectral library from flat ``"<class>::<spectrum>"`` column names."""
+    classes, names = [], []
+    for col in df.columns:
+        col_s = str(col)
+        if LIBRARY_SEP not in col_s:
+            raise rsgispy.RSGISPyException(
+                f"Spectral library column '{col_s}' is not of the form "
+                f"'<class>{LIBRARY_SEP}<spectrum>'."
+            )
+        cls, name = col_s.split(LIBRARY_SEP, 1)
+        classes.append(cls)
+        names.append(name)
+    flat = df.copy()
+    flat.columns = names
+    return make_spectral_library(flat, classes)
+
+
+def make_spectral_library(
+    spectra: pd.DataFrame,
+    classes: Union[Sequence[str], Dict[str, str], pd.Series],
+) -> pd.DataFrame:
+    """
+    Build a spectral library: a :class:`pandas.DataFrame` with bands as rows
+    and one column per spectrum, the columns a two-level
+    :class:`pandas.MultiIndex` (``class``, ``spectrum``). A class is a bundle
+    of spectra of one material (e.g. several vegetation spectra), as used by
+    :mod:`rsgispy.imagespectral.mesma`.
+
+    :param spectra: DataFrame of spectra (bands as rows, unique spectrum
+                    names as columns), e.g. from :func:`read_endmembers_df`.
+    :param classes: The class of each spectrum: a sequence in column order,
+                    or a mapping (or Series) from spectrum name to class.
+    :return: The spectral library.
+
+    .. code:: python
+
+        import rsgispy.imagespectral.endmembers as em
+
+        spectra = em.read_endmembers_df("spectra.csv")
+        lib = em.make_spectral_library(spectra, ["veg", "veg", "soil", "soil"])
+        em.write_spectral_library(lib, "library.csv")
+    """
+    flat = _normalise_endmembers_df(spectra)
+    names = list(flat.columns)
+    if isinstance(classes, (dict, pd.Series)):
+        cls_map = {str(k): str(v) for k, v in dict(classes).items()}
+        missing = [n for n in names if n not in cls_map]
+        if missing:
+            raise rsgispy.RSGISPyException(f"No classes given for spectra {missing}.")
+        cls_list = [cls_map[n] for n in names]
+    else:
+        cls_list = [str(c) for c in classes]
+        if len(cls_list) != len(names):
+            raise rsgispy.RSGISPyException(
+                f"{len(cls_list)} classes were given for {len(names)} spectra."
+            )
+    lib = flat.copy()
+    lib.columns = pd.MultiIndex.from_arrays([cls_list, names], names=["class", "spectrum"])
+    return lib
+
+
+def coerce_spectral_library(
+    library: Union[pd.DataFrame, str, os.PathLike],
+    *,
+    gain: float = 1.0,
+    file_format: Optional[str] = None,
+) -> pd.DataFrame:
+    """
+    Resolve a spectral library given as a DataFrame with (``class``,
+    ``spectrum``) columns, a DataFrame with flat ``"<class>::<spectrum>"``
+    columns, or a file written by :func:`write_spectral_library`, divided by
+    ``gain`` when it is not ``1``.
+
+    :param library: The library or its file path.
+    :param gain: Positive divisor of the spectra (Default = ``1.0``).
+    :param file_format: Optional table format of a library file.
+    :return: The spectral library (see :func:`make_spectral_library`).
+    """
+    gain = _check_gain(gain)
+    if isinstance(library, pd.DataFrame):
+        if isinstance(library.columns, pd.MultiIndex):
+            if library.columns.nlevels != 2:
+                raise rsgispy.RSGISPyException(
+                    "A spectral library needs two column levels (class, spectrum)."
+                )
+            classes = [str(c) for c in library.columns.get_level_values(0)]
+            flat = library.copy()
+            flat.columns = [str(c) for c in library.columns.get_level_values(1)]
+            lib = make_spectral_library(flat, classes)
+        else:
+            lib = _library_from_flat(library)
+    else:
+        lib = _library_from_flat(read_endmembers_df(library, file_format=file_format))
+    if gain != 1.0:
+        lib = lib / gain
+    return lib
+
+
+def library_classes(library: pd.DataFrame) -> pd.Series:
+    """
+    The class of each spectrum of a spectral library, as a
+    :class:`pandas.Series` indexed by spectrum name (in column order).
+
+    :param library: Spectral library (see :func:`make_spectral_library`).
+    :return: Series of class names.
+    """
+    lib = coerce_spectral_library(library)
+    return pd.Series(
+        list(lib.columns.get_level_values("class")),
+        index=pd.Index(list(lib.columns.get_level_values("spectrum")), name="spectrum"),
+        name="class",
+    )
+
+
+def write_spectral_library(
+    library: pd.DataFrame,
+    out_file: Union[str, os.PathLike],
+    file_format: Optional[str] = None,
+) -> None:
+    """
+    Write a spectral library with :func:`write_endmembers_df`, its columns
+    named ``"<class>::<spectrum>"``.
+
+    :param library: Spectral library (see :func:`make_spectral_library`).
+    :param out_file: Output file path (any :func:`write_endmembers_df` format).
+    :param file_format: Optional format name overriding the file extension.
+    """
+    lib = coerce_spectral_library(library)
+    flat = lib.copy()
+    flat.columns = [f"{c}{LIBRARY_SEP}{n}" for c, n in lib.columns]
+    write_endmembers_df(flat, out_file, file_format=file_format)
+
+
+def read_spectral_library(
+    library_file: Union[str, os.PathLike],
+    file_format: Optional[str] = None,
+    gain: float = 1.0,
+) -> pd.DataFrame:
+    """
+    Read a spectral library written by :func:`write_spectral_library` (any
+    :func:`read_endmembers_df` format, columns ``"<class>::<spectrum>"``).
+
+    :param library_file: Path to the library file.
+    :param file_format: Optional format name overriding the file extension.
+    :param gain: Positive divisor of the spectra (Default = ``1.0``).
+    :return: The spectral library (see :func:`make_spectral_library`).
+    """
+    return coerce_spectral_library(library_file, gain=gain, file_format=file_format)

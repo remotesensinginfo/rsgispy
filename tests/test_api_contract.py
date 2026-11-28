@@ -102,7 +102,6 @@ IMAGESPECTRAL_GTIFF_FUNCS = [
     "rsgispy.imagespectral.unmixing:rescale_unmixing_results",
     "rsgispy.imagespectral.unmixing:predict_refl_linear_unmixing",
     "rsgispy.imagespectral.unmixing:calc_unmixing_rmse_residual_err",
-    "rsgispy.imagespectral.unmixing:summarise_multi_endmember_linear_unmixing",
     "rsgispy.imagespectral.endmembers:calc_ppi",
     "rsgispy.imagespectral.classification:spectral_angle_mapper",
     "rsgispy.imagespectral.classification:spectral_correlation_mapper",
