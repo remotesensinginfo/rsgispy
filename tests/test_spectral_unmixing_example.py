@@ -85,6 +85,28 @@ def test_endmembers(tropwet):
     assert os.path.getsize(out["em_plot"]) > 0
 
 
+def test_endmember_alternatives(tropwet):
+    """HySime, N-FINDR and MESMA on the composite (steps 4b and 4c)."""
+    _, out = tropwet
+    assert 3 <= out["n_hysime"] <= 6
+    nfindr = out["nfindr_df"]
+    assert nfindr.shape == (6, 3)
+    # Each true endmember has a close N-FINDR endmember (pure pixels exist).
+    for name in EM_NAMES:
+        truth = np.asarray(ENDMEMBERS[name], dtype=np.float64)
+        cos = (truth @ nfindr.to_numpy()) / (
+            np.linalg.norm(truth) * np.linalg.norm(nfindr.to_numpy(), axis=0))
+        assert np.degrees(np.arccos(np.clip(cos.max(), -1, 1))) < 3.0
+    assert set(out["nfindr_pxls"].columns) >= {"row", "col", "x", "y"}
+    mesma_arr, names = _read(out["mesma_img"])
+    assert names == EM_NAMES + ["model", "RMSE"]
+    assert len(out["mesma_models"]) == 3 * 3 * 3 + 3 * 3 * 3  # 2- and 3-class models
+    lake = mesma_arr[(slice(None),) + _inner("lake")]
+    assert np.all(lake[0] > 0.9)  # water
+    forest = mesma_arr[(slice(None),) + _inner("forest")]
+    assert np.all(forest[1] > 0.9)  # vegetation
+
+
 def test_fractions(tropwet):
     scene, out = tropwet
     truth, _ = _read(scene["truth"])

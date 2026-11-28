@@ -301,10 +301,20 @@ same builder.
    * - :func:`~rsgispy.imagespectral.unmixing.spec_unmix_ucls`,
        :func:`~rsgispy.imagespectral.unmixing.spec_unmix_nnls`,
        :func:`~rsgispy.imagespectral.unmixing.spec_unmix_fcls`,
-       :func:`~rsgispy.imagespectral.unmixing.predict_refl_linear_unmixing`
+       :func:`~rsgispy.imagespectral.unmixing.predict_refl_linear_unmixing`,
+       :func:`~rsgispy.imagespectral.unmixing.rescale_unmixing_results`,
+       :func:`~rsgispy.imagespectral.unmixing.calc_unmixing_rmse_residual_err`
      - ``spec_unmix_ucls_node``, ``spec_unmix_nnls_node``,
-       ``spec_unmix_fcls_node``, ``predict_refl_linear_unmixing_node``
+       ``spec_unmix_fcls_node``, ``predict_refl_linear_unmixing_node``,
+       ``rescale_unmixing_results_node``,
+       ``calc_unmixing_rmse_residual_err_node``
        (:mod:`rsgispy.imagespectral.unmixing`)
+   * - :func:`~rsgispy.imagespectral.mesma.mesma`,
+       :func:`~rsgispy.imagespectral.mesma.automcu`,
+       :func:`~rsgispy.imagespectral.mesma.sunsal`,
+       :func:`~rsgispy.imagespectral.mesma.elmm`
+     - ``mesma_node``, ``automcu_node``, ``sunsal_node``, ``elmm_node``
+       (:mod:`rsgispy.imagespectral.mesma`)
 
 .. list-table:: Terrain, morphology, classification post-processing and machine learning
    :header-rows: 1
