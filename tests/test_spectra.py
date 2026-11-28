@@ -220,3 +220,13 @@ def test_continuum_removal_overlapping_detectors():
     assert cr_info["wvl"][0] == 530.0
     with pytest.raises(rsgispy.RSGISPyException):
         spec_mod.calc_continuum_removal(vals, wvls, 530, 900)
+
+
+def test_continuum_removal_img_no_data_names():
+    """Input no data is no_data_val and output no data out_no_data_val."""
+    import inspect  # pylint: disable=import-outside-toplevel
+
+    params = inspect.signature(spectra.calc_continuum_removal_img).parameters
+    assert "in_no_data_val" not in params
+    assert params["no_data_val"].default is None
+    assert params["out_no_data_val"].default is None

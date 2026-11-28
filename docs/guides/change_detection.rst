@@ -167,7 +167,7 @@ Step 1 — Valid data and spectral indices
 
 Change can only be measured where **both** images have valid data. Without a
 mask, the change functions skip any pixel that is no data on either date
-(``base_img_no_data`` / ``chng_img_no_data``, default ``0``), but an explicit
+(``base_no_data_val`` / ``chng_no_data_val``, default ``0``), but an explicit
 valid-data mask (``1`` where both dates have data, ``0`` elsewhere) made with
 :func:`rsgispy.imagecalc.maths.band_maths` is still the first step: it is where
 the cloud and shadow masks go, and the same mask is reused below to extract
@@ -210,9 +210,9 @@ limited by memory.
   gives 0.5, a halving 2); use their logarithm if you threshold both
   directions.
 
-Pass the valid mask as ``vld_msk_img`` and set ``no_data_val``: without an
-output no data value, invalid pixels are written as ``0``, which cannot be
-told apart from "no change".
+Pass the valid mask as ``valid_msk_img``. Invalid pixels are written as the
+output no data value (``out_no_data_val``, ``-9999`` by default), so they
+cannot be confused with "no change" (``0``).
 
 .. literalinclude:: ../examples/change_detection.py
    :language: python
@@ -316,7 +316,7 @@ band counts. It writes two outputs:
   change mask (Otsu or K-means), so values above 0 are exactly the changed
   pixels; useful for ranking or for choosing your own threshold
   (``centre_on_threshold=False`` writes the magnitude itself). Invalid pixels
-  are ``-9999`` (``no_data_val``), which is set as the file's no data value;
+  are ``-9999`` (``out_no_data_val``), which is set as the file's no data value;
 * ``out_chng_img`` — a ``uint8`` change mask (``1`` change, ``0`` no change,
   ``255`` no data), thresholded with Otsu's method, or with 2-class K-means
   (``use_kmeans=True``, seeded with ``rnd_seed`` so it is reproducible). It is
@@ -383,7 +383,7 @@ canonical correlations (IR-MAD), the number of iterations, whether they
 converged and the last change. When the iterations stop at the maximum without
 converging a ``UserWarning`` is given: over a varied scene the reweighting can
 lock on to one land cover, so that most of the rest is labelled change.
-Restricting ``vld_msk_img`` to areas of comparable land cover is the usual
+Restricting ``valid_msk_img`` to areas of comparable land cover is the usual
 remedy; ``mad_regularisation`` (regularised IR-MAD, Nielsen 2007) stabilises
 the canonical correlations when bands are nearly collinear.
 They detect *any* change, so, as for CVA, combine them with an index
@@ -425,7 +425,7 @@ index image of the second date, so the two dates do not have to come from the
 same sensor.
 
 The functions in :mod:`rsgispy.changedetect.pxloutlierchng` read the pixels
-where ``in_msk_img == img_mask_val`` (here the land cover map equal to
+where ``valid_msk_img == valid_msk_val`` (here the land cover map equal to
 ``forest_id``), find a threshold, and write a ``uint8`` map with ``0`` outside
 the class (or no data), ``1`` class pixels that are not outliers, and ``2``
 outliers (here forest loss), with a colour table (green and red):
@@ -562,9 +562,9 @@ Common problems
   :func:`rsgispy.imageutils.warp.resample_img_to_match`.
 * **Huge change values in cloud or no data areas** — without a valid mask, a
   pixel is processed only where every band of both dates has data, but
-  "data" is judged with ``base_img_no_data`` / ``chng_img_no_data`` (default
+  "data" is judged with ``base_no_data_val`` / ``chng_no_data_val`` (default
   ``0``): set them to
-  the images' real no data values, and pass a valid mask (``vld_msk_img``)
+  the images' real no data values, and pass a valid mask (``valid_msk_img``)
   that includes the cloud and shadow masks, since clouds that still have
   reflectance values give large false changes.
 * **Change along edges** — misregistration; co-register the images, or apply
@@ -579,7 +579,7 @@ Common problems
 * **No data in the index images** — ``calc_indices`` writes its output no
   data value (``out_no_data_val``: ``-999`` in this example, ``-9999`` by
   default for ``float32``) where the input is no data, and the change functions take the input no data values
-  through ``base_img_no_data`` / ``chng_img_no_data`` (default ``0``); with a
+  through ``base_no_data_val`` / ``chng_no_data_val`` (default ``0``); with a
   valid mask this does not matter.
 * **Optional dependencies** — SFA and IR-MAD raise an exception naming
   ``scipy`` if it is missing, K-means thresholding needs ``scikit-learn``,

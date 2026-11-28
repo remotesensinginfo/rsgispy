@@ -404,9 +404,9 @@ def case_image_difference(tmp: str) -> Dict[str, str]:
     outs = {k: os.path.join(tmp, f"diff_{k}.tif") for k in ("plain", "std", "msk")}
     icm.image_difference(base, chng, outs["plain"], use_pbar=False)
     icm.image_difference(base, chng, outs["std"], apply_std=True, img_base_bands=[3, 1],
-                         img_chng_bands=[1, 2], no_data_val=-999.0, use_pbar=False)
-    icm.image_difference(base, chng, outs["msk"], vld_msk_img=msk,
-                         datatype=rsgispy.TYPE_16INT, no_data_val=-1, use_pbar=False)
+                         img_chng_bands=[1, 2], out_no_data_val=-999.0, use_pbar=False)
+    icm.image_difference(base, chng, outs["msk"], valid_msk_img=msk,
+                         datatype=rsgispy.TYPE_16INT, out_no_data_val=-1, use_pbar=False)
     return outs
 
 
@@ -482,7 +482,7 @@ def case_spectral_angle_mapper(tmp: str) -> Dict[str, str]:
     msk = _mask_img(tmp)
     outs = {k: os.path.join(tmp, f"sam_{k}.tif") for k in ("angles", "cls", "min")}
     sc.spectral_angle_mapper(img, outs["angles"], _endmembers(), out_class_img=outs["cls"],
-                             out_min_angle_img=outs["min"], img_gain=10000.0,
+                             out_min_angle_img=outs["min"],
                              degrees=True, max_angle=20.0, valid_msk_img=msk,
                              use_pbar=False)
     return outs

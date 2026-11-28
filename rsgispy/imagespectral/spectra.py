@@ -20,6 +20,7 @@ from rsgispy.imageprocess import (
     ensure_file_exists,
     iter_dataset_windows,
     open_output_dataset,
+    validate_out_nodata,
 )
 from rsgispy.tools.plotting import (
     CATEGORICAL_COLOURS,
@@ -280,10 +281,10 @@ def calc_continuum_removal_img(
     start_wvl: Optional[float] = None,
     stop_wvl: Optional[float] = None,
     *,
-    in_no_data_val: Optional[float] = None,
+    no_data_val: Optional[float] = None,
     gdalformat: str = "GTIFF",
     datatype: int = rsgispy.TYPE_32FLOAT,
-    no_data_val: float = -9999.0,
+    out_no_data_val: Optional[float] = None,
     use_pbar: bool = True,
     creation_opts: Optional[Mapping[str, Any]] = None,
 ) -> None:
@@ -301,14 +302,14 @@ def calc_continuum_removal_img(
                         increasing).
     :param start_wvl: Optional first wavelength of the analysis.
     :param stop_wvl: Optional last wavelength of the analysis.
-    :param in_no_data_val: No data value of the input (Default = read from
-                           the image). Pixels with no data or a non-finite
-                           value in any band of the range are no data in the
-                           output.
+    :param no_data_val: No data value of the input (Default = read from
+                        the image). Pixels with no data or a non-finite value
+                        in any band of the range are no data in the output.
     :param gdalformat: Output format (Default = ``'GTIFF'``).
     :param datatype: Output data type (Default = ``rsgispy.TYPE_32FLOAT``).
-    :param no_data_val: Output no data value, written to the file (Default =
-                        -9999).
+    :param out_no_data_val: Output no data value, written to the file
+                            (Default = ``None``: -9999 for float, the type's
+                            default for integer types).
     :param use_pbar: Show a progress bar (Default = True).
     :param creation_opts: Optional GDAL creation options.
 
@@ -320,6 +321,11 @@ def calc_continuum_removal_img(
             "hymap_refl.tif", "hymap_cr_550_750.tif", wavelengths=hymap_wvls,
             start_wvl=550, stop_wvl=750,
         )
+
+    .. versionchanged:: 0.5.1
+       The input no-data value is ``no_data_val`` (it was ``in_no_data_val``)
+       and the output one ``out_no_data_val`` (it was ``no_data_val``), as in
+       the rest of :mod:`rsgispy.imagespectral`.
     """
     # pylint: disable=too-many-arguments,too-many-locals
     ensure_file_exists(input_img)
@@ -330,6 +336,7 @@ def calc_continuum_removal_img(
     _check_wavelengths(sub_wvls)
     out_rio_dtype = rsgispy.get_rasterio_datatype(datatype)
     out_np_dtype = np.dtype(rsgispy.get_numpy_datatype(datatype))
+    out_nd = float(validate_out_nodata(out_no_data_val, out_np_dtype))
 
     with ExitStack() as stack:
         src = stack.enter_context(rasterio.open(input_img, "r"))
@@ -338,7 +345,7 @@ def calc_continuum_removal_img(
                 f"{wvls.size} wavelengths were given for an image with "
                 f"{src.count} bands."
             )
-        in_nd = src.nodata if in_no_data_val is None else float(in_no_data_val)
+        in_nd = src.nodata if no_data_val is None else float(no_data_val)
         grid = compute_spatial_intersection({input_img: src})
         dst = open_output_dataset(
             stack=stack,
@@ -349,7 +356,7 @@ def calc_continuum_removal_img(
             count=len(band_idxs),
             creation_opts=creation_opts,
         )
-        dst.nodata = no_data_val
+        dst.nodata = out_nd
         for out_band, wvl in enumerate(sub_wvls, start=1):
             dst.set_band_description(out_band, f"{wvl:g}")
 
@@ -360,7 +367,7 @@ def calc_continuum_removal_img(
             valid = np.all(np.isfinite(pix), axis=1)
             if in_nd is not None and not np.isnan(in_nd):
                 valid &= ~np.any(pix == in_nd, axis=1)
-            cr_pix = _cr_pixels_kernel(pix, sub_wvls, valid, float(no_data_val))
+            cr_pix = _cr_pixels_kernel(pix, sub_wvls, valid, out_nd)
             out_blk = cr_pix.T.reshape(len(band_idxs), win_h, win_w)
             dst.write(
                 np.stack(

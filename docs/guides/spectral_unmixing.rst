@@ -65,9 +65,8 @@ with rsgispy on your own images:
 Installation
 ------------
 
-The unmixing solvers need ``scipy``; the ``unmixing`` extra installs it with
-the optional ``pysptools``, ``cvxopt`` and ``pyMCR`` backends, and the
-``mapping`` extra is used for the figures:
+The NNLS and FCLS unmixing solvers need ``scipy``, which the ``unmixing``
+extra installs; the ``mapping`` extra is used for the figures:
 
 .. code-block:: bash
 
@@ -404,6 +403,73 @@ How to read this:
 :func:`~rsgispy.imagespectral.unmixing.predict_refl_linear_unmixing`
 writes the modelled reflectance, to compare with the image band by band.
 
+Step 4b — Finding endmembers in the image
+-----------------------------------------
+
+TropWet chooses its endmembers with index thresholds. The image can also
+say how many endmembers it holds, and which pixels are the purest. HySime
+(:func:`~rsgispy.imagespectral.endmember_extract.estimate_n_endmembers_hysime`)
+estimates the dimension of the signal (the number of endmembers) from the
+noise and signal powers, and N-FINDR
+(:func:`~rsgispy.imagespectral.endmember_extract.extract_endmembers_nfindr`)
+finds the pixels spanning the largest simplex. Both work on a seeded sample
+of pixels (20,000 here), so they run in seconds on any image:
+
+.. literalinclude:: ../examples/spectral_unmixing.py
+   :language: python
+   :start-after: # [step-4b-find-endmembers]
+   :end-before: # [end-step-4b-find-endmembers]
+   :dedent: 4
+
+.. code-block:: text
+
+   HySime estimate: 3
+   Water          8.8
+   Vegetation     3.7
+   Sand          14.7
+
+HySime agrees with TropWet's three endmembers. The closest N-FINDR
+endmember is within 4° of the vegetation endmember and 9° of the water
+one, but 15° from the sand: N-FINDR picks the most extreme pixels, and the
+brightest bare surfaces of the delta (the salt flats and fields of Step 4)
+are much brighter than TropWet's dark sand. That is the sand endmember that
+fits those surfaces, at the cost of no longer meaning the wet sand TropWet
+classifies. ``return_coords=True`` gives the pixels chosen, to check them on
+the map. See :mod:`rsgispy.imagespectral.endmember_extract` for VCA, ATGP
+and the Pixel Purity Index.
+
+Step 4c — Several spectra per endmember (MESMA)
+-----------------------------------------------
+
+One spectrum per material cannot describe every water, vegetation or sand
+surface. MESMA (:func:`~rsgispy.imagespectral.mesma.mesma`) uses a
+**spectral library** of several spectra per class and tries, for every
+pixel, every model with one spectrum from two or three of the classes,
+keeping the lowest-RMSE model within the fraction and error constraints.
+Here the library is up to 10 pure pixels per class from Step 3, pruned to
+the 3 most representative spectra per class by their endmember average
+RMSE (:func:`~rsgispy.imagespectral.mesma.prune_library`):
+
+.. literalinclude:: ../examples/spectral_unmixing.py
+   :language: python
+   :start-after: # [step-4c-mesma]
+   :end-before: # [end-step-4c-mesma]
+   :dedent: 4
+
+.. code-block:: text
+
+   54 models; 83.7 % of the pixels have a model within the constraints
+
+The output has one fraction per class (0 for classes not in the chosen
+model), the chosen model (an index into the returned table, written with
+``out_models_file``) and its RMSE. The 16 % of pixels with no model within
+the default constraints (an RMSE of at most 0.025 reflectance and no large
+residuals over 7 consecutive bands; with six Landsat bands the RMSE is the
+one that matters) are no data: as in Step 4, they are mostly the bright
+bare surfaces no mixture of these spectra fits, and are a guide to the
+endmembers still missing. ``gain`` puts the image and library in
+reflectance (``0-1``), the units of the constraints.
+
 Step 5 — Burn scar correction
 -----------------------------
 
@@ -622,21 +688,27 @@ Other ways to choose endmembers
 The index thresholds make TropWet automatic, but other approaches are
 available when they fail (e.g. no sand pixels in the narrow NDVI window):
 
+* **From the image** (Step 4b): estimate the number of endmembers with
+  HySime or HFC, then extract them with VCA, N-FINDR or ATGP
+  (:mod:`rsgispy.imagespectral.endmember_extract`).
 * **Pixel Purity Index on MNF components.**
   :func:`~rsgispy.imagespectral.transforms.calc_mnf` (or
   :func:`~rsgispy.imagespectral.transforms.calc_pca`) shows how many
-  endmembers the data can support, and
+  endmembers the data can support,
   :func:`~rsgispy.imagespectral.endmembers.calc_ppi` finds the purest pixels
-  at the corners of the data cloud.
+  at the corners of the data cloud, and
+  :func:`~rsgispy.imagespectral.endmember_extract.select_ppi_endmembers`
+  clusters them into endmember spectra.
 * **Polygons over known pure areas**, averaged per class with
   :func:`~rsgispy.imagespectral.endmembers.extract_avg_endmembers`, or a
   spectral library read with
-  :func:`~rsgispy.imagespectral.endmembers.read_endmembers_df` (in the same
-  units as the image).
-* **Multiple endmember sets** (MESMA): unmix with several smaller sets
-  (e.g. water–vegetation and vegetation–sand) and keep, per pixel, the model
-  with the lowest error, with
-  :func:`~rsgispy.imagespectral.unmixing.summarise_multi_endmember_linear_unmixing`.
+  :func:`~rsgispy.imagespectral.endmembers.read_spectral_library` (in the
+  same units as the image).
+* **Several spectra per endmember** (Step 4c): a spectral library with
+  :func:`~rsgispy.imagespectral.mesma.mesma`, or
+  :func:`~rsgispy.imagespectral.mesma.automcu` for the fractions'
+  uncertainty, and :func:`~rsgispy.imagespectral.mesma.elmm` when only the
+  brightness of the endmembers varies.
 
 Differences from the published tool
 -----------------------------------

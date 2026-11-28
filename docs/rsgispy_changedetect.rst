@@ -33,7 +33,7 @@ them in a first pass).
    ndvi1 = calc_indices_node(RasterSource("t1.tif"), bands, ["NDVI"])
    ndvi2 = calc_indices_node(RasterSource("t2.tif"), bands, ["NDVI"])
    dndvi = image_difference_node(
-       ndvi1, ndvi2, base_img_no_data=-999, chng_img_no_data=-999, no_data_val=-999
+       ndvi1, ndvi2, base_no_data_val=-999, chng_no_data_val=-999, out_no_data_val=-999
    )
    TileGraph(DiskSink(dndvi, "dndvi.tif")).run()
 

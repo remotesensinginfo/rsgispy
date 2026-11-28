@@ -250,11 +250,10 @@ def test_extract_avg_endmembers(tmp_path):
     )
 
 
-def test_exhcon_unmixing_and_downstream_metrics(tmp_path):
-    """Verify exhaustive constrained unmixing, rescaling, prediction, error, and PPI."""
+def test_unmixing_downstream_metrics(tmp_path):
+    """Verify abundance rescaling, reflectance prediction, error images and PPI."""
     img_path = tmp_path / "refl.tif"
     em_path = tmp_path / "em.csv"
-    exh_path = tmp_path / "exh.tif"
     resc_path = tmp_path / "resc.tif"
     pred_path = tmp_path / "pred.tif"
     err_path = tmp_path / "err.tif"
@@ -274,25 +273,6 @@ def test_exhcon_unmixing_and_downstream_metrics(tmp_path):
     arr[:, 1, 0] = 0.5 * em1 + 0.5 * em2
     arr[:, 1, 1] = [0.0, 0.0, 0.0]
     _write_raster(img_path, arr, origin=(0.0, 20.0), res=10.0)
-
-    su.exhcon_linear_spec_unmix(
-        str(img_path),
-        str(exh_path),
-        gdalformat="GTIFF",
-        datatype=rsgispy.TYPE_32FLOAT,
-        endmembers=str(em_path),
-        step_res=0.1,
-        use_pbar=False,
-    )
-    with rasterio.open(exh_path) as src:
-        out_exh = src.read()
-        assert list(src.descriptions) == ["Soil", "Veg", "RMSE"]
-    assert out_exh.shape == (3, 2, 2)
-    np.testing.assert_allclose(out_exh[:, 0, 0], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(out_exh[:, 0, 1], [0.0, 1.0, 0.0], atol=1e-5)
-    # The all-zero (zero-norm) pixel is not unmixed: no data.
-    np.testing.assert_allclose(out_exh[:, 1, 1], [-9999.0] * 3)
-    assert abs((out_exh[0, 1, 0] + out_exh[1, 1, 0]) - 1.0) < 1e-5
 
     raw_coef_path = tmp_path / "raw_coef.tif"
     raw_coef = np.array(
@@ -349,7 +329,7 @@ def test_exhcon_unmixing_and_downstream_metrics(tmp_path):
     em.calc_ppi(
         str(img_path),
         str(ppi_path),
-        niters=50,
+        n_skewers=50,
         rnd_seed=42,
         calc_stats=False,
         use_pbar=False,
@@ -360,180 +340,7 @@ def test_exhcon_unmixing_and_downstream_metrics(tmp_path):
     assert int(np.sum(ppi)) > 0
 
 
-def test_summarise_multi_endmember_linear_unmixing(tmp_path):
-    """Verify multi-model summary picks lower-RMSPE model using DataFrame/file columns."""
-    refl_path = tmp_path / "refl.tif"
-    em_a_path = tmp_path / "em_a.csv"
-    unmix_a_path = tmp_path / "unmix_a.tif"
-    unmix_b_path = tmp_path / "unmix_b.tif"
-    out_unmix = tmp_path / "best_unmix.tif"
-    out_ref = tmp_path / "best_ref.tif"
-
-    em_veg = np.array([0.1, 0.3, 0.8], dtype=np.float64)
-    em_soil = np.array([0.5, 0.4, 0.2], dtype=np.float64)
-    em_water = np.array([0.2, 0.1, 0.05], dtype=np.float64)
-
-    em_a_df = pd.DataFrame({"Veg": em_veg, "Soil": em_soil})
-    em_b_df = pd.DataFrame({"Veg": em_veg, "Water": em_water})
-    em.write_endmembers_df(em_a_df, str(em_a_path))
-
-    refl = np.zeros((3, 2, 2), dtype=np.float32)
-    refl[:, :, 0] = em_soil[:, None]
-    refl[:, :, 1] = em_water[:, None]
-    _write_raster(refl_path, refl, origin=(0.0, 20.0), res=10.0)
-
-    coef_a = np.zeros((2, 2, 2), dtype=np.float32)
-    coef_a[1, :, 0] = 1.0
-    _write_raster(unmix_a_path, coef_a, origin=(0.0, 20.0), res=10.0)
-
-    coef_b = np.zeros((2, 2, 2), dtype=np.float32)
-    coef_b[1, :, 1] = 1.0
-    _write_raster(unmix_b_path, coef_b, origin=(0.0, 20.0), res=10.0)
-
-    info_a = em.ImageEndmemberInfo(str(unmix_a_path), str(em_a_path))
-    info_b = em.ImageEndmemberInfo(str(unmix_b_path), em_b_df)
-    assert info_a == em.ImageEndmemberInfo(str(unmix_a_path), str(em_a_path))
-    assert info_b == em.ImageEndmemberInfo(str(unmix_b_path), em_b_df.copy())
-    assert info_a != info_b
-
-    su.summarise_multi_endmember_linear_unmixing(
-        str(refl_path),
-        str(out_unmix),
-        str(out_ref),
-        [info_a, info_b],
-        tmp_dir=str(tmp_path / "tmp"),
-        calc_stats=True,
-        use_pbar=False,
-    )
-
-    with rasterio.open(out_ref) as src:
-        ref = src.read(1)
-    assert np.all(ref[:, 0] == 1)
-    assert np.all(ref[:, 1] == 2)
-
-    with rasterio.open(out_unmix) as src:
-        comb = src.read()
-        assert list(src.descriptions) == ["Veg", "Soil", "Water"]
-    np.testing.assert_allclose(comb[:, 0, 0], [0.0, 1.0, 0.0], atol=1e-6)
-    np.testing.assert_allclose(comb[:, 0, 1], [0.0, 0.0, 1.0], atol=1e-6)
-
-
-@pytest.mark.skipif(not su.HAVE_PYSPTOOLS, reason="pysptools not installed")
-def test_pysptools_unmixers(tmp_path):
-    """Verify PySptools UCLS, NNLS, and FCLS end-to-end when installed."""
-    img_path = tmp_path / "refl.tif"
-    msk_path = tmp_path / "msk.tif"
-    em_path = tmp_path / "em.csv"
-
-    em1 = np.array([0.2, 0.4, 0.8], dtype=np.float64)
-    em2 = np.array([0.6, 0.2, 0.1], dtype=np.float64)
-    em_df = pd.DataFrame({"Soil": em1, "Veg": em2})
-    em.write_endmembers_df(em_df, str(em_path))
-
-    arr = np.zeros((3, 2, 2), dtype=np.float32)
-    arr[:, 0, 0] = 0.3 * em1 + 0.7 * em2
-    arr[:, 0, 1] = em1
-    arr[:, 1, 0] = em2
-    arr[:, 1, 1] = 0.5 * em1 + 0.5 * em2
-    _write_raster(img_path, arr, origin=(0.0, 20.0), res=10.0)
-
-    msk = np.ones((1, 2, 2), dtype=np.uint8)
-    _write_raster(msk_path, msk, origin=(0.0, 20.0), res=10.0)
-
-    out_ucls = tmp_path / "ucls.tif"
-    su.spec_unmix_spts_ucls(
-        str(img_path),
-        str(out_ucls),
-        str(em_path),
-        str(msk_path),
-        1,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_ucls) as src:
-        assert list(src.descriptions) == ["Soil", "Veg"]
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-3)
-
-    out_nnls = tmp_path / "nnls.tif"
-    su.spec_unmix_spts_nnls(
-        str(img_path),
-        str(out_nnls),
-        em_df,
-        str(msk_path),
-        1,
-        weight=10.0,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_nnls) as src:
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-    if su.HAVE_CVXOPT:
-        out_fcls = tmp_path / "fcls.tif"
-        su.spec_unmix_spts_fcls(
-            str(img_path),
-            str(out_fcls),
-            str(em_path),
-            str(msk_path),
-            1,
-            calc_stats=False,
-            use_pbar=False,
-        )
-        with rasterio.open(out_fcls) as src:
-            np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-
-@pytest.mark.skipif(not su.HAVE_PYMCR, reason="pymcr not installed")
-def test_pymcr_unmixers(tmp_path):
-    """Verify PyMCR NNLS and FCLS end-to-end when installed."""
-    img_path = tmp_path / "refl.tif"
-    msk_path = tmp_path / "msk.tif"
-    em_path = tmp_path / "em.json"
-
-    em1 = np.array([0.2, 0.4, 0.8], dtype=np.float64)
-    em2 = np.array([0.6, 0.2, 0.1], dtype=np.float64)
-    em_df = pd.DataFrame({"Soil": em1, "Veg": em2})
-    em.write_endmembers_df(em_df, str(em_path))
-
-    arr = np.zeros((3, 2, 2), dtype=np.float32)
-    arr[:, 0, 0] = 0.3 * em1 + 0.7 * em2
-    arr[:, 0, 1] = em1
-    arr[:, 1, 0] = em2
-    arr[:, 1, 1] = 0.5 * em1 + 0.5 * em2
-    _write_raster(img_path, arr, origin=(0.0, 20.0), res=10.0)
-
-    msk = np.ones((1, 2, 2), dtype=np.uint8)
-    _write_raster(msk_path, msk, origin=(0.0, 20.0), res=10.0)
-
-    out_nnls = tmp_path / "pymcr_nnls.tif"
-    su.spec_unmix_pymcr_nnls(
-        str(img_path),
-        str(out_nnls),
-        str(em_path),
-        str(msk_path),
-        1,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_nnls) as src:
-        assert list(src.descriptions) == ["Soil", "Veg"]
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-    out_fcls = tmp_path / "pymcr_fcls.tif"
-    su.spec_unmix_pymcr_fcls(
-        str(img_path),
-        str(out_fcls),
-        em_df,
-        str(msk_path),
-        1,
-        calc_stats=False,
-        use_pbar=False,
-    )
-    with rasterio.open(out_fcls) as src:
-        np.testing.assert_allclose(src.read()[:, 0, 0], [0.3, 0.7], atol=1e-2)
-
-
-def test_recommended_numpy_ucls_unmixer(tmp_path):
+def test_numpy_ucls_unmixer(tmp_path):
     """Verify recommended pure-NumPy UCLS unmixing with DataFrame and CSV files."""
     img_path = tmp_path / "refl.tif"
     msk_path = tmp_path / "msk.tif"
@@ -560,8 +367,7 @@ def test_recommended_numpy_ucls_unmixer(tmp_path):
         str(img_path),
         str(out_masked),
         str(em_path),
-        str(msk_path),
-        1,
+        valid_msk_img=str(msk_path),
         calc_stats=False,
         use_pbar=False,
     )
@@ -579,9 +385,7 @@ def test_recommended_numpy_ucls_unmixer(tmp_path):
         str(img_path),
         str(out_nomask),
         em_df,
-        None,
-        1,
-        weight=10.0,
+                weight=10.0,
         calc_stats=False,
         use_pbar=False,
     )
@@ -593,7 +397,7 @@ def test_recommended_numpy_ucls_unmixer(tmp_path):
 
 
 @pytest.mark.skipif(not su.HAVE_SCIPY, reason="scipy not installed")
-def test_recommended_scipy_nnls_fcls_unmixers(tmp_path):
+def test_scipy_nnls_fcls_unmixers(tmp_path):
     """Verify recommended SciPy NNLS and FCLS unmixers using DataFrame and files."""
     img_path = tmp_path / "refl.tif"
     msk_path = tmp_path / "msk.tif"
@@ -620,8 +424,7 @@ def test_recommended_scipy_nnls_fcls_unmixers(tmp_path):
         str(img_path),
         str(out_nnls),
         str(em_path),
-        str(msk_path),
-        1,
+        valid_msk_img=str(msk_path),
         calc_stats=False,
         use_pbar=False,
     )
@@ -637,8 +440,7 @@ def test_recommended_scipy_nnls_fcls_unmixers(tmp_path):
         str(img_path),
         str(out_fcls),
         em_df,
-        str(msk_path),
-        1,
+        valid_msk_img=str(msk_path),
         calc_stats=False,
         use_pbar=False,
     )
@@ -662,9 +464,7 @@ def test_recommended_scipy_nnls_fcls_unmixers(tmp_path):
         str(scaled_img),
         str(out_fcls_scaled),
         str(scaled_em),
-        None,
-        1,
-        calc_stats=False,
+                calc_stats=False,
         use_pbar=False,
     )
     with rasterio.open(out_fcls_scaled) as src:
@@ -703,7 +503,7 @@ def test_unmixing_no_data_outputs(tmp_path):
 
     fcls_path = tmp_path / "fcls.tif"
     su.spec_unmix_fcls(
-        str(img_path), str(fcls_path), em_df, str(msk_path), 1,
+        str(img_path), str(fcls_path), em_df, valid_msk_img=str(msk_path),
         calc_stats=True, use_pbar=False,
     )
     with rasterio.open(fcls_path) as src:
@@ -776,54 +576,6 @@ def test_unmixing_no_data_outputs(tmp_path):
     np.testing.assert_allclose(err[:, 0, 0], 0.0, atol=1e-5)
     assert np.all(err[:, skipped] == -9999.0)
 
-    # Multi-model summary: a model's no data pixels are never selected.
-    alt_path = tmp_path / "alt.tif"
-    alt = fcls.copy()
-    alt[:, 0, 0] = -9999.0
-    _write_raster(alt_path, alt, origin=(0.0, 30.0), res=10.0, nodata=-9999.0)
-    best_path = tmp_path / "best.tif"
-    ref_path = tmp_path / "best_ref.tif"
-    su.summarise_multi_endmember_linear_unmixing(
-        str(img_path), str(best_path), str(ref_path),
-        [em.ImageEndmemberInfo(str(alt_path), em_df),
-         em.ImageEndmemberInfo(str(fcls_path), em_df)],
-        out_no_data_val=-9999.0, calc_stats=True, use_pbar=False,
-    )
-    with rasterio.open(best_path) as src:
-        assert src.nodata == -9999.0
-        best = src.read()
-    with rasterio.open(ref_path) as src:
-        ref = src.read(1)
-    assert ref[0, 0] == 2 and ref[0, 1] == 1
-    np.testing.assert_allclose(best[:, 0, 0], [1.0, 0.0], atol=1e-6)
-    assert np.all(ref[skipped] == 0)
-    assert np.all(best[:, skipped] == -9999.0)
-
-    # Exhaustive search: no data where not unmixed, sized to the data type.
-    exh_path = tmp_path / "exh.tif"
-    su.exhcon_linear_spec_unmix(
-        str(img_path), str(exh_path), em_df, step_res=0.1, use_pbar=False
-    )
-    with rasterio.open(exh_path) as src:
-        assert src.nodata == -9999.0
-        exh = src.read()
-    np.testing.assert_allclose(exh[:2, 0, 0], [1.0, 0.0], atol=1e-5)
-    assert np.all(exh[:, 1, 2] == -9999.0)  # input no data
-    assert np.all(exh[:, 2, 0] == -9999.0)  # non-finite
-    exh_u8 = tmp_path / "exh_u8.tif"
-    su.exhcon_linear_spec_unmix(
-        str(img_path), str(exh_u8), em_df, step_res=0.1, gain=100.0,
-        datatype=rsgispy.TYPE_8UINT, use_pbar=False,
-    )
-    with rasterio.open(exh_u8) as src:
-        assert src.nodata == 255.0
-        assert np.all(src.read()[:, 1, 2] == 255)
-    with pytest.raises(rsgispy.RSGISPyException):
-        su.exhcon_linear_spec_unmix(
-            str(img_path), str(exh_u8), em_df, datatype=rsgispy.TYPE_8UINT,
-            out_no_data_val=-9999.0, use_pbar=False,
-        )
-
 
 @pytest.mark.skipif(not su.HAVE_SCIPY, reason="scipy not installed")
 def test_batched_nnls_fcls_equivalence_and_edge_cases():
@@ -876,16 +628,6 @@ def test_optional_dependency_friendly_errors(monkeypatch, tmp_path):
     checks = [
         (su.spec_unmix_nnls, {"HAVE_SCIPY": False}, "scipy"),
         (su.spec_unmix_fcls, {"HAVE_SCIPY": False}, "scipy"),
-        (su.spec_unmix_spts_ucls, {"HAVE_PYSPTOOLS": False}, "pysptools"),
-        (su.spec_unmix_spts_nnls, {"HAVE_PYSPTOOLS": False}, "pysptools"),
-        (su.spec_unmix_spts_fcls, {"HAVE_PYSPTOOLS": False}, "pysptools"),
-        (
-            su.spec_unmix_spts_fcls,
-            {"HAVE_PYSPTOOLS": True, "HAVE_CVXOPT": False},
-            "cvxopt",
-        ),
-        (su.spec_unmix_pymcr_nnls, {"HAVE_PYMCR": False}, "pyMCR"),
-        (su.spec_unmix_pymcr_fcls, {"HAVE_PYMCR": False}, "pyMCR"),
     ]
     for fn, flags, pkg in checks:
         with monkeypatch.context() as mp:
@@ -1468,10 +1210,10 @@ def test_calc_ppi_tiled_streaming_deterministic(tmp_path, monkeypatch):
     out1 = str(tmp_path / "ppi1.tif")
     out2 = str(tmp_path / "ppi2.tif")
     em.calc_ppi(
-        in_img, out1, niters=200, rnd_seed=99, calc_stats=False, use_pbar=False
+        in_img, out1, n_skewers=200, rnd_seed=99, calc_stats=False, use_pbar=False
     )
     em.calc_ppi(
-        in_img, out2, niters=200, rnd_seed=99, calc_stats=False, use_pbar=False
+        in_img, out2, n_skewers=200, rnd_seed=99, calc_stats=False, use_pbar=False
     )
     with rasterio.open(out1) as d1, rasterio.open(out2) as d2:
         a1 = d1.read(1)
@@ -1515,44 +1257,220 @@ def test_whiten_image_filters_nan_and_nodata(tmp_path, monkeypatch):
         np.testing.assert_allclose(cov, np.eye(3), atol=5e-2)
 
 
-def test_summarise_multi_endmember_unmixing_nodata_alignment(tmp_path):
-    em_mat = np.array([[0.8, 0.2, 0.1], [0.1, 0.7, 0.9]], dtype=np.float32)
-    em_df = pd.DataFrame(em_mat.T, columns=["EM_A", "EM_B"])
-
-    # Pixel (0,0) is all-zero (invalid); remaining pixels are valid combinations
-    orig = np.zeros((3, 4, 4), dtype=np.float32)
-    for b in range(3):
-        orig[b, :, :] = 0.6 * em_mat[0, b] + 0.4 * em_mat[1, b]
-    orig[:, 0, 0] = 0.0
-
-    abund = np.zeros((2, 4, 4), dtype=np.float32)
-    abund[0, :, :] = 0.6
-    abund[1, :, :] = 0.4
-
-    orig_img = write_raster(tmp_path / "orig.tif", orig, origin=(500000.0, 5800000.0))
-    abund_img = write_raster(tmp_path / "abund1.tif", abund, origin=(500000.0, 5800000.0))
-    out_unmix = str(tmp_path / "sum_unmix.tif")
-    out_ref = str(tmp_path / "sum_ref.tif")
-
-    ds_info = em.ImageEndmemberInfo(
-        in_unmix_img=abund_img,
-        endmembers=em_df,
-        endmember_names=["EM_A", "EM_B"],
+def _consistency_scene(tmp_path):
+    """A 3x3, 4-band reflectance image mixed from two endmembers, plus a mask."""
+    em_df = pd.DataFrame(
+        {"Soil": [0.2, 0.3, 0.4, 0.5], "Veg": [0.05, 0.08, 0.45, 0.3]},
+        index=pd.Index(["b1", "b2", "b3", "b4"], name="band"),
     )
-    su.summarise_multi_endmember_linear_unmixing(
-        input_img=orig_img,
-        out_unmix_img=out_unmix,
-        out_ref_img=out_ref,
-        in_unmixed_datasets=[ds_info],
-        calc_stats=False,
-        use_pbar=False,
+    fracs = np.array([[1.0, 0.0, 0.5], [0.25, 0.75, 0.6], [0.4, 0.3, 0.9]])
+    arr = (
+        fracs[None] * em_df["Soil"].to_numpy()[:, None, None]
+        + (1.0 - fracs[None]) * em_df["Veg"].to_numpy()[:, None, None]
+    ).astype(np.float32)
+    arr[:, 2, 2] = -5.0  # header no data
+    arr[1, 2, 1] = 0.0  # a band <= 0: not valid reflectance
+    img = str(tmp_path / "refl.tif")
+    _write_raster(img, arr, nodata=-5.0)
+    msk = np.ones((1, 3, 3), dtype=np.uint8)
+    msk[0, 0, 2] = 0
+    msk_img = str(tmp_path / "msk.tif")
+    _write_raster(msk_img, msk)
+    return img, msk_img, em_df, fracs
+
+
+@pytest.mark.skipif(not su.HAVE_SCIPY, reason="scipy not installed")
+def test_unmixing_api_consistency(tmp_path):
+    """One set of argument names and rules across the unmixing functions."""
+    img, msk_img, em_df, fracs = _consistency_scene(tmp_path)
+
+    # Only input_img, output_img and endmembers are positional.
+    for fn in (su.spec_unmix_ucls, su.spec_unmix_nnls, su.spec_unmix_fcls):
+        with pytest.raises(TypeError):
+            fn(img, str(tmp_path / "bad.tif"), em_df, msk_img)
+        sig = inspect.signature(fn)
+        for name in ("valid_msk_img", "gain", "no_data_val", "datatype",
+                     "out_no_data_val", "creation_opts"):
+            assert sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    for fn in (su.spec_unmix_ucls_node, su.spec_unmix_nnls_node, su.spec_unmix_fcls_node):
+        sig = inspect.signature(fn)
+        assert "valid_msk_img" in sig.parameters and "vld_msk" not in sig.parameters
+        assert sig.parameters["valid_msk_img"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    out = str(tmp_path / "fcls.tif")
+    su.spec_unmix_fcls(img, out, em_df, valid_msk_img=msk_img, calc_stats=False,
+                       use_pbar=False)
+    with rasterio.open(out) as src:
+        assert src.nodata == -9999.0 and src.descriptions == ("Soil", "Veg")
+        res = src.read()
+    np.testing.assert_allclose(res[0, 0, :2], fracs[0, :2], atol=1e-6)
+    assert np.all(res[:, 0, 2] == -9999.0)  # masked
+    assert np.all(res[:, 2, 2] == -9999.0)  # header no data
+    assert np.all(res[:, 2, 1] == -9999.0)  # a band <= 0
+
+    # no_data_val overrides the header value (the image has none here).
+    with rasterio.open(img) as src:
+        arr_nd = src.read()
+    arr_nd[:, 0, 0] = 0.5
+    img_nd = str(tmp_path / "refl_nohdr.tif")
+    _write_raster(img_nd, arr_nd)
+    out_nd = str(tmp_path / "fcls_nd.tif")
+    su.spec_unmix_fcls(img_nd, out_nd, em_df, no_data_val=0.5, calc_stats=False,
+                       use_pbar=False)
+    with rasterio.open(out_nd) as src:
+        assert np.all(src.read()[:, 0, 0] == -9999.0)
+
+    # gain is applied whenever it is not 1 (it was ignored below 1), and must
+    # be positive. With a sum-to-one weight the result depends on it.
+    bright = np.zeros((4, 1, 2), dtype=np.float32)
+    bright[:, 0, 0] = 1.3 * em_df["Veg"].to_numpy()  # fractions sum to 1.3
+    bright[:, 0, 1] = 1.3 * em_df["Soil"].to_numpy()
+    img_bright = str(tmp_path / "bright.tif")
+    _write_raster(img_bright, bright)
+    w_1 = str(tmp_path / "ucls_w1.tif")
+    w_half = str(tmp_path / "ucls_whalf.tif")
+    su.spec_unmix_ucls(img_bright, w_1, em_df, weight=1.0, calc_stats=False,
+                       use_pbar=False)
+    su.spec_unmix_ucls(img_bright, w_half, em_df, weight=1.0, gain=0.5,
+                       calc_stats=False, use_pbar=False)
+    with rasterio.open(w_1) as s1, rasterio.open(w_half) as s2:
+        assert not np.allclose(s1.read(), s2.read())
+    for bad_gain in (0.0, -2.0, np.nan):
+        with pytest.raises(rsgispy.RSGISPyException, match="gain"):
+            su.spec_unmix_ucls(img, w_1, em_df, gain=bad_gain, use_pbar=False)
+    for bad_w in (0.0, -1.0, np.inf):
+        with pytest.raises(rsgispy.RSGISPyException, match="weight"):
+            su.spec_unmix_nnls(img, w_1, em_df, weight=bad_w, use_pbar=False)
+
+    # datatype: an integer output gets the type's default no data.
+    out_i16 = str(tmp_path / "fcls_i16.tif")
+    su.spec_unmix_fcls(img, out_i16, em_df, datatype=rsgispy.TYPE_16INT,
+                       calc_stats=False, use_pbar=False)
+    with rasterio.open(out_i16) as src:
+        assert src.dtypes[0] == "int16" and src.nodata == np.iinfo(np.int16).min
+
+    # Downstream functions: same argument names, nodes, and the same pixel rule.
+    pred = str(tmp_path / "pred.tif")
+    su.predict_refl_linear_unmixing(out, pred, em_df, calc_stats=False, use_pbar=False)
+    err = str(tmp_path / "err.tif")
+    su.calc_unmixing_rmse_residual_err(img, out, err, em_df, calc_stats=False,
+                                       use_pbar=False)
+    with rasterio.open(err) as src:
+        # Band names are set even without statistics.
+        assert src.descriptions == ("RMSE", "RMSPE", "Residual")
+        err_arr = src.read()
+    np.testing.assert_allclose(err_arr[:, 0, 0], 0.0, atol=1e-4)  # RMSPE is in %
+    assert np.all(err_arr[:, 2, 1] == -9999.0)  # a band <= 0
+    for fn, args in (
+        (su.predict_refl_linear_unmixing, (out, pred, em_df)),
+        (su.calc_unmixing_rmse_residual_err, (img, out, err, em_df)),
+        (su.rescale_unmixing_results, (out, pred)),
+    ):
+        sig = inspect.signature(fn)
+        assert "unmix_img" in sig.parameters or fn is su.rescale_unmixing_results
+        for name in ("datatype", "out_no_data_val", "creation_opts", "no_data_val"):
+            assert sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+
+    from rsgispy.imageprocess import MemorySink, RasterSource, TileGraph  # noqa: PLC0415
+
+    fcls_node = su.spec_unmix_fcls_node(
+        RasterSource(img), em_df, valid_msk_img=RasterSource(msk_img, dtype=np.uint8)
     )
-    with rasterio.open(out_unmix) as dst_u, rasterio.open(out_ref) as dst_r:
-        assert dst_u.nodata == 999.0
-        assert dst_r.nodata == 0.0
-        u_arr = dst_u.read()
-        r_arr = dst_r.read(1)
-        assert np.all(u_arr[:, 0, 0] == 999.0)
-        assert r_arr[0, 0] == 0
-        assert np.allclose(u_arr[:, 1, 1], [0.6, 0.4], atol=1e-4)
-        assert r_arr[1, 1] == 1
+    err_node = su.calc_unmixing_rmse_residual_err_node(RasterSource(img), fcls_node, em_df)
+    resc_node = su.rescale_unmixing_results_node(fcls_node)
+    res_mem = TileGraph([MemorySink(err_node, name="e"), MemorySink(resc_node, name="r")]
+                        ).run(use_pbar=False)
+    np.testing.assert_allclose(res_mem["e"][:, 0, 0], 0.0, atol=1e-4)
+    np.testing.assert_allclose(res_mem["r"][:, 0, 0], [1.0, 0.0], atol=1e-6)
+    assert np.all(res_mem["e"][:, 0, 2] == -9999.0)
+
+
+def test_ppi_argument_names_gain_and_no_data(tmp_path):
+    """calc_ppi uses n_skewers / lower_thres / upper_thres / gain and honours no data."""
+    sig = inspect.signature(em.calc_ppi)
+    for name in ("niters", "lthres", "uthres", "img_gain"):
+        assert name not in sig.parameters
+    for name in ("n_skewers", "lower_thres", "upper_thres", "gain", "no_data_val",
+                 "valid_msk_img", "rnd_seed"):
+        assert sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    rng = np.random.default_rng(3)
+    cube = rng.uniform(0.2, 0.8, size=(3, 10, 10)).astype(np.float32)
+    cube[:, 0, 0] = [5.0, 5.0, 5.0]  # an extreme value used as no data below
+    img = str(tmp_path / "ppi.tif")
+    _write_raster(img, cube)
+    out = str(tmp_path / "ppi_out.tif")
+    em.calc_ppi(img, out, n_skewers=100, rnd_seed=1, calc_stats=False, use_pbar=False)
+    with rasterio.open(out) as src:
+        assert src.read(1)[0, 0] > 0
+    em.calc_ppi(img, out, n_skewers=100, rnd_seed=1, no_data_val=5.0, calc_stats=False,
+                use_pbar=False)
+    with rasterio.open(out) as src:
+        assert src.read(1)[0, 0] == 0
+    msk = np.ones((1, 10, 10), dtype=np.uint8)
+    msk[0, 0, 0] = 0
+    msk_img = str(tmp_path / "ppi_msk.tif")
+    _write_raster(msk_img, msk)
+    em.calc_ppi(img, out, n_skewers=100, rnd_seed=1, valid_msk_img=msk_img,
+                calc_stats=False, use_pbar=False)
+    with rasterio.open(out) as src:
+        assert src.read(1)[0, 0] == 0
+    for bad_gain in (0.0, -1.0):
+        with pytest.raises(rsgispy.RSGISPyException, match="gain"):
+            em.calc_ppi(img, out, gain=bad_gain, use_pbar=False)
+
+
+def test_endmember_gain_applied_below_one(tmp_path):
+    """Endmember readers divide by gain whenever it is not 1, and reject gain <= 0."""
+    em_df = pd.DataFrame({"a": [0.2, 0.4]}, index=pd.Index(["b1", "b2"], name="band"))
+    out = em.coerce_endmembers_df(em_df, gain=0.5)
+    np.testing.assert_allclose(out["a"].to_numpy(), [0.4, 0.8])
+    path = str(tmp_path / "em.csv")
+    em.write_endmembers_df(em_df, path)
+    np.testing.assert_allclose(em.read_endmembers_df(path, gain=0.5)["a"], [0.4, 0.8])
+    for bad in (0.0, -1.0):
+        with pytest.raises(rsgispy.RSGISPyException, match="gain"):
+            em.coerce_endmembers_df(em_df, gain=bad)
+
+
+def test_extract_avg_endmembers_no_data_val_and_gain(tmp_path):
+    """extract_avg_endmembers takes no_data_val (header by default) and gain."""
+    arr = np.full((2, 2, 2), 2000.0, dtype=np.float32)
+    arr[:, 0, 0] = 9.0
+    img = str(tmp_path / "img.tif")
+    _write_raster(img, arr, origin=(0.0, 20.0), res=10.0)
+    gdf = gpd.GeoDataFrame({"c": ["a"]}, geometry=[box(0.0, 0.0, 20.0, 20.0)],
+                           crs="EPSG:32630")
+    sig = inspect.signature(em.extract_avg_endmembers)
+    for name in ("no_data_val", "gain"):
+        assert sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    with_nd = em.extract_avg_endmembers(img, gdf, class_col="c", no_data_val=9.0,
+                                        gain=10000.0)
+    np.testing.assert_allclose(with_nd["a"].to_numpy(), [0.2, 0.2])
+    all_px = em.extract_avg_endmembers(img, gdf, class_col="c")
+    np.testing.assert_allclose(all_px["a"].to_numpy(), [(9.0 + 3 * 2000.0) / 4] * 2)
+
+
+def test_spectral_similarity_consistent_api(tmp_path):
+    """SAM / SCM: no gain arguments (scale-invariant), valid_msk_img, keyword-only."""
+    for fn in (sc.spectral_angle_mapper, sc.spectral_correlation_mapper,
+               sc.spectral_angle_mapper_node, sc.spectral_correlation_mapper_node):
+        params = inspect.signature(fn).parameters
+        assert not {"img_gain", "endmembers_gain", "vld_msk"} & set(params)
+        assert params["valid_msk_img"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert params["file_format"].kind is inspect.Parameter.KEYWORD_ONLY
+    em_df = pd.DataFrame({"a": [0.2, 0.4, 0.6], "b": [0.6, 0.3, 0.1]},
+                         index=pd.Index(["b1", "b2", "b3"], name="band"))
+    cube = np.array([[[0.25, 0.5]], [[0.38, 0.3]], [[0.55, 0.12]]], dtype=np.float32)
+    img = str(tmp_path / "s.tif")
+    _write_raster(img, cube)
+    scaled = str(tmp_path / "s_x10000.tif")
+    _write_raster(scaled, cube * 10000.0)
+    for fn in (sc.spectral_angle_mapper, sc.spectral_correlation_mapper):
+        out_a, out_b = str(tmp_path / "a.tif"), str(tmp_path / "b.tif")
+        fn(img, out_a, em_df, calc_stats=False, use_pbar=False)
+        # Image x 10000 and endmembers 0-1: the scores do not change.
+        fn(scaled, out_b, em_df, calc_stats=False, use_pbar=False)
+        with rasterio.open(out_a) as s_a, rasterio.open(out_b) as s_b:
+            np.testing.assert_allclose(s_a.read(), s_b.read(), atol=1e-5)
+        with pytest.raises(TypeError):
+            fn(img, out_a, em_df, str(tmp_path / "cls.tif"))

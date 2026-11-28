@@ -203,6 +203,60 @@ def run_workflow(
     out["fcls_err_img"] = os.path.join(out_dir, "composite_fcls_err.tif")
     out["unmix_err"] = err
 
+    # [step-4b-find-endmembers]
+    import rsgispy.imagespectral.endmember_extract as em_ext
+
+    # How many endmembers does the composite hold (HySime), and which pixels
+    # span the largest simplex (N-FINDR)? Both use a sample of 20,000 pixels.
+    n_hysime, _ = em_ext.estimate_n_endmembers_hysime(
+        comp_img, max_pxls=20000, rnd_seed=42, use_pbar=use_pbar)
+    nfindr_df, nfindr_pxls = em_ext.extract_endmembers_nfindr(
+        comp_img, 3, return_coords=True, max_pxls=20000, rnd_seed=42,
+        use_pbar=use_pbar)
+    print("HySime estimate:", n_hysime)
+    # Spectral angle (degrees) between each TropWet endmember and the
+    # closest N-FINDR endmember.
+    unit = lambda df: df / np.linalg.norm(df.to_numpy(), axis=0)  # noqa: E731
+    angles = np.degrees(np.arccos(np.clip(
+        unit(em_df).T.to_numpy() @ unit(nfindr_df).to_numpy(), -1.0, 1.0)))
+    print(pd.Series(angles.min(axis=1), index=em_df.columns).round(1))
+    # [end-step-4b-find-endmembers]
+    out["n_hysime"] = n_hysime
+    out["nfindr_df"] = nfindr_df
+    out["nfindr_pxls"] = nfindr_pxls
+
+    # [step-4c-mesma]
+    import rsgispy.imagespectral.mesma as mesma
+
+    # A spectral library of up to 10 pure pixels per endmember class, pruned
+    # to the 3 most representative spectra per class (lowest EAR).
+    lib_cols, lib_classes = {}, []
+    for val, name in enumerate(em_rules, start=1):
+        pxls = extract_img_pxl_vals_in_msk(
+            comp_img, list(range(1, 7)), em_msk_img, val, no_data_val=0,
+            use_pbar=use_pbar)
+        for k, spec in enumerate(pxls[:: max(len(pxls) // 10, 1)][:10]):
+            lib_cols[f"{name}_{k}"] = spec
+            lib_classes.append(name)
+    library = spec_em.make_spectral_library(
+        pd.DataFrame(lib_cols, index=pd.Index(band_names, name="band")),
+        lib_classes)
+    library = mesma.prune_library(library, method="ear", n_per_class=3,
+                                  gain=refl_scale)
+    # Every 2- and 3-endmember model; a 3-endmember model is kept only if it
+    # lowers the RMSE by 0.005 reflectance.
+    mesma_img = os.path.join(out_dir, "composite_mesma.tif")
+    models = mesma.mesma(comp_img, mesma_img, library, levels=(2, 3),
+                         min_rmse_gain=0.005, gain=refl_scale, use_pbar=use_pbar)
+    with rasterio.open(mesma_img) as src:
+        model_idx = src.read(src.count - 1)
+        modelled = model_idx != src.nodata
+    print(f"{len(models)} models; {100 * modelled.mean():.1f} % of the pixels "
+          "have a model within the constraints")
+    # [end-step-4c-mesma]
+    out["mesma_img"] = mesma_img
+    out["mesma_models"] = models
+
     # [step-5-burn]
     from rsgispy.imagecalc.stats import calc_basic_img_band_stats
 

@@ -47,13 +47,12 @@ class _SimilaritySetup:
         self,
         endmembers: EndmemberInput,
         mode: str,
-        endmembers_gain: float,
         file_format: Optional[str],
         score_threshold: Optional[float],
     ) -> None:
         # pylint: disable=too-many-arguments,too-many-positional-arguments
         em_names, n_em, n_em_bands, em_arr = prepare_endmembers_array(
-            endmembers, gain=endmembers_gain, file_format=file_format
+            endmembers, file_format=file_format
         )
         if n_em == 0:
             raise rsgispy.RSGISPyException(
@@ -109,14 +108,14 @@ class _SimilarityNode(TileNode):
         self,
         inputs: Sequence[TileNode],
         setup: _SimilaritySetup,
-        settings: Tuple[float, bool, int, Optional[float]],
+        settings: Tuple[bool, int, Optional[float]],
         name: Optional[str] = None,
         summary_name: str = "score",
     ) -> None:
         super().__init__(inputs=tuple(inputs), name=name)
         self.setup = setup
         self.summary_name = summary_name
-        self.img_gain, self.degrees, self.valid_msk_val, self.no_data_val = settings
+        self.degrees, self.valid_msk_val, self.no_data_val = settings
         self.eff_nd: Optional[float] = self.no_data_val
 
     def infer_meta(self, inputs: Sequence[NodeMeta]) -> NodeMeta:
@@ -156,8 +155,6 @@ class _SimilarityNode(TileNode):
         cls_out = np.zeros(n_pxls, dtype=setup.cls_np_dtype)
         if np.any(vld_flat):
             pxls = np.moveaxis(blk, 0, -1).reshape(-1, setup.n_em_bands)[vld_flat]
-            if self.img_gain > 1:
-                pxls = pxls / float(self.img_gain)
             if setup.is_scm:
                 pxls_work = pxls - np.mean(pxls, axis=1, keepdims=True)
             else:
@@ -234,27 +231,25 @@ def _similarity_output(
 
 def _similarity_node(
     source: TileNode,
-    vld_msk: Optional[TileNode],
+    valid_msk_img: Optional[TileNode],
     setup: _SimilaritySetup,
-    settings: Tuple[float, bool, int, Optional[float]],
+    settings: Tuple[bool, int, Optional[float]],
     names: Tuple[str, str],
 ) -> _SimilarityNode:
     """Build a :class:`_SimilarityNode`; ``names`` is ``(name, summary_name)``."""
-    inputs = [source] + ([vld_msk] if vld_msk is not None else [])
+    inputs = [source] + ([valid_msk_img] if valid_msk_img is not None else [])
     return _SimilarityNode(inputs, setup, settings, name=names[0], summary_name=names[1])
 
 
 def spectral_angle_mapper_node(
     source: TileNode,
     endmembers: EndmemberInput,
-    img_gain: float = 1,
-    endmembers_gain: float = 1,
+    *,
     file_format: Optional[str] = None,
     degrees: bool = False,
     max_angle: Optional[float] = None,
-    vld_msk: Optional[TileNode] = None,
+    valid_msk_img: Optional[TileNode] = None,
     valid_msk_val: int = 1,
-    *,
     output: str = "scores",
     no_data_val: Optional[float] = None,
     name: Optional[str] = None,
@@ -277,18 +272,16 @@ def spectral_angle_mapper_node(
       from one calculation).
 
     The other parameters are those of :func:`spectral_angle_mapper`, with
-    the valid mask as an optional node ``vld_msk``; ``source`` must have the
+    the valid mask as an optional node ``valid_msk_img``; ``source`` must have the
     endmembers' bands.
 
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode`.
     :param endmembers: Endmembers table or file (bands as rows).
-    :param img_gain: Gain divisor of ``source`` when ``> 1`` (Default = ``1``).
-    :param endmembers_gain: Gain divisor of the endmembers (Default = ``1``).
     :param file_format: Optional table format of an endmembers file.
     :param degrees: Angles in degrees (Default = ``False``: radians).
     :param max_angle: Optional maximum angle for ``'class'``.
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param output: ``'scores'`` (Default), ``'best'``, ``'class'`` or ``'all'``.
     :param no_data_val: Optional input no-data value (Default = ``None``: that
                         of ``source``).
@@ -303,15 +296,15 @@ def spectral_angle_mapper_node(
 
         refl = RasterSource("refl.tif")
         cls = spectral_angle_mapper_node(
-            refl, "endmembers.csv", img_gain=10000, degrees=True, max_angle=15.0,
+            refl, "endmembers.csv", degrees=True, max_angle=15.0,
             output="class",
         )
         TileGraph(DiskSink(cls, "sam_class.tif", datatype=rsgispy.TYPE_8UINT)).run()
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    setup = _SimilaritySetup(endmembers, "sam", endmembers_gain, file_format, max_angle)
+    setup = _SimilaritySetup(endmembers, "sam", file_format, max_angle)
     node = _similarity_node(
-        source, vld_msk, setup, (img_gain, degrees, valid_msk_val, no_data_val),
+        source, valid_msk_img, setup, (degrees, valid_msk_val, no_data_val),
         ("spectral_angle_mapper", "min_angle"),
     )
     return _similarity_output(node, output, "min_angle", name)
@@ -320,13 +313,11 @@ def spectral_angle_mapper_node(
 def spectral_correlation_mapper_node(
     source: TileNode,
     endmembers: EndmemberInput,
-    img_gain: float = 1,
-    endmembers_gain: float = 1,
+    *,
     file_format: Optional[str] = None,
     min_corr: Optional[float] = None,
-    vld_msk: Optional[TileNode] = None,
+    valid_msk_img: Optional[TileNode] = None,
     valid_msk_val: int = 1,
-    *,
     output: str = "scores",
     no_data_val: Optional[float] = None,
     name: Optional[str] = None,
@@ -340,12 +331,10 @@ def spectral_correlation_mapper_node(
 
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode`.
     :param endmembers: Endmembers table or file (bands as rows).
-    :param img_gain: Gain divisor of ``source`` when ``> 1`` (Default = ``1``).
-    :param endmembers_gain: Gain divisor of the endmembers (Default = ``1``).
     :param file_format: Optional table format of an endmembers file.
     :param min_corr: Optional minimum correlation in ``[-1, 1]`` for ``'class'``.
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param output: ``'scores'`` (Default), ``'best'``, ``'class'`` or ``'all'``.
     :param no_data_val: Optional input no-data value (Default = ``None``: that
                         of ``source``).
@@ -365,9 +354,9 @@ def spectral_correlation_mapper_node(
         TileGraph(DiskSink(corr, "scm_max_corr.tif")).run()
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    setup = _SimilaritySetup(endmembers, "scm", endmembers_gain, file_format, min_corr)
+    setup = _SimilaritySetup(endmembers, "scm", file_format, min_corr)
     node = _similarity_node(
-        source, vld_msk, setup, (img_gain, False, valid_msk_val, no_data_val),
+        source, valid_msk_img, setup, (False, valid_msk_val, no_data_val),
         ("spectral_correlation_mapper", "max_corr"),
     )
     return _similarity_output(node, output, "max_corr", name)
@@ -382,8 +371,6 @@ def _run_spectral_similarity_mapper(
     out_summary_img: Optional[str] = None,
     summary_band_name: str = "score",
     gdalformat: str = "GTIFF",
-    img_gain: float = 1,
-    endmembers_gain: float = 1,
     file_format: Optional[str] = None,
     degrees: bool = False,
     score_threshold: Optional[float] = None,
@@ -397,9 +384,7 @@ def _run_spectral_similarity_mapper(
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals
     ensure_file_exists(input_img, "Input image")
-    setup = _SimilaritySetup(
-        endmembers, mode, endmembers_gain, file_format, score_threshold
-    )
+    setup = _SimilaritySetup(endmembers, mode, file_format, score_threshold)
     with ExitStack() as stack:
         src, msk_ds, grid, img_off, msk_off = open_spectral_inputs(
             stack, input_img, valid_msk_img
@@ -412,14 +397,14 @@ def _run_spectral_similarity_mapper(
         eff_nd = no_data_val if no_data_val is not None else src.nodata
         msk_dtype = msk_ds.dtypes[0] if msk_ds is not None else None
 
-    vld_msk = None
+    msk_node = None
     if valid_msk_img is not None and msk_off is not None:
-        vld_msk = GridRasterSource(valid_msk_img, grid, msk_off, bands=1, dtype=msk_dtype)
+        msk_node = GridRasterSource(valid_msk_img, grid, msk_off, bands=1, dtype=msk_dtype)
     node = _similarity_node(
         GridRasterSource(input_img, grid, img_off),
-        vld_msk,
+        msk_node,
         setup,
-        (img_gain, degrees, valid_msk_val, eff_nd),
+        (degrees, valid_msk_val, eff_nd),
         (
             "spectral_angle_mapper" if mode == "sam" else "spectral_correlation_mapper",
             summary_band_name,
@@ -467,16 +452,14 @@ def spectral_angle_mapper(
     input_img: str,
     output_img: str,
     endmembers: EndmemberInput,
+    *,
     out_class_img: Optional[str] = None,
     out_min_angle_img: Optional[str] = None,
-    img_gain: float = 1,
-    endmembers_gain: float = 1,
     file_format: Optional[str] = None,
     degrees: bool = False,
     max_angle: Optional[float] = None,
     valid_msk_img: Optional[str] = None,
     valid_msk_val: int = 1,
-    *,
     gdalformat: str = "GTIFF",
     no_data_val: Optional[float] = None,
     calc_stats: bool = True,
@@ -492,6 +475,15 @@ def spectral_angle_mapper(
     :math:`\\theta = \\arccos(\\langle x, e \\rangle / (\\|x\\|\\|e\\|))`,
     providing illumination- and gain-invariant similarity scoring in
     ``[0, pi]`` radians (or ``[0, 180]`` degrees when ``degrees=True``).
+    As the angle does not change when the image or the endmembers are
+    scaled, they can be in different units (e.g. reflectance x 10000 and
+    0-1), and there is no ``gain`` argument.
+
+    .. versionchanged:: 0.5.1
+       ``img_gain`` and ``endmembers_gain`` were removed (they had no
+       effect on the angles), the node's mask is ``valid_msk_img`` (it was
+       ``vld_msk``), and only the input, output and endmembers are
+       positional.
 
     :param input_img: Path to the input multi-band reflectance/radiance image.
     :param output_img: Path to the output ``float32`` multi-band spectral angle
@@ -505,10 +497,6 @@ def spectral_angle_mapper(
                           or when exceeding ``max_angle``).
     :param out_min_angle_img: Optional single-band ``float32`` output raster
                               recording the minimum spectral angle per pixel.
-    :param img_gain: Gain divisor applied to ``input_img`` when ``> 1``
-                     (Default = ``1``).
-    :param endmembers_gain: Gain divisor applied to ``endmembers`` when ``> 1``
-                            (Default = ``1``).
     :param file_format: Optional table format override when ``endmembers`` is a
                         file path (Default = ``None``).
     :param degrees: If ``True``, output angles (and interpret ``max_angle``) in
@@ -551,8 +539,6 @@ def spectral_angle_mapper(
         out_summary_img=out_min_angle_img,
         summary_band_name="min_angle",
         gdalformat=gdalformat,
-        img_gain=img_gain,
-        endmembers_gain=endmembers_gain,
         file_format=file_format,
         degrees=degrees,
         score_threshold=max_angle,
@@ -568,15 +554,13 @@ def spectral_correlation_mapper(
     input_img: str,
     output_img: str,
     endmembers: EndmemberInput,
+    *,
     out_class_img: Optional[str] = None,
     out_max_corr_img: Optional[str] = None,
-    img_gain: float = 1,
-    endmembers_gain: float = 1,
     file_format: Optional[str] = None,
     min_corr: Optional[float] = None,
     valid_msk_img: Optional[str] = None,
     valid_msk_val: int = 1,
-    *,
     gdalformat: str = "GTIFF",
     no_data_val: Optional[float] = None,
     calc_stats: bool = True,
@@ -593,7 +577,14 @@ def spectral_correlation_mapper(
     :math:`(\\|x - \\bar{x}\\|\\|e - \\bar{e}\\|) \\in [-1, 1]`.
     This makes SCM invariant to both positive multiplicative scaling and
     additive illumination/offset shifts across bands (higher correlation values
-    indicate closer spectral match).
+    indicate closer spectral match), so the image and the endmembers can be
+    in different units and there is no ``gain`` argument.
+
+    .. versionchanged:: 0.5.1
+       ``img_gain`` and ``endmembers_gain`` were removed (they had no
+       effect on the correlations), the node's mask is ``valid_msk_img`` (it
+       was ``vld_msk``), and only the input, output and endmembers are
+       positional.
 
     :param input_img: Path to the input multi-band reflectance/radiance image
                       (requires at least 2 spectral bands).
@@ -609,10 +600,6 @@ def spectral_correlation_mapper(
                           spectra or when below ``min_corr``).
     :param out_max_corr_img: Optional single-band ``float32`` output raster
                              recording the maximum SCM correlation per pixel.
-    :param img_gain: Gain divisor applied to ``input_img`` when ``> 1``
-                     (Default = ``1``).
-    :param endmembers_gain: Gain divisor applied to ``endmembers`` when ``> 1``
-                            (Default = ``1``).
     :param file_format: Optional table format override when ``endmembers`` is a
                         file path (Default = ``None``).
     :param min_corr: Optional minimum correlation threshold in ``[-1.0, 1.0]``
@@ -653,8 +640,6 @@ def spectral_correlation_mapper(
         out_summary_img=out_max_corr_img,
         summary_band_name="max_corr",
         gdalformat=gdalformat,
-        img_gain=img_gain,
-        endmembers_gain=endmembers_gain,
         file_format=file_format,
         degrees=False,
         score_threshold=min_corr,

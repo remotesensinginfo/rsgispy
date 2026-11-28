@@ -1,6 +1,112 @@
 Release notes
 =============
 
+0.5.1
+-----
+
+This release reworks spectral unmixing. The ``pysptools``, ``cvxopt`` and
+``pyMCR`` wrappers and the exhaustive unmixer are removed, and the unmixing
+and endmember functions share one set of argument names and rules. New
+functions estimate the number of endmembers and extract them from an image
+(HySime, HFC, ATGP, VCA, N-FINDR, PPI selection), and a new
+:mod:`rsgispy.imagespectral.mesma` module adds spectral libraries and
+multi-endmember and variable-endmember unmixing (MESMA, library pruning,
+AutoMCU, SUnSAL, ELMM). Several argument names and defaults change; see the
+lists below if you upgrade from 0.5.0.
+
+Removed
+~~~~~~~
+
+* The ``pysptools``, ``cvxopt`` and ``pyMCR`` unmixing wrappers
+  (``spec_unmix_spts_ucls``, ``spec_unmix_spts_nnls``,
+  ``spec_unmix_spts_fcls``, ``spec_unmix_pymcr_nnls``,
+  ``spec_unmix_pymcr_fcls``) and those packages from the ``unmixing`` extra,
+  which now installs ``scipy`` only. Use ``spec_unmix_ucls``,
+  ``spec_unmix_nnls`` and ``spec_unmix_fcls``. The pyMCR wrappers re-fitted
+  the endmembers they were given, so they were not fixed-endmember unmixing.
+* ``exhcon_linear_spec_unmix`` (exhaustive grid search over abundances); use
+  ``spec_unmix_fcls``.
+* ``summarise_multi_endmember_linear_unmixing`` and ``ImageEndmemberInfo``.
+  To choose per pixel between endmember sets, put their spectra in one
+  spectral library (a class per material) and run ``mesma``: it fits every
+  model of the library and keeps the lowest-RMSE model that passes its
+  constraints (``levels`` sets the number of classes per model).
+
+Added
+~~~~~
+
+* :mod:`rsgispy.imagespectral.endmember_extract`: estimating the number of
+  endmembers (``estimate_n_endmembers_hysime``, HySime;
+  ``estimate_n_endmembers_hfc``, HFC virtual dimensionality), extracting
+  them (``extract_endmembers_atgp``, ``extract_endmembers_vca``,
+  ``extract_endmembers_nfindr``) and selecting endmembers from PPI counts
+  (``select_ppi_endmembers``). They stream the image and work on a seeded
+  sample of valid pixels that does not depend on the block size.
+* Spectral libraries (spectra grouped into classes):
+  ``make_spectral_library``, ``coerce_spectral_library``,
+  ``library_classes``, ``read_spectral_library`` and
+  ``write_spectral_library`` in :mod:`rsgispy.imagespectral.endmembers`, and
+  ``extract_avg_endmembers(per='polygon' | 'pixel')`` to build one from
+  training polygons.
+* :mod:`rsgispy.imagespectral.mesma`: MESMA (``mesma``, ``mesma_node``,
+  ``mesma_models``), library pruning (``calc_library_ear_masa_cob``,
+  ``prune_library``, ``select_library_ies``), AutoMCU (``automcu``), sparse
+  unmixing (``sunsal``) and the extended linear mixing model (``elmm``),
+  each with a tile-graph node.
+
+Changed
+~~~~~~~
+
+* **Unmixing arguments.** In ``spec_unmix_ucls``, ``spec_unmix_nnls``,
+  ``spec_unmix_fcls`` and their nodes, only the input, output and endmembers
+  are positional; the rest are keyword-only. The nodes' mask argument is
+  ``valid_msk_img`` (it was ``vld_msk``). The file functions take
+  ``no_data_val``, ``datatype`` and ``creation_opts``, and the nodes
+  ``out_dtype``. ``out_no_data_val=None`` gives the default for the output
+  type (-9999 for float).
+* **gain** must be positive and divides the image and endmember spectra
+  whenever it is not ``1``; it was ignored below ``1`` in the unmixing
+  functions and the endmember readers (``read_endmembers_df``,
+  ``convert_mtxt_to_df``, ``coerce_endmembers_df``, ``plot_endmembers``).
+  ``weight`` must be positive and finite.
+* ``predict_refl_linear_unmixing`` and ``calc_unmixing_rmse_residual_err``
+  name the abundance image ``unmix_img`` (it was ``in_unmix_coefs_img`` /
+  ``input_unmix_img``).
+* ``calc_unmixing_rmse_residual_err`` skips pixels with any band ``<= 0``,
+  as the unmixing functions do (it only skipped all-zero pixels), and always
+  sets the band names. New nodes: ``rescale_unmixing_results_node`` and
+  ``calc_unmixing_rmse_residual_err_node``.
+* ``calc_ppi``: ``niters``, ``lthres``, ``uthres`` and ``img_gain`` are
+  ``n_skewers``, ``lower_thres``, ``upper_thres`` and ``gain``, all
+  keyword-only; ``no_data_val``, ``valid_msk_img`` and ``creation_opts``
+  were added. The skewers are isotropic random unit vectors (they were
+  uniform in a cube, which favours its diagonals), so counts differ.
+* ``extract_avg_endmembers`` takes ``no_data_val`` and ``gain``.
+* ``spectral_angle_mapper``, ``spectral_correlation_mapper`` and their
+  nodes: ``img_gain`` and ``endmembers_gain`` were removed (the angles and
+  correlations do not change when the image or the endmembers are scaled, so
+  they had no effect), the nodes' mask is ``valid_msk_img`` (it was
+  ``vld_msk``), and only the input, output and endmembers are positional.
+* ``pca_projection_node``, ``mnf_projection_node`` and
+  ``calc_tasseled_cap_node`` take ``valid_msk_img`` (it was ``vld_msk``); the
+  Tasseled Cap functions take their options as keywords only, and ``gain``
+  must be positive.
+* ``calc_continuum_removal_img``: the input no-data value is ``no_data_val``
+  (it was ``in_no_data_val``) and the output one ``out_no_data_val`` (it was
+  ``no_data_val``; default -9999).
+* Change detection (``image_difference``, ``image_ratio``,
+  ``change_vector_analysis``, ``slow_feature_analysis``,
+  ``multivariate_alteration_detection`` and the nodes): the valid mask is
+  ``valid_msk_img`` / ``valid_msk_val`` (it was ``vld_msk_img`` /
+  ``vld_msk_val``, and ``vld_msk`` for the nodes), the input no-data values
+  ``base_no_data_val`` / ``chng_no_data_val`` (they were ``base_img_no_data``
+  / ``chng_img_no_data``) and the output one ``out_no_data_val`` (it was
+  ``no_data_val``). ``image_difference`` and ``image_ratio`` (and their
+  nodes) write invalid pixels as -9999 by default and set it as the no-data
+  value; they wrote ``0`` with no no-data value, which looked like "no
+  change". The ``find_class_*_outliers`` functions take ``valid_msk_img`` /
+  ``valid_msk_val`` (they were ``in_msk_img`` / ``img_mask_val``).
+
 0.5.0
 -----
 

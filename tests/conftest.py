@@ -151,6 +151,108 @@ def write_vector(path, data, *, geometry=None, crs=DEFAULT_CRS, layer=None, driv
     return path
 
 
+def synthetic_endmembers(n_endmembers=4, n_bands=20, names=None):
+    """
+    Smooth, clearly distinct synthetic endmember spectra as a DataFrame (rows =
+    bands ``b1..bn``, columns = ``names`` or ``em1..emN``), values in (0, 1).
+    """
+    import numpy as np  # pylint: disable=import-outside-toplevel
+    import pandas as pd  # pylint: disable=import-outside-toplevel
+
+    bands = np.arange(n_bands, dtype=np.float64)
+    cols = {}
+    for k in range(n_endmembers):
+        centre = (k + 0.5) / n_endmembers * (n_bands - 1)
+        width = max(n_bands / (1.5 * n_endmembers), 1.0)
+        bump = 0.55 * np.exp(-(((bands - centre) / width) ** 2))
+        slope = (0.15 if k % 2 else -0.1) * bands / max(n_bands - 1, 1)
+        cols[names[k] if names else f"em{k + 1}"] = 0.12 + 0.04 * k + bump + slope + 0.1
+    return pd.DataFrame(cols, index=pd.Index([f"b{i + 1}" for i in range(n_bands)],
+                                             name="band"))
+
+
+def make_mixture_scene(
+    path,
+    endmembers=None,
+    *,
+    shape=(40, 40),
+    noise_sd=0.001,
+    alpha=1.0,
+    n_pure_per_em=3,
+    n_nodata=5,
+    nodata=-9999.0,
+    scaling=None,
+    rnd_seed=0,
+):
+    """
+    Write a synthetic linear-mixture image for unmixing tests.
+
+    Abundances are Dirichlet(``alpha``) draws; ``n_pure_per_em`` pixels per
+    endmember are pure; ``n_nodata`` pixels are set to ``nodata`` in every
+    band; Gaussian noise (``noise_sd``) is added. ``scaling`` optionally
+    multiplies each pixel's spectrum by a per-pixel factor (a 2D array, e.g.
+    for illumination). Returns a dict with ``img`` (path), ``endmembers``
+    (DataFrame), ``abund`` (``(n_em, rows, cols)``), ``pure`` (``{name:
+    [(row, col), ...]}``) and ``nodata_mask`` (2D bool).
+    """
+    import numpy as np  # pylint: disable=import-outside-toplevel
+
+    em_df = synthetic_endmembers() if endmembers is None else endmembers
+    em_arr = em_df.to_numpy(dtype=np.float64)  # (bands, n_em)
+    n_bands, n_em = em_arr.shape
+    rows, cols = shape
+    rng = np.random.default_rng(rnd_seed)
+    abund = rng.dirichlet(np.full(n_em, float(alpha)), size=rows * cols).T
+    order = rng.permutation(rows * cols)
+    pure = {}
+    pos = 0
+    for k in range(n_em):
+        pure[em_df.columns[k]] = []
+        for _ in range(n_pure_per_em):
+            idx = int(order[pos])
+            pos += 1
+            abund[:, idx] = 0.0
+            abund[k, idx] = 1.0
+            pure[em_df.columns[k]].append(divmod(idx, cols))
+    nd_idx = order[pos:pos + n_nodata]
+    cube = (em_arr @ abund).reshape(n_bands, rows, cols)
+    if scaling is not None:
+        cube = cube * np.asarray(scaling, dtype=np.float64)[None]
+    cube = cube + rng.normal(0.0, noise_sd, size=cube.shape)
+    nodata_mask = np.zeros(rows * cols, dtype=bool)
+    nodata_mask[nd_idx] = True
+    nodata_mask = nodata_mask.reshape(rows, cols)
+    cube[:, nodata_mask] = nodata
+    img = write_raster(path, cube.astype(np.float32), nodata=nodata,
+                       band_names=list(em_df.index))
+    return {
+        "img": img,
+        "endmembers": em_df,
+        "abund": abund.reshape(n_em, rows, cols),
+        "pure": pure,
+        "nodata_mask": nodata_mask,
+    }
+
+
+def spectral_angles(ref_df, est_df):
+    """
+    Spectral angles (radians) between each reference endmember and its best
+    one-to-one match in ``est_df`` (Hungarian assignment); a Series indexed
+    by the reference names.
+    """
+    import numpy as np  # pylint: disable=import-outside-toplevel
+    import pandas as pd  # pylint: disable=import-outside-toplevel
+    from scipy.optimize import linear_sum_assignment  # pylint: disable=import-outside-toplevel
+
+    ref = ref_df.to_numpy(dtype=np.float64)
+    est = est_df.to_numpy(dtype=np.float64)
+    ref_n = ref / np.linalg.norm(ref, axis=0)
+    est_n = est / np.linalg.norm(est, axis=0)
+    ang = np.arccos(np.clip(ref_n.T @ est_n, -1.0, 1.0))
+    r_idx, c_idx = linear_sum_assignment(ang)
+    return pd.Series(ang[r_idx, c_idx], index=[ref_df.columns[i] for i in r_idx])
+
+
 @pytest.fixture
 def tmp_raster(tmp_path):
     """Write a raster into ``tmp_path``: ``tmp_raster(name, data, **kwargs)``

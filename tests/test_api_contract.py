@@ -99,16 +99,9 @@ IMAGESPECTRAL_GTIFF_FUNCS = [
     "rsgispy.imagespectral.unmixing:spec_unmix_ucls",
     "rsgispy.imagespectral.unmixing:spec_unmix_nnls",
     "rsgispy.imagespectral.unmixing:spec_unmix_fcls",
-    "rsgispy.imagespectral.unmixing:spec_unmix_spts_ucls",
-    "rsgispy.imagespectral.unmixing:spec_unmix_spts_nnls",
-    "rsgispy.imagespectral.unmixing:spec_unmix_spts_fcls",
-    "rsgispy.imagespectral.unmixing:spec_unmix_pymcr_nnls",
-    "rsgispy.imagespectral.unmixing:spec_unmix_pymcr_fcls",
-    "rsgispy.imagespectral.unmixing:exhcon_linear_spec_unmix",
     "rsgispy.imagespectral.unmixing:rescale_unmixing_results",
     "rsgispy.imagespectral.unmixing:predict_refl_linear_unmixing",
     "rsgispy.imagespectral.unmixing:calc_unmixing_rmse_residual_err",
-    "rsgispy.imagespectral.unmixing:summarise_multi_endmember_linear_unmixing",
     "rsgispy.imagespectral.endmembers:calc_ppi",
     "rsgispy.imagespectral.classification:spectral_angle_mapper",
     "rsgispy.imagespectral.classification:spectral_correlation_mapper",
@@ -167,9 +160,9 @@ PARAM_DEFAULTS = [
     (f"{_CHNG}:change_vector_analysis", "centre_on_threshold", True),
     (f"{_CHNG}:slow_feature_analysis", "centre_on_threshold", True),
     (f"{_CHNG}:multivariate_alteration_detection", "centre_on_threshold", False),
-    (f"{_CHNG}:change_vector_analysis", "no_data_val", -9999.0),
-    (f"{_CHNG}:slow_feature_analysis", "no_data_val", -9999.0),
-    (f"{_CHNG}:multivariate_alteration_detection", "no_data_val", -9999.0),
+    (f"{_CHNG}:change_vector_analysis", "out_no_data_val", -9999.0),
+    (f"{_CHNG}:slow_feature_analysis", "out_no_data_val", -9999.0),
+    (f"{_CHNG}:multivariate_alteration_detection", "out_no_data_val", -9999.0),
     # Every function that can use K-means takes rnd_seed (Default = 42).
     (f"{_CHNG}:change_vector_analysis", "rnd_seed", 42),
     (f"{_CHNG}:slow_feature_analysis", "rnd_seed", 42),
@@ -593,7 +586,16 @@ def test_is_callable(path):
     "path", ["rsgispy.classification.classfeatures", "rsgispy.segmentation:clump"]
 )
 def test_is_module(path):
-    """The attribute is a submodule."""
+    """
+    The attribute is a submodule, not a function re-exported over it. A
+    package only gets a submodule attribute once the submodule is imported,
+    which other tests in the same pytest-xdist worker may or may not have
+    done, so import it first.
+    """
+    mod_name, _, attr = path.partition(":")
+    if attr:
+        sub = importlib.import_module(f"{mod_name}.{attr}")
+        assert _obj(path) is sub
     assert inspect.ismodule(_obj(path))
 
 

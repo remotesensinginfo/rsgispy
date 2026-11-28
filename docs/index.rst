@@ -75,11 +75,9 @@ Additional functionality uses optional third-party packages defined under
      - KEA/HDF5 validation, drone/EXIF metadata, animated GIFs, PDF page/image
        utilities, QR codes, and least-cost path graph routing.
    * - ``unmixing``
-     - ``cvxopt``, ``pyMCR``, ``pysptools``, ``scikit-learn``, ``scipy``
-     - Full optional spectral unmixing backends (``pysptools`` / ``pyMCR``)
-       and SciPy NNLS/FCLS unmixing (recommended NumPy/SciPy unmixing only
-       requires ``scipy``, also included in ``stats``), ISFA/IR-MAD change
-       detection, and K-means change thresholding.
+     - ``scipy``
+     - SciPy NNLS/FCLS spectral unmixing (``scipy`` is also included in
+       ``stats``; UCLS unmixing needs only ``numpy``).
    * - ``jupyter``
      - ``ipywidgets``
      - Interactive Jupyter notebook progress bars.

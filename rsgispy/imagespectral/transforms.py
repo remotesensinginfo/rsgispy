@@ -36,6 +36,7 @@ from rsgispy.imageprocess import (
     resolve_out_nodata,
     update_chan_moments,
 )
+from rsgispy.imagespectral.endmembers import _check_gain
 from rsgispy.imagespectral._helpers import (
     open_spectral_inputs,
     resolve_eff_nodata,
@@ -388,7 +389,7 @@ def _projection_nodata_fn(
 
 def _projection_node(
     source: TileNode,
-    vld_msk: Optional[TileNode],
+    valid_msk_img: Optional[TileNode],
     proj: Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]],
     settings: Tuple[int, Optional[float], Optional[float], Any],
     out_band_names: Optional[Sequence[str]],
@@ -401,7 +402,7 @@ def _projection_node(
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     valid_msk_val, no_data_val, out_no_data_val, out_dtype = settings
     out_np_dtype = np.dtype(out_dtype)
-    inputs = [source] + ([vld_msk] if vld_msk is not None else [])
+    inputs = [source] + ([valid_msk_img] if valid_msk_img is not None else [])
     return _LinearProjectionNode(
         inputs,
         proj,
@@ -422,9 +423,9 @@ def _info_vector(info: Dict[str, Any], key: str) -> Optional[np.ndarray]:
 def pca_projection_node(
     source: TileNode,
     pca_info: Dict[str, Any],
-    vld_msk: Optional[TileNode] = None,
-    valid_msk_val: int = 1,
     *,
+    valid_msk_img: Optional[TileNode] = None,
+    valid_msk_val: int = 1,
     no_data_val: Optional[float] = None,
     out_no_data_val: Optional[float] = None,
     out_dtype: Any = np.float32,
@@ -442,14 +443,14 @@ def pca_projection_node(
     :class:`~rsgispy.imageprocess.TileGraph`. ``source`` must have the bands
     the PCA was fitted on, in the same order. Invalid pixels (non-finite,
     ``no_data_val`` or the no-data value of ``source``, or not
-    ``valid_msk_val`` in ``vld_msk``) are set to the output no-data value
+    ``valid_msk_val`` in ``valid_msk_img``) are set to the output no-data value
     (``out_no_data_val``, else the input no-data value, else ``-9999`` for
     float or ``0`` for integer ``out_dtype``).
 
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode`.
     :param pca_info: Dictionary returned by :func:`calc_pca`.
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param no_data_val: Optional input no-data value.
     :param out_no_data_val: Optional output no-data value.
     :param out_dtype: NumPy dtype of the output blocks
@@ -477,7 +478,7 @@ def pca_projection_node(
     n_comp = int(loadings.shape[1])
     return _projection_node(
         source,
-        vld_msk,
+        valid_msk_img,
         (loadings, _info_vector(pca_info, "mean"), scale),
         (valid_msk_val, no_data_val, out_no_data_val, out_dtype),
         [f"PC_{idx + 1}" for idx in range(n_comp)],
@@ -488,9 +489,9 @@ def pca_projection_node(
 def mnf_projection_node(
     source: TileNode,
     mnf_info: Dict[str, Any],
-    vld_msk: Optional[TileNode] = None,
-    valid_msk_val: int = 1,
     *,
+    valid_msk_img: Optional[TileNode] = None,
+    valid_msk_val: int = 1,
     no_data_val: Optional[float] = None,
     out_no_data_val: Optional[float] = None,
     out_dtype: Any = np.float32,
@@ -506,8 +507,8 @@ def mnf_projection_node(
 
     :param source: Upstream :class:`~rsgispy.imageprocess.TileNode`.
     :param mnf_info: Dictionary returned by :func:`calc_mnf`.
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param no_data_val: Optional input no-data value.
     :param out_no_data_val: Optional output no-data value.
     :param out_dtype: NumPy dtype of the output blocks
@@ -534,7 +535,7 @@ def mnf_projection_node(
     n_comp = int(proj.shape[1])
     return _projection_node(
         source,
-        vld_msk,
+        valid_msk_img,
         (proj, _info_vector(mnf_info, "mean"), None),
         (valid_msk_val, no_data_val, out_no_data_val, out_dtype),
         [f"MNF_{idx + 1}" for idx in range(n_comp)],
@@ -1108,6 +1109,7 @@ def _tc_gain_offset(
 
 def calc_tasseled_cap_node(
     source: TileNode,
+    *,
     sensor: Optional[str] = "landsat8_oli",
     coeffs: Optional[
         Union[pd.DataFrame, Sequence[Sequence[float]], np.ndarray]
@@ -1115,9 +1117,8 @@ def calc_tasseled_cap_node(
     component_names: Optional[Sequence[str]] = None,
     gain: float = 1.0,
     offset: float = 0.0,
-    vld_msk: Optional[TileNode] = None,
+    valid_msk_img: Optional[TileNode] = None,
     valid_msk_val: int = 1,
-    *,
     no_data_val: Optional[float] = None,
     out_no_data_val: Optional[float] = None,
     out_dtype: Any = np.float32,
@@ -1132,7 +1133,7 @@ def calc_tasseled_cap_node(
     :class:`~rsgispy.imageprocess.TileGraph`.
 
     The parameters are those of :func:`calc_tasseled_cap`, with the valid
-    mask as an optional node ``vld_msk``. Invalid pixels are set to the
+    mask as an optional node ``valid_msk_img``. Invalid pixels are set to the
     output no-data value (``out_no_data_val``, else the input no-data value,
     else ``-9999`` for float or ``0`` for integer ``out_dtype``).
 
@@ -1141,11 +1142,11 @@ def calc_tasseled_cap_node(
                    Default = ``'landsat8_oli'``).
     :param coeffs: Optional custom coefficients (overrides ``sensor``).
     :param component_names: Optional output band names.
-    :param gain: Scale divisor applied first, ``(pixel - offset) / gain``
-                 (Default = ``1.0``).
+    :param gain: Positive scale divisor applied first, ``(pixel - offset) /
+                 gain`` (Default = ``1.0``).
     :param offset: Offset subtracted first (Default = ``0.0``).
-    :param vld_msk: Optional node whose first band is a valid-pixel mask.
-    :param valid_msk_val: Valid value in ``vld_msk`` (Default = ``1``).
+    :param valid_msk_img: Optional node whose first band is a valid-pixel mask.
+    :param valid_msk_val: Valid value in ``valid_msk_img`` (Default = ``1``).
     :param no_data_val: Optional input no-data value (Default = ``None``: the
                         no-data value of ``source``).
     :param out_no_data_val: Optional output no-data value.
@@ -1164,15 +1165,14 @@ def calc_tasseled_cap_node(
         TileGraph(DiskSink(tc, "s2_tc.tif")).run()
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    if gain == 0.0:
-        raise rsgispy.RSGISPyException("gain must not be zero.")
+    gain = _check_gain(gain)
     proj_mat, out_names, req_n_bands = _tasseled_cap_matrix(
         sensor, coeffs, component_names
     )
     mean_vec, scale_vec = _tc_gain_offset(gain, offset, req_n_bands)
     return _projection_node(
         source,
-        vld_msk,
+        valid_msk_img,
         (proj_mat, mean_vec, scale_vec),
         (valid_msk_val, no_data_val, out_no_data_val, out_dtype),
         out_names,
@@ -1183,6 +1183,7 @@ def calc_tasseled_cap_node(
 def calc_tasseled_cap(
     input_img: str,
     output_img: str,
+    *,
     sensor: Optional[str] = "landsat8_oli",
     bands: Optional[Sequence[int]] = None,
     coeffs: Optional[
@@ -1193,7 +1194,6 @@ def calc_tasseled_cap(
     offset: float = 0.0,
     valid_msk_img: Optional[str] = None,
     valid_msk_val: int = 1,
-    *,
     gdalformat: str = "GTIFF",
     datatype: int = rsgispy.TYPE_32FLOAT,
     no_data_val: Optional[float] = None,
@@ -1237,7 +1237,7 @@ def calc_tasseled_cap(
                             DataFrame columns, preset names
                             ``['Brightness', 'Greenness', 'Wetness']``, or
                             ``['TC_1', ...]``).
-    :param gain: Optional scale divisor applied before projection as
+    :param gain: Positive scale divisor applied before projection as
                  ``(pixel - offset) / gain`` (Default = ``1.0``).
     :param offset: Optional additive offset subtracted before dividing by
                    ``gain`` (Default = ``0.0``).
@@ -1269,8 +1269,7 @@ def calc_tasseled_cap(
         )
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    if gain == 0.0:
-        raise rsgispy.RSGISPyException("gain must not be zero.")
+    gain = _check_gain(gain)
     proj_mat, out_names, req_n_bands = _tasseled_cap_matrix(
         sensor, coeffs, component_names
     )

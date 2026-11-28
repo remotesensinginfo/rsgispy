@@ -54,11 +54,11 @@ _OUTLIER_CLR_LUT = {
 
 def _apply_threshold_mask_raster(
     input_img: str,
-    in_msk_img: str,
+    valid_msk_img: str,
     output_img: str,
     chng_thres: float,
     low_thres: bool,
-    img_mask_val: int,
+    valid_msk_val: int,
     img_band: int,
     img_val_no_data: Optional[float],
     gdalformat: str,
@@ -67,7 +67,7 @@ def _apply_threshold_mask_raster(
     use_pbar: bool,
 ) -> None:
     """
-    Classify pixels inside ``in_msk_img == img_mask_val`` as ``1`` (non-outlier)
+    Classify pixels inside ``valid_msk_img == valid_msk_val`` as ``1`` (non-outlier)
     or ``2`` (outlier) relative to ``chng_thres`` in windowed blocks and
     optionally populate thematic metadata and colour table.
     """
@@ -78,7 +78,7 @@ def _apply_threshold_mask_raster(
     nd_is_nan = img_val_no_data is not None and math.isnan(float(img_val_no_data))
 
     with ExitStack() as stack:
-        datasets, paths = open_multi_image_datasets(stack, [input_img, in_msk_img])
+        datasets, paths = open_multi_image_datasets(stack, [input_img, valid_msk_img])
         img_ds = datasets[paths[0]]
         msk_ds = datasets[paths[1]]
         validate_band_index(img_band, img_ds.count, input_img)
@@ -106,7 +106,7 @@ def _apply_threshold_mask_raster(
             msk_arr = msk_ds.read(1, window=msk_win)
 
             out_arr = np.zeros(val_arr.shape, dtype=out_np_dtype)
-            in_msk = msk_arr == img_mask_val
+            in_msk = msk_arr == valid_msk_val
             if img_val_no_data is not None:
                 if nd_is_nan:
                     in_msk &= ~np.isnan(val_arr)
@@ -146,11 +146,11 @@ def _apply_threshold_mask_raster(
 
 def find_class_pyod_outliers(
     input_img: str,
-    in_msk_img: str,
+    valid_msk_img: str,
     output_img: str,
     pyod_obj: Any,
     out_scores_img: Optional[str] = None,
-    img_mask_val: int = 1,
+    valid_msk_val: int = 1,
     img_bands: Optional[Sequence[int]] = None,
     *,
     gdalformat: str = "GTIFF",
@@ -167,14 +167,14 @@ def find_class_pyod_outliers(
     not an outlier), and ``2`` (within mask, outlier).
 
     :param input_img: Path to the input image file.
-    :param in_msk_img: Path to the mask image defining the class of interest.
+    :param valid_msk_img: Path to the mask image defining the class of interest.
     :param output_img: Path to the output classification image.
     :param pyod_obj: Initialised outlier detector instance implementing
                      ``fit(X)``, ``predict(X)``, and (when ``out_scores_img``
                      is given) ``predict_proba(X, method="unify")``.
     :param out_scores_img: Optional path to a ``float32`` outlier probability
                            image.
-    :param img_mask_val: Pixel value in ``in_msk_img`` defining the target class
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` defining the target class
                          (Default = ``1``).
     :param img_bands: Optional sequence of 1-based band indices to analyse
                       (all bands used when ``None``).
@@ -197,11 +197,16 @@ def find_class_pyod_outliers(
         poc.find_class_pyod_outliers(
             "img.tif", "mask.tif", "outliers.tif", IForest()
         )
+
+    .. versionchanged:: 0.5.1
+       The mask arguments are ``valid_msk_img`` / ``valid_msk_val`` (they
+       were ``in_msk_img`` / ``img_mask_val``), as in the rest of
+       :mod:`rsgispy.changedetect`.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     # pylint: disable=too-many-branches,too-many-statements
     ensure_file_exists(input_img, "Input image")
-    ensure_file_exists(in_msk_img, "Mask image")
+    ensure_file_exists(valid_msk_img, "Mask image")
 
     if img_bands is not None:
         if not isinstance(img_bands, (list, tuple, np.ndarray)):
@@ -223,8 +228,8 @@ def find_class_pyod_outliers(
     msk_arr_vals = extract_img_pxl_vals_in_msk(
         input_img,
         sel_bands,
-        in_msk_img,
-        img_mask_val,
+        valid_msk_img,
+        valid_msk_val,
         img_val_no_data,
         use_pbar=use_pbar,
     )
@@ -237,7 +242,7 @@ def find_class_pyod_outliers(
     nd_is_nan = img_val_no_data is not None and math.isnan(float(img_val_no_data))
 
     with ExitStack() as stack:
-        datasets, paths = open_multi_image_datasets(stack, [input_img, in_msk_img])
+        datasets, paths = open_multi_image_datasets(stack, [input_img, valid_msk_img])
         img_ds = datasets[paths[0]]
         msk_ds = datasets[paths[1]]
         for bidx in sel_bands:
@@ -282,11 +287,11 @@ def find_class_pyod_outliers(
                 np.zeros(n_pxls, dtype=np.float32) if dst_scores is not None else None
             )
 
-            if np.any(msk_flat == img_mask_val):
+            if np.any(msk_flat == valid_msk_val):
                 img_blk = img_ds.read(sel_bands, window=img_win)
                 feat_mat = np.moveaxis(img_blk, 0, -1).reshape(n_pxls, len(sel_bands))
 
-                vld = msk_flat == img_mask_val
+                vld = msk_flat == valid_msk_val
                 if img_val_no_data is not None:
                     if nd_is_nan:
                         vld &= ~np.isnan(feat_mat).any(axis=1)
@@ -343,10 +348,10 @@ def find_class_pyod_outliers(
 
 def find_class_otsu_outliers(
     input_img: str,
-    in_msk_img: str,
+    valid_msk_img: str,
     output_img: str,
     low_thres: bool,
-    img_mask_val: int = 1,
+    valid_msk_val: int = 1,
     img_band: int = 1,
     plot_thres_file: Optional[str] = None,
     *,
@@ -363,11 +368,11 @@ def find_class_otsu_outliers(
     not outlier), and ``2`` (within mask, outlier).
 
     :param input_img: Path to the input raster image file.
-    :param in_msk_img: Path to the mask image defining the class of interest.
+    :param valid_msk_img: Path to the mask image defining the class of interest.
     :param output_img: Path to the output thematic image file.
     :param low_thres: If ``True``, values below the threshold are outliers; if
                       ``False``, values above the threshold are outliers.
-    :param img_mask_val: Pixel value in ``in_msk_img`` defining the target class
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` defining the target class
                          (Default = ``1``).
     :param img_band: 1-based band index within ``input_img`` (Default = ``1``).
     :param plot_thres_file: Optional output image path for a histogram plot
@@ -392,10 +397,15 @@ def find_class_otsu_outliers(
         thres = poc.find_class_otsu_outliers(
             "img.tif", "mask.tif", "outliers_otsu.tif", low_thres=True
         )
+
+    .. versionchanged:: 0.5.1
+       The mask arguments are ``valid_msk_img`` / ``valid_msk_val`` (they
+       were ``in_msk_img`` / ``img_mask_val``), as in the rest of
+       :mod:`rsgispy.changedetect`.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     ensure_file_exists(input_img, "Input image")
-    ensure_file_exists(in_msk_img, "Mask image")
+    ensure_file_exists(valid_msk_img, "Mask image")
 
     img_val_no_data = (
         get_img_no_data_value(input_img, img_band)
@@ -406,8 +416,8 @@ def find_class_otsu_outliers(
     msk_arr_vals = extract_img_pxl_vals_in_msk(
         input_img,
         [img_band],
-        in_msk_img,
-        img_mask_val,
+        valid_msk_img,
+        valid_msk_val,
         img_val_no_data,
         use_pbar=use_pbar,
     )
@@ -421,11 +431,11 @@ def find_class_otsu_outliers(
 
     _apply_threshold_mask_raster(
         input_img=input_img,
-        in_msk_img=in_msk_img,
+        valid_msk_img=valid_msk_img,
         output_img=output_img,
         chng_thres=chng_thres,
         low_thres=low_thres,
-        img_mask_val=img_mask_val,
+        valid_msk_val=valid_msk_val,
         img_band=img_band,
         img_val_no_data=img_val_no_data,
         gdalformat=gdalformat,
@@ -443,12 +453,12 @@ def find_class_otsu_outliers(
 
 def find_class_li_outliers(
     input_img: str,
-    in_msk_img: str,
+    valid_msk_img: str,
     output_img: str,
     low_thres: bool,
     tolerance: Optional[float] = None,
     init_thres: Optional[float] = None,
-    img_mask_val: int = 1,
+    valid_msk_val: int = 1,
     img_band: int = 1,
     plot_thres_file: Optional[str] = None,
     *,
@@ -466,13 +476,13 @@ def find_class_li_outliers(
     not outlier), and ``2`` (within mask, outlier).
 
     :param input_img: Path to the input raster image file.
-    :param in_msk_img: Path to the mask image defining the class of interest.
+    :param valid_msk_img: Path to the mask image defining the class of interest.
     :param output_img: Path to the output thematic image file.
     :param low_thres: If ``True``, values below the threshold are outliers; if
                       ``False``, values above the threshold are outliers.
     :param tolerance: Optional convergence tolerance for Li's iteration.
     :param init_thres: Optional initial threshold estimate.
-    :param img_mask_val: Pixel value in ``in_msk_img`` defining the target class
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` defining the target class
                          (Default = ``1``).
     :param img_band: 1-based band index within ``input_img`` (Default = ``1``).
     :param plot_thres_file: Optional output image path for a histogram plot
@@ -497,10 +507,15 @@ def find_class_li_outliers(
         thres = poc.find_class_li_outliers(
             "img.tif", "mask.tif", "outliers_li.tif", low_thres=True
         )
+
+    .. versionchanged:: 0.5.1
+       The mask arguments are ``valid_msk_img`` / ``valid_msk_val`` (they
+       were ``in_msk_img`` / ``img_mask_val``), as in the rest of
+       :mod:`rsgispy.changedetect`.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     ensure_file_exists(input_img, "Input image")
-    ensure_file_exists(in_msk_img, "Mask image")
+    ensure_file_exists(valid_msk_img, "Mask image")
 
     img_val_no_data = (
         get_img_no_data_value(input_img, img_band)
@@ -511,8 +526,8 @@ def find_class_li_outliers(
     msk_arr_vals = extract_img_pxl_vals_in_msk(
         input_img,
         [img_band],
-        in_msk_img,
-        img_mask_val,
+        valid_msk_img,
+        valid_msk_val,
         img_val_no_data,
         use_pbar=use_pbar,
     )
@@ -526,11 +541,11 @@ def find_class_li_outliers(
 
     _apply_threshold_mask_raster(
         input_img=input_img,
-        in_msk_img=in_msk_img,
+        valid_msk_img=valid_msk_img,
         output_img=output_img,
         chng_thres=chng_thres,
         low_thres=low_thres,
-        img_mask_val=img_mask_val,
+        valid_msk_val=valid_msk_val,
         img_band=img_band,
         img_val_no_data=img_val_no_data,
         gdalformat=gdalformat,
@@ -548,7 +563,7 @@ def find_class_li_outliers(
 
 def find_class_kurt_skew_outliers(
     input_img: str,
-    in_msk_img: str,
+    valid_msk_img: str,
     output_img: str,
     vld_min: float,
     vld_max: float,
@@ -556,7 +571,7 @@ def find_class_kurt_skew_outliers(
     low_thres: bool,
     contamination: float = 10.0,
     only_kurtosis: bool = False,
-    img_mask_val: int = 1,
+    valid_msk_val: int = 1,
     img_band: int = 1,
     plot_thres_file: Optional[str] = None,
     *,
@@ -574,7 +589,7 @@ def find_class_kurt_skew_outliers(
     not outlier), and ``2`` (within mask, outlier).
 
     :param input_img: Path to the input raster image file.
-    :param in_msk_img: Path to the mask image defining the class of interest.
+    :param valid_msk_img: Path to the mask image defining the class of interest.
     :param output_img: Path to the output thematic image file.
     :param vld_min: Minimum threshold bound for valid values.
     :param vld_max: Maximum threshold bound for valid values.
@@ -585,7 +600,7 @@ def find_class_kurt_skew_outliers(
                           (Default = ``10.0``).
     :param only_kurtosis: If ``True``, optimise kurtosis alone instead of
                           ``abs(kurtosis) + abs(skew)`` (Default = ``False``).
-    :param img_mask_val: Pixel value in ``in_msk_img`` defining the target class
+    :param valid_msk_val: Pixel value in ``valid_msk_img`` defining the target class
                          (Default = ``1``).
     :param img_band: 1-based band index within ``input_img`` (Default = ``1``).
     :param plot_thres_file: Optional output image path for a histogram plot
@@ -616,13 +631,18 @@ def find_class_kurt_skew_outliers(
             init_thres=0.3,
             low_thres=True,
         )
+
+    .. versionchanged:: 0.5.1
+       The mask arguments are ``valid_msk_img`` / ``valid_msk_val`` (they
+       were ``in_msk_img`` / ``img_mask_val``), as in the rest of
+       :mod:`rsgispy.changedetect`.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     rsgispy.check_optional_dep(
         HAVE_SCIPY, "find_class_kurt_skew_outliers", "scipy", "stats"
     )
     ensure_file_exists(input_img, "Input image")
-    ensure_file_exists(in_msk_img, "Mask image")
+    ensure_file_exists(valid_msk_img, "Mask image")
 
     img_val_no_data = (
         get_img_no_data_value(input_img, img_band)
@@ -633,8 +653,8 @@ def find_class_kurt_skew_outliers(
     msk_arr_vals = extract_img_pxl_vals_in_msk(
         input_img,
         [img_band],
-        in_msk_img,
-        img_mask_val,
+        valid_msk_img,
+        valid_msk_val,
         img_val_no_data,
         use_pbar=use_pbar,
     )
@@ -658,11 +678,11 @@ def find_class_kurt_skew_outliers(
 
     _apply_threshold_mask_raster(
         input_img=input_img,
-        in_msk_img=in_msk_img,
+        valid_msk_img=valid_msk_img,
         output_img=output_img,
         chng_thres=chng_thres,
         low_thres=low_thres,
-        img_mask_val=img_mask_val,
+        valid_msk_val=valid_msk_val,
         img_band=img_band,
         img_val_no_data=img_val_no_data,
         gdalformat=gdalformat,

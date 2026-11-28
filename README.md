@@ -116,7 +116,7 @@ Optional feature groups can be installed individually or all together via `pip` 
 - `mapping`: `contextily`, `mpl-scatter-density`, `owslib`
 - `dataaccess`: `beautifulsoup4`, `osmnx`, `planet`, `pycurl`, `pysondb`, `requests`
 - `imaging`: `h5py`, `imageio`, `pillow`, `pyexiftool`, `pymupdf`, `qrcode`, `scikit-image`
-- `unmixing`: `cvxopt`, `pyMCR`, `pysptools`, `scikit-learn`, `scipy`
+- `unmixing`: `scipy`
 - `jupyter`: `ipywidgets`
 - `all`: all optional runtime dependencies above
 - `test`: `flake8`, `pylint`, `pytest`, `pytest-cov`, `numba`, `classification`, `regression`, and `stats`
