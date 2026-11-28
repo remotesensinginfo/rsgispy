@@ -65,9 +65,8 @@ with rsgispy on your own images:
 Installation
 ------------
 
-The unmixing solvers need ``scipy``; the ``unmixing`` extra installs it with
-the optional ``pysptools``, ``cvxopt`` and ``pyMCR`` backends, and the
-``mapping`` extra is used for the figures:
+The NNLS and FCLS unmixing solvers need ``scipy``, which the ``unmixing``
+extra installs; the ``mapping`` extra is used for the figures:
 
 .. code-block:: bash
 

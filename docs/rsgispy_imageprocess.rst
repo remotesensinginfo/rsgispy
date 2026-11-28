@@ -373,9 +373,7 @@ only on the input pixels within a fixed radius:
   normalisation without parameters. These can be done in **two passes**:
   compute the parameters first (e.g. with a ``StatsSink``, or the fitting
   function), then apply them pixel by pixel (``pca_projection_node``,
-  ``img_norm_params_node``, ...);
-* **optional backends**: unmixing with ``pysptools`` or ``pyMCR`` keeps its
-  file-based functions.
+  ``img_norm_params_node``, ...).
 
 .. _tilegraph-nodata:
 

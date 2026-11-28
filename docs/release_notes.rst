@@ -1,6 +1,22 @@
 Release notes
 =============
 
+0.5.1
+-----
+
+Removed
+~~~~~~~
+
+* The ``pysptools``, ``cvxopt`` and ``pyMCR`` unmixing wrappers
+  (``spec_unmix_spts_ucls``, ``spec_unmix_spts_nnls``,
+  ``spec_unmix_spts_fcls``, ``spec_unmix_pymcr_nnls``,
+  ``spec_unmix_pymcr_fcls``) and those packages from the ``unmixing`` extra,
+  which now installs ``scipy`` only. Use ``spec_unmix_ucls``,
+  ``spec_unmix_nnls`` and ``spec_unmix_fcls``. The pyMCR wrappers re-fitted
+  the endmembers they were given, so they were not fixed-endmember unmixing.
+* ``exhcon_linear_spec_unmix`` (exhaustive grid search over abundances); use
+  ``spec_unmix_fcls``.
+
 0.5.0
 -----
 
