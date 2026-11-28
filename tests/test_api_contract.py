@@ -586,7 +586,16 @@ def test_is_callable(path):
     "path", ["rsgispy.classification.classfeatures", "rsgispy.segmentation:clump"]
 )
 def test_is_module(path):
-    """The attribute is a submodule."""
+    """
+    The attribute is a submodule, not a function re-exported over it. A
+    package only gets a submodule attribute once the submodule is imported,
+    which other tests in the same pytest-xdist worker may or may not have
+    done, so import it first.
+    """
+    mod_name, _, attr = path.partition(":")
+    if attr:
+        sub = importlib.import_module(f"{mod_name}.{attr}")
+        assert _obj(path) is sub
     assert inspect.ismodule(_obj(path))
 
 
