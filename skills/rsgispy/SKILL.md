@@ -161,6 +161,42 @@ vector_maths(
 )
 ```
 
+### 5. In-Memory `TileGraph` Pipeline (Indices + Filter + Stats in One Pass)
+
+```python
+from rsgispy.imagecalc.calcindices import calc_indices_node
+from rsgispy.imagefilter.stats import stddev_filter_node
+from rsgispy.imageprocess import DiskSink, RasterSource, SelectBands, SetBandNames, StackBands, StatsSink, TileGraph
+
+src = RasterSource("sen2.tif")
+indices = calc_indices_node(src, {2: "green", 3: "red", 8: "nir", 9: "swir1"}, ["NDVI", "GMNDWI"])
+texture = SetBandNames(stddev_filter_node(SelectBands(src, [8]), filter_size=5), ["NIR_sd5"])
+features = StackBands([src, indices, texture], no_data_val=-999)
+
+stats = TileGraph([DiskSink(features, "features.tif"), StatsSink(indices, bins=50, name="idx_stats")]).run(n_jobs=-1)
+```
+
+### 6. Supervised Pixel Classification & Thematic Cartography
+
+```python
+from sklearn.ensemble import RandomForestClassifier
+import rsgispy.classification.classsklearn as csk
+import rsgispy.mapping.layout as map_layout
+from rsgispy.classification.classdata import ClassificationConfig, ClassInfoObj, ImageBandInfo, extract_and_split_class_samples
+from rsgispy.imageutils.metadata import get_band_names
+
+cfg = ClassificationConfig(
+    [ImageBandInfo("sen2.tif", name="sen2", bands=list(range(1, 11)), band_names=get_band_names("sen2.tif"))],
+    {"Forest": ClassInfoObj(1, "train.gpkg", "Forest", colour=(0, 120, 0)),
+     "Water": ClassInfoObj(2, "train.gpkg", "Water", colour=(0, 0, 255))},
+)
+extract_and_split_class_samples(cfg, test_prop=0.2, valid_prop=0.2, out_train_file="train.parquet", out_test_file="test.parquet", out_valid_file="valid.parquet", rnd_seed=42)
+clf = csk.perform_sklearn_classifier_param_search(cfg, RandomForestClassifier(random_state=42), "train.parquet", {"n_estimators": [50, 100]}, cv=5)
+csk.train_sklearn_classifier(cfg, clf, "train.parquet", test_data="test.parquet", valid_data="valid.parquet", out_model_file="rf.joblib")
+csk.apply_sklearn_classifier(cfg, "rf.joblib", "vmsk.tif", 1, output_img="cls.tif", out_conf_img="conf.tif")
+fig, axs = map_layout.create_map_panels([map_layout.MapPanel("rgb", "sen2.tif", bands=[8, 9, 3], title="Sentinel-2"), map_layout.MapPanel("thematic", "cls.tif", title="Land Cover")], legend_title="Class")
+```
+
 ## RSGISLib Migration Pitfalls (Avoid These Mistakes)
 
 - **Default format**: Default `gdalformat` across `rsgispy` is `"GTIFF"` (not `"KEA"`).
@@ -179,6 +215,26 @@ vector_maths(
 - **Composites**: `rsgislib.imageutils.imagecomp.create_max_ndvi_composite` / `create_max_ndvi_ndwi_composite` are in `rsgispy.imageutils.composite` (`red_band`, `nir_band`, `swir_band` instead of `r_band`, `n_band`, `s_band`; no `tmp_dir` or reference image: inputs must share one grid; `out_ref_img` is a GeoTIFF with a colour table, not a RAT). `rastergis.set_class_names_colours` -> `imageutils.colourtable.set_thematic_classes`; `segmentation.label_pixels_from_cluster_centres` -> `clustersklearn.apply_img_pixel_clusterer`; `imagecalc.get_2d_img_histogram` -> `imagecalc.stats.get_img_2d_histogram` (returns arrays).
 - **Vector ops**: Under `rsgispy.vector.{io,create,geoms,attrs,stats,selection}` (not `vectorutils` or `vectorattrs`).
 - **Optical index disambiguation**: Use `NDWI_McFeeters` for `(green - nir) / (green + nir)`, `NDWI_Gao` (or `NDMI`) for `(nir - swir1) / (nir + swir1)`, and `NDMaI` for `(swir2 - green) / (swir2 + green)`.
+
+## Tutorial Code Examples
+
+Complete, runnable examples distilled from all 13 sections of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) repository live in two bundled reference files:
+
+| Tutorial Section | Topics Covered | Reference File |
+| --- | --- | --- |
+| `01_getting_started` | Metadata, `band_maths`, `calc_indices`, `set_thematic_classes`, `create_map_panels` | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `02_making_maps` | `rsgispy_plot_style`, stretches, `MapPanel`s, north arrows, contextily, choropleths, bboxes | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `03_vector_data_and_zonal_stats` | `ext_point_band_values`, polygon zonal stats, random/orthogonal points, semivariograms | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `04_image_classification` | Rule-based, KMeans/MeanShift, supervised RF, OBIA (`shepherd_segmentation` + `classsegments`), XGBoost + Boruta/RFECV/Optuna/SHAP/Sobol | `tutorial_examples_ml_and_case_studies.md` |
+| `05_regression` | CQV/correlation/VIF/LassoLars feature selection, linear eqs/`band_maths`, jackknife/k-fold, ExtraTrees + residual diagnostics | `tutorial_examples_ml_and_case_studies.md` |
+| `06_change_detection` | Class transitions, `find_class_kurt_skew_outliers`, CVA, SFA, IR-MAD, ensemble agreement | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `07_spectral_analysis` | Continuum removal, Savitzky-Golay/moving average, MNF, PPI, endmember extraction, FCLS & RMSE | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `08_hydrology` | `condition_dem`, flow dir/acc, stream order/vectorisation, pour points, watersheds, HAND, flood, TWI/SPI/LS | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `09_tile_graph_workflows` | Single-pass `TileGraph` with indices, texture filter, `SampleSink`, RF `predict_raster_node`, `majority_filter_node`, `StatsSink`, `ZonalStatsSink` | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `10_case_study_icesat2_bathymetry` | Medoid/geomedian/percentile/quality composites, ICESat-2 point sampling, per-scene & ensemble RF depth | `tutorial_examples_ml_and_case_studies.md` |
+| `11_case_study_species_distribution` | Spatial thinning, pseudo-absences, `SpatialBlockKFold`, MaxEnt AICc tuning, Boyce/null/Moran's I, XAI, MESS/ExDet, climate scenarios | `tutorial_examples_ml_and_case_studies.md` |
+| `12_downloading_data` | `copernicus_odata`, `nasa_cmr` (ATL08/GEDI/MODIS), `usgs_m2m`, `planet_data_api` | `tutorial_examples_raster_spectral_and_hydro.md` |
+| `13_case_study_wetland_mapping` | TropWet endmembers & unmixing, HySime/HFC/VCA/N-FINDR/PPI, EAR/IES libraries, MESMA, AutoMCU, in-memory `TileGraph` sensitivity | `tutorial_examples_ml_and_case_studies.md` |
 
 ## Workflow Guides
 
@@ -233,3 +289,5 @@ Read the relevant reference file(s) in `references/` when writing non-trivial wo
 - `references/vector_and_zonalstats.md` — `vectorprocess` and all `vector.{io,create,geoms,attrs,stats,selection}` and `zonalstats.{polygon,point}` APIs.
 - `references/ml_classification_regression_and_sdm.md` — `ml`, `classification` (sklearn/GBDT/clustering/accuracy/post-processing/features), `regression`, and `modelling.species_distribution`.
 - `references/tools_mapping_dataaccess_and_cli.md` — `mapping`, `dataaccess`, `droneutils`, all 29 `tools.*` modules, and all 11 CLI tools with exact flags.
+- `references/tutorial_examples_raster_spectral_and_hydro.md` — End-to-end tutorial examples from `01_getting_started`, `02_making_maps`, `03_vector_data_and_zonal_stats`, `06_change_detection`, `07_spectral_analysis`, `08_hydrology`, `09_tile_graph_workflows`, and `12_downloading_data`.
+- `references/tutorial_examples_ml_and_case_studies.md` — End-to-end tutorial examples from `04_image_classification`, `05_regression`, `10_case_study_icesat2_bathymetry`, `11_case_study_species_distribution`, and `13_case_study_wetland_mapping`.
