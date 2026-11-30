@@ -5,7 +5,6 @@ zip and tar archives.
 
 import os
 import stat
-import sys
 import tarfile
 from typing import Optional, Sequence, Tuple
 import zipfile
@@ -123,12 +122,9 @@ def _extract_tar_archive(
                 _validate_tar_member(real_dest, member)
                 if verbose:
                     print(member.name)
-            if sys.version_info >= (3, 12):
-                tar_obj.extractall(
-                    path=process_dir, members=members, filter="data"
-                )
-            else:
-                tar_obj.extractall(path=process_dir, members=members)
+            tar_obj.extractall(
+                path=process_dir, members=members, filter="data"
+            )
     except rsgispy.RSGISPyException:
         raise
     except (tarfile.TarError, OSError) as err:

@@ -37,11 +37,12 @@ Additional functionality uses optional third-party packages defined under
      - Packages Installed
      - Features / Modules Enabled
    * - ``classification``
-     - ``optuna``, ``pyarrow``, ``scikit-learn``, ``scipy``
+     - ``joblib``, ``optuna``, ``pyarrow``, ``scikit-learn``, ``scipy``,
+       ``tabulate``
      - Supervised image classification, hyperparameter tuning, accuracy
        assessment, and post-classification majority/sieve filtering.
    * - ``regression``
-     - ``optuna``, ``pyarrow``, ``scikit-learn``, ``scipy``
+     - ``joblib``, ``optuna``, ``pyarrow``, ``scikit-learn``, ``scipy``
      - Continuous univariate and multivariate image regression with
        ``scikit-learn`` (plus optional GBDT, SHAP, and SALib extras).
    * - ``gbdt``
@@ -52,26 +53,27 @@ Additional functionality uses optional third-party packages defined under
      - ``SALib``, ``scikit-learn``, ``scipy``, ``shap``
      - Species distribution modelling, SHAP model explanations, and SALib
        Sobol global sensitivity analysis.
+   * - ``changedetect``
+     - ``pyod``
+     - PyOD outlier detectors for per-class change detection.
    * - ``stats``
      - ``scikit-gstat``, ``scikit-learn``, ``scipy``
      - Empirical semi-variograms, accuracy/feature selection, thresholding,
        KNN gap filling, distance transforms, and spatial interpolation.
    * - ``vector``
-     - ``alphashape``, ``h3``, ``openpyxl``, ``pyarrow``, ``rtree``,
-       ``xlsxwriter``
-     - Alpha shapes, H3 hexagon grids, Excel table I/O, GeoParquet I/O, and
+     - ``h3``, ``openpyxl``, ``pyarrow``, ``rtree``, ``xlsxwriter``
+     - H3 hexagon grids, Excel table I/O, GeoParquet I/O, and
        R-tree spatial indexing.
    * - ``mapping``
-     - ``contextily``, ``mpl-scatter-density``, ``owslib``
-     - Tile basemaps, scatter density plots, and WMTS layer retrieval.
+     - ``contextily``, ``owslib``
+     - Tile basemaps and WMTS layer retrieval.
    * - ``dataaccess``
-     - ``beautifulsoup4``, ``osmnx``, ``planet``, ``pycurl``, ``pysondb``,
-       ``requests``
+     - ``beautifulsoup4``, ``osmnx``, ``planet``, ``pycurl``, ``requests``
      - Copernicus OData, NASA CMR, OpenStreetMap, Planet API, HTTP/FTP
        tracking databases, and web file discovery.
    * - ``imaging``
-     - ``h5py``, ``imageio``, ``pillow``, ``pyexiftool``, ``pymupdf``,
-       ``qrcode``, ``scikit-image``
+     - ``h5py``, ``imageio``, ``pillow``, ``pymupdf``, ``qrcode``,
+       ``scikit-image``
      - KEA/HDF5 validation, drone/EXIF metadata, animated GIFs, PDF page/image
        utilities, QR codes, and least-cost path graph routing.
    * - ``unmixing``
@@ -82,7 +84,8 @@ Additional functionality uses optional third-party packages defined under
      - ``ipywidgets``
      - Interactive Jupyter notebook progress bars.
    * - ``all``
-     - ``classification``, ``regression``, ``gbdt``, ``stats``, ``vector``,
+     - ``classification``, ``regression``, ``gbdt``, ``changedetect``,
+       ``stats``, ``vector``,
        ``mapping``, ``dataaccess``, ``imaging``, ``unmixing``, ``jupyter``,
        ``modelling``
      - All optional runtime dependencies.
@@ -118,8 +121,10 @@ Install one or more extras by passing them in square brackets:
 
    On Linux, installing the ``dataaccess`` or ``all`` extras may require
    ``libcurl4-openssl-dev`` and ``libssl-dev`` if ``pycurl`` is built from
-   source. Functions using ``pyexiftool`` (in ``imaging`` / ``all``) also
-   require the external ``exiftool`` command-line tool on ``PATH``.
+   source. The EXIF functions (in :mod:`rsgispy.tools.imaging` and
+   :mod:`rsgispy.droneutils`) run the `ExifTool <https://exiftool.org>`_
+   program, which must be installed separately and be on ``PATH`` (or set
+   the ``RSGISPY_EXIFTOOL`` environment variable to its path).
 
 Quickstart
 ----------

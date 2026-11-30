@@ -7,7 +7,7 @@ name = "rsgispy"
 dynamic = ["version"]
 description = "A pure Python replacement for RSGISLib which is easier to install and maintain"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [
@@ -28,8 +28,6 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -37,6 +35,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
 dependencies = [
+    "affine>=2.4",
     "geopandas>=1.0",
     "matplotlib>=3.5",
     "numpy>=1.20",
@@ -54,12 +53,15 @@ numba = [
     "numba>=0.57",
 ]
 classification = [
+    "joblib>=1.2",
     "optuna>=3.0",
     "pyarrow>=14.0",
     "scikit-learn>=1.2",
     "scipy>=1.7",
+    "tabulate>=0.9",
 ]
 regression = [
+    "joblib>=1.2",
     "optuna>=3.0",
     "pyarrow>=14.0",
     "scikit-learn>=1.2",
@@ -83,13 +85,15 @@ catboost = [
 gbdt = [
     "rsgispy[xgboost,lightgbm,catboost]",
 ]
+changedetect = [
+    "pyod>=2.0",
+]
 stats = [
     "scikit-gstat>=1.0",
     "scikit-learn>=1.2",
     "scipy>=1.7",
 ]
 vector = [
-    "alphashape>=1.3",
     "h3>=4.0",
     "openpyxl>=3.1",
     "pyarrow>=14.0",
@@ -98,7 +102,6 @@ vector = [
 ]
 mapping = [
     "contextily>=1.3",
-    "mpl-scatter-density>=0.7",
     "owslib>=0.29",
 ]
 dataaccess = [
@@ -106,14 +109,12 @@ dataaccess = [
     "osmnx>=2.0",
     "planet>=2.0",
     "pycurl>=7.45",
-    "pysondb>=1.6",
     "requests>=2.28",
 ]
 imaging = [
     "h5py>=3.8",
     "imageio>=2.25",
     "pillow>=9.5",
-    "pyexiftool>=0.5",
     "pymupdf>=1.22",
     "qrcode>=7.4",
     "scikit-image>=0.20",
@@ -136,7 +137,7 @@ modelling = [
     "shap>=0.43",
 ]
 all = [
-    "rsgispy[numba,classification,regression,gbdt,stats,vector,mapping,dataaccess,imaging,unmixing,jupyter,modelling]",
+    "rsgispy[numba,classification,regression,gbdt,changedetect,stats,vector,mapping,dataaccess,imaging,unmixing,jupyter,modelling]",
 ]
 test = [
     "flake8>=6.0",

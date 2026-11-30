@@ -429,19 +429,27 @@ def test_vectorgeoms_spatial_and_deduplication(tmp_path):
     lyr_pts = vg_spatial.get_vec_lyr_as_pts(pts_gpkg, "pts", use_pbar=False)
     assert len(lyr_pts) == 5
 
-    if _can_import("alphashape"):
-        hull_gpkg = str(tmp_path / "hull.gpkg")
-        created, used_alpha = vg_spatial.create_alpha_shape(
-            pts_gpkg, "pts", hull_gpkg, "hull", alpha_vals=[0.5, 1.0]
-        )
-        assert created is True
-        assert used_alpha == 0.5
-        assert gpd.read_file(hull_gpkg, layer="hull").area.iloc[0] > 0.0
+    hull_gpkg = str(tmp_path / "hull.gpkg")
+    created, used_ratio = vg_spatial.create_alpha_shape(
+        pts_gpkg, "pts", hull_gpkg, "hull", ratio=0.5
+    )
+    assert created is True
+    assert used_ratio == 0.5
+    hull_gdf = gpd.read_file(hull_gpkg, layer="hull")
+    assert hull_gdf.area.iloc[0] > 0.0
+    # The hull contains every input point.
+    assert all(hull_gdf.geometry.iloc[0].covers(Point(pt)) for pt in lyr_pts)
 
-        with pytest.raises(rsgispy.RSGISPyException):
-            vg_spatial.create_alpha_shape(
-                pts_gpkg, "pts", hull_gpkg, "hull", alpha_val=0.5, del_exist_vec=False
-            )
+    # ratio = 1.0 is the convex hull.
+    convex_gdf, _ = vg_spatial.create_alpha_shape(pts_gpkg, "pts", ratio=1.0)
+    assert convex_gdf.area.iloc[0] == pytest.approx(100.0)
+
+    with pytest.raises(rsgispy.RSGISPyException):
+        vg_spatial.create_alpha_shape(
+            pts_gpkg, "pts", hull_gpkg, "hull", ratio=0.5, del_exist_vec=False
+        )
+    with pytest.raises(rsgispy.RSGISPyException, match="ratio"):
+        vg_spatial.create_alpha_shape(pts_gpkg, "pts", ratio=1.5)
 
     base_gpkg = str(tmp_path / "base.gpkg")
     gpd.GeoDataFrame(
@@ -758,24 +766,21 @@ def test_vectorgeoms_spatial_overlay_polygons_gdf_in_memory(overlay_gdfs):
     )
     assert len(dis_gdf) == 2
 
-    if _can_import("alphashape"):
-        hull_pts = gpd.GeoDataFrame(
-            {"id": range(5)},
-            geometry=[
-                Point(0.0, 0.0),
-                Point(10.0, 0.0),
-                Point(10.0, 10.0),
-                Point(0.0, 10.0),
-                Point(5.0, 5.0),
-            ],
-            crs="EPSG:32630",
-        )
-        hull_gdf, used_alpha = vg_spatial.create_alpha_shape(
-            hull_pts, None, alpha_vals=[0.5, 1.0]
-        )
-        assert isinstance(hull_gdf, gpd.GeoDataFrame)
-        assert used_alpha == 0.5
-        assert hull_gdf.area.iloc[0] > 0.0
+    hull_pts = gpd.GeoDataFrame(
+        {"id": range(5)},
+        geometry=[
+            Point(0.0, 0.0),
+            Point(10.0, 0.0),
+            Point(10.0, 10.0),
+            Point(0.0, 10.0),
+            Point(5.0, 5.0),
+        ],
+        crs="EPSG:32630",
+    )
+    hull_gdf, used_ratio = vg_spatial.create_alpha_shape(hull_pts, None, ratio=0.5)
+    assert isinstance(hull_gdf, gpd.GeoDataFrame)
+    assert used_ratio == 0.5
+    assert hull_gdf.area.iloc[0] > 0.0
 
 
 def test_vectorgeoms_lines_gdf_in_memory(line_100m_gdf):

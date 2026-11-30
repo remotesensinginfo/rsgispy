@@ -197,24 +197,23 @@ def test_imaging_gif_qr_exif_and_pdf(tmp_path, monkeypatch):
         assert len(list(extract_dir.iterdir())) >= 1
 
     # ExifTool wrapper test (mocked)
-    if imaging.HAVE_EXIFTOOL:
 
-        class _FakeExifToolHelper:
-            def __enter__(self):
-                return self
+    class _FakeExifToolHelper:
+        def __enter__(self):
+            return self
 
-            def __exit__(self, exc_type, exc_val, exc_tb):
-                return False
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return False
 
-            def get_metadata(self, path):
-                return [{"EXIF:Make": "TestCam", "File:FileName": os.path.basename(path)}]
+        def get_metadata(self, path):
+            return [{"EXIF:Make": "TestCam", "File:FileName": os.path.basename(path)}]
 
-        fake_mod = types.ModuleType("exiftool")
-        fake_mod.ExifToolHelper = _FakeExifToolHelper
-        monkeypatch.setattr(imaging, "exiftool", fake_mod)
-        exif_dict = imaging.get_exif_info(str(im1_path))
-        assert exif_dict["EXIF:Make"] == "TestCam"
-        imaging.list_exif_info(str(im1_path))
+    fake_mod = types.ModuleType("exiftool")
+    fake_mod.ExifToolHelper = _FakeExifToolHelper
+    monkeypatch.setattr(imaging, "exiftool", fake_mod)
+    exif_dict = imaging.get_exif_info(str(im1_path))
+    assert exif_dict["EXIF:Make"] == "TestCam"
+    imaging.list_exif_info(str(im1_path))
 
 
 def test_web_http_and_ftp(tmp_path, monkeypatch):
@@ -266,11 +265,10 @@ def test_web_http_and_ftp(tmp_path, monkeypatch):
         assert "http://other.org/doc2.pdf" in pdfs
 
     # http
-    http_db = str(tmp_path / "http_db.json")
-    if http.HAVE_PYSONDB:
-        http.create_file_listings_db(
-            http_db, {"f1.txt": "https://example.com/f1.txt"}
-        )
+    http_db = str(tmp_path / "http_db.db")
+    http.create_file_listings_db(
+        http_db, {"f1.txt": "https://example.com/f1.txt"}
+    )
 
     if http.HAVE_REQUESTS:
         monkeypatch.setattr(
@@ -289,20 +287,19 @@ def test_web_http_and_ftp(tmp_path, monkeypatch):
         )
         assert http.send_http_json_request("https://example.com/api") == {"ok": True}
 
-        if http.HAVE_PYSONDB:
-            class _FakeHTTPSession:
-                def __init__(self):
-                    self.headers = {}
-                    self.auth = None
+        class _FakeHTTPSession:
+            def __init__(self):
+                self.headers = {}
+                self.auth = None
 
-                def get(self, url, **kwargs):
-                    return _SimpleResp(content=b"abc123")
+            def get(self, url, **kwargs):
+                return _SimpleResp(content=b"abc123")
 
-            monkeypatch.setattr(http.requests, "Session", _FakeHTTPSession)
-            out_http_dir = tmp_path / "http_dl"
-            out_http_dir.mkdir()
-            http.download_http_files_use_lst_db(http_db, str(out_http_dir))
-            assert (out_http_dir / "f1.txt").read_bytes() == b"abc123"
+        monkeypatch.setattr(http.requests, "Session", _FakeHTTPSession)
+        out_http_dir = tmp_path / "http_dl"
+        out_http_dir.mkdir()
+        http.download_http_files_use_lst_db(http_db, str(out_http_dir))
+        assert (out_http_dir / "f1.txt").read_bytes() == b"abc123"
 
     # ftp
     class _FakeFTP:
@@ -343,16 +340,15 @@ def test_web_http_and_ftp(tmp_path, monkeypatch):
     assert listings["/root"] == ["/root/file1.txt"]
     assert "/root/sub/file2.tif" in file_paths
 
-    if ftp.HAVE_PYSONDB:
-        ftp_db = str(tmp_path / "ftp_db.json")
-        ftp.create_file_listings_db(ftp_db, "ftp.example.com", "/root")
-        filtered_db = str(tmp_path / "ftp_filtered.json")
-        ftp.filter_file_listings_db(ftp_db, [".tif"], filtered_db)
+    ftp_db = str(tmp_path / "ftp_db.db")
+    ftp.create_file_listings_db(ftp_db, "ftp.example.com", "/root")
+    filtered_db = str(tmp_path / "ftp_filtered.db")
+    ftp.filter_file_listings_db(ftp_db, [".tif"], filtered_db)
 
-        ftp_out = tmp_path / "ftp_dl"
-        ftp_out.mkdir()
-        ftp.download_files_use_lst_db(filtered_db, str(ftp_out))
-        assert (ftp_out / "file2.tif").read_bytes() == b"ftp-data"
+    ftp_out = tmp_path / "ftp_dl"
+    ftp_out.mkdir()
+    ftp.download_files_use_lst_db(filtered_db, str(ftp_out))
+    assert (ftp_out / "file2.tif").read_bytes() == b"ftp-data"
 
     up_file = tmp_path / "upload.txt"
     up_file.write_bytes(b"up")
@@ -488,83 +484,26 @@ def test_optional_requests_missing_tools(tmp_path):
             assert hasattr(http_mod, sym_name)
             assert sym_name in http_mod.__all__
 
-        if http_mod.HAVE_PYSONDB:
-            for sym_name in (
-                "create_file_listings_db",
-                "download_http_files_use_lst_db",
-            ):
-                assert hasattr(http_mod, sym_name)
-                assert sym_name in http_mod.__all__
+        for sym_name in (
+            "create_file_listings_db",
+            "download_http_files_use_lst_db",
+        ):
+            assert hasattr(http_mod, sym_name)
+            assert sym_name in http_mod.__all__
 
-            db_path = str(tmp_path / "http_db.json")
-            http_mod.create_file_listings_db(
-                db_path, {"a.txt": "https://example.com/a.txt"}
+        db_path = str(tmp_path / "http_db.db")
+        http_mod.create_file_listings_db(
+            db_path, {"a.txt": "https://example.com/a.txt"}
+        )
+        with pytest.raises(rsgispy.RSGISPyException):
+            http_mod.download_http_files_use_lst_db(
+                db_path, str(tmp_path), use_wget=False
             )
-            with pytest.raises(rsgispy.RSGISPyException):
-                http_mod.download_http_files_use_lst_db(
-                    db_path, str(tmp_path), use_wget=False
-                )
     finally:
         sys.modules["rsgispy.tools.web"] = orig_web
         sys.modules["rsgispy.tools.http"] = orig_http
         rtools.web = orig_web
         rtools.http = orig_http
-
-
-def test_optional_pysondb_missing_tools():
-    """Verify http and ftp expose pysondb functions and raise RSGISPyException."""
-    import importlib
-    from unittest.mock import patch
-
-    import rsgispy.tools as rtools
-
-    orig_http = http
-    orig_ftp = ftp
-    try:
-        with patch.dict(sys.modules, {"pysondb": None}):
-            sys.modules.pop("rsgispy.tools.http", None)
-            sys.modules.pop("rsgispy.tools.ftp", None)
-            http_mod = importlib.import_module("rsgispy.tools.http")
-            ftp_mod = importlib.import_module("rsgispy.tools.ftp")
-
-        assert not http_mod.HAVE_PYSONDB
-        for fn_name in ("create_file_listings_db", "download_http_files_use_lst_db"):
-            assert hasattr(http_mod, fn_name)
-            assert fn_name in http_mod.__all__
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            http_mod.create_file_listings_db("db.json", {})
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            http_mod.download_http_files_use_lst_db("db.json", ".")
-        assert hasattr(http_mod, "wget_download_file")
-        assert "wget_download_file" in http_mod.__all__
-
-        assert not ftp_mod.HAVE_PYSONDB
-        for fn_name in (
-            "create_file_listings_db",
-            "filter_file_listings_db",
-            "download_files_use_lst_db",
-        ):
-            assert hasattr(ftp_mod, fn_name)
-            assert fn_name in ftp_mod.__all__
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            ftp_mod.create_file_listings_db("db.json", "ftp.example.com", "/")
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            ftp_mod.filter_file_listings_db("db.json", [".tif"], "out.json")
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            ftp_mod.download_files_use_lst_db("db.json", ".")
-        for fn_name in (
-            "get_ftp_file_listings",
-            "download_ftp_file",
-            "download_curl_ftp_file",
-            "upload_ftp_file",
-        ):
-            assert hasattr(ftp_mod, fn_name)
-            assert fn_name in ftp_mod.__all__
-    finally:
-        sys.modules["rsgispy.tools.http"] = orig_http
-        sys.modules["rsgispy.tools.ftp"] = orig_ftp
-        rtools.http = orig_http
-        rtools.ftp = orig_ftp
 
 
 def test_optional_imaging_missing():
@@ -581,7 +520,6 @@ def test_optional_imaging_missing():
             {
                 "imageio": None,
                 "imageio.v2": None,
-                "exiftool": None,
                 "qrcode": None,
                 "pymupdf": None,
                 "fitz": None,
@@ -591,7 +529,6 @@ def test_optional_imaging_missing():
             img_mod = importlib.import_module("rsgispy.tools.imaging")
 
         assert not img_mod.HAVE_IMAGEIO
-        assert not img_mod.HAVE_EXIFTOOL
         assert not img_mod.HAVE_PYMUPDF
         assert not img_mod.HAVE_QRCODE
         for fn_name in (
@@ -607,10 +544,6 @@ def test_optional_imaging_missing():
 
         with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
             img_mod.animate_img_set([], "out.gif")
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            img_mod.list_exif_info("photo.jpg")
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            img_mod.get_exif_info("photo.jpg")
         with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
             img_mod.extract_images_from_pdf("a.pdf", ".")
         with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
@@ -785,7 +718,7 @@ def test_ftp_and_cmr_downloads_stay_in_out_dir(tmp_path, monkeypatch):
         return True
 
     def _run_queue(records):
-        def _proc(_mod, _db, record_fn, use_pbar=True):
+        def _proc(_db, record_fn, use_pbar=True):
             for rec in records:
                 try:
                     record_fn(rec)
@@ -793,7 +726,6 @@ def test_ftp_and_cmr_downloads_stay_in_out_dir(tmp_path, monkeypatch):
                     written.append("rejected")
         return _proc
 
-    monkeypatch.setattr(ftp_mod, "HAVE_PYSONDB", True)
     monkeypatch.setattr(ftp_mod, "download_ftp_file", _fake_dl)
     monkeypatch.setattr(ftp_mod, "process_download_queue_db", _run_queue([
         {"ftp_url": "h", "rmt_path": "/pub/../../evil.txt"},
@@ -803,7 +735,6 @@ def test_ftp_and_cmr_downloads_stay_in_out_dir(tmp_path, monkeypatch):
     assert written == ["rejected", str(out_dir / "pub" / "data" / "ok.txt")]
 
     written.clear()
-    monkeypatch.setattr(cmr_mod, "HAVE_PYSONDB", True)
     monkeypatch.setattr(cmr_mod, "HAVE_REQUESTS", True)
     monkeypatch.setattr(cmr_mod.rsgispy.tools.credentials, "get_username_password",
                         lambda _f: ("u", "p"))
@@ -1141,3 +1072,80 @@ def test_imaging_optional_pil_guard(tmp_path, monkeypatch):
             str(tmp_path / "out.gif"),
             resize=True,
         )
+
+
+def test_download_queue_db_sqlite(tmp_path):
+    """The SQLite download queue round-trips records and resumes pending ones."""
+    from rsgispy.tools import _download_common as dlc  # pylint: disable=import-outside-toplevel
+
+    db_file = str(tmp_path / "queue.db")
+    dlc.write_download_queue_db(db_file, [])
+    assert dlc.read_download_queue_db(db_file) == []
+
+    dlc.write_download_queue_db(
+        db_file,
+        [
+            {"file_name": "a.txt", "lcl_path": "", "downloaded": False},
+            {"file_name": "b.txt", "lcl_path": "", "downloaded": False},
+            {"file_name": "c.txt", "lcl_path": "/x/c.txt", "downloaded": True},
+        ],
+    )
+    records = dlc.read_download_queue_db(db_file)
+    assert [r["file_name"] for r in records] == ["a.txt", "b.txt", "c.txt"]
+    assert [r["id"] for r in records] == [1, 2, 3]
+    assert len(dlc.read_download_queue_db(db_file, pending_only=True)) == 2
+
+    def _dl(rcd):
+        return rcd["file_name"] == "a.txt", f"/out/{rcd['file_name']}"
+
+    dlc.process_download_queue_db(db_file, _dl, use_pbar=False)
+    pending = dlc.read_download_queue_db(db_file, pending_only=True)
+    assert [r["file_name"] for r in pending] == ["b.txt"]
+    done = {r["file_name"]: r for r in dlc.read_download_queue_db(db_file)}
+    assert done["a.txt"]["downloaded"] is True
+    assert done["a.txt"]["lcl_path"] == "/out/a.txt"
+
+    with pytest.raises(rsgispy.RSGISPyException, match="does not exist"):
+        dlc.read_download_queue_db(str(tmp_path / "missing.db"))
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text('{"data": []}')
+    with pytest.raises(rsgispy.RSGISPyException, match="not a SQLite database"):
+        dlc.read_download_queue_db(str(legacy))
+
+
+@pytest.mark.skipif(
+    __import__("rsgispy.tools._exiftool", fromlist=["x"]).find_exiftool() is None,
+    reason="ExifTool program not installed",
+)
+def test_exiftool_helper_real(tmp_path):
+    """Round-trip tags through the real ExifTool with the internal helper."""
+    from PIL import Image  # pylint: disable=import-outside-toplevel
+
+    from rsgispy.tools._exiftool import ExifToolHelper  # pylint: disable=import-outside-toplevel
+
+    img = tmp_path / "photo é.jpg"
+    Image.new("RGB", (8, 8)).save(img)
+    with ExifToolHelper() as et:
+        out = et.set_tags(
+            img,
+            {
+                "EXIF:GPSLatitude": 52.4,
+                "EXIF:GPSLatitudeRef": "N",
+                "XMP:RelativeAltitude": 80.0,
+                # Not writable: ExifTool warns but still updates the file.
+                "Composite:GPSAltitude": 3.0,
+            },
+            params=["-P", "-overwrite_original"],
+        )
+        assert "1 image files updated" in out
+        meta = et.get_metadata([img, img])
+        assert len(meta) == 2
+        assert meta[0]["EXIF:GPSLatitude"] == pytest.approx(52.4)
+        assert meta[0]["EXIF:GPSLatitudeRef"] == "N"
+        assert meta[0]["XMP:RelativeAltitude"] == pytest.approx(80.0)
+        with pytest.raises(rsgispy.RSGISPyException, match="File not found"):
+            et.get_metadata(tmp_path / "missing.jpg")
+        # The process keeps working after an error.
+        assert len(et.get_metadata(img)) == 1
+    assert imaging.get_exif_info(str(img))["EXIF:GPSLatitude"] == pytest.approx(52.4)

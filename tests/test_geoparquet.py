@@ -392,19 +392,18 @@ def test_vectorgeoms_spatial_geoparquet(tmp_path):
     assert _parquet_codec(pts_pq) == "ZSTD"
     assert vg_spatial.bbox_intersects_vec_lyr(pts_pq, None, (2.0, 8.0, 2.0, 8.0)) is True
 
-    if _can_import("alphashape"):
-        hull_pq = str(tmp_path / "hull.parquet")
-        created, _ = vg_spatial.create_alpha_shape(
-            pts_pq,
-            None,
-            hull_pq,
-            None,
-            out_format="PARQUET",
-            alpha_vals=[0.5, 1.0],
-            out_compress="gzip",
-        )
-        assert created is True
-        assert _parquet_codec(hull_pq) == "GZIP"
+    hull_pq = str(tmp_path / "hull.parquet")
+    created, _ = vg_spatial.create_alpha_shape(
+        pts_pq,
+        None,
+        hull_pq,
+        None,
+        out_format="PARQUET",
+        ratio=0.5,
+        out_compress="gzip",
+    )
+    assert created is True
+    assert _parquet_codec(hull_pq) == "GZIP"
 
 
 def test_vectorgeoms_lines_geoparquet(tmp_path):
@@ -923,7 +922,6 @@ def test_openstreetmap_geoparquet_export(tmp_path, osm_pq):
     assert len(gpd.read_parquet(osm_multi_pq)) == 2
 
 
-@pytest.mark.skipif(not rsgispy.droneutils.HAVE_EXIFTOOL, reason="exiftool not installed")
 def test_droneutils_flightline_geoparquet(tmp_path, monkeypatch):
     """Test create_flightline_vec to GeoParquet and its single-layer output guard."""
     # Droneutils flightline GeoParquet & single-layer guard

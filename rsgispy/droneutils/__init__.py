@@ -3,8 +3,10 @@ The droneutils module provides utilities for organising drone imagery,
 building flightline point and line vector layers from EXIF or external GPS
 metadata, and writing external GPS/orientation tags into image EXIF headers.
 
-Functions requiring ``pyexiftool`` raise :class:`rsgispy.RSGISPyException` at
-runtime if the optional dependency is not installed.
+The functions that read or write EXIF metadata run the
+`ExifTool <https://exiftool.org>`_ program, which must be installed separately
+and be on ``PATH``; they raise :class:`rsgispy.RSGISPyException` if it is not
+found.
 """
 
 import datetime
@@ -18,6 +20,7 @@ import shapely.geometry
 
 import rsgispy
 import rsgispy.tools.files
+from rsgispy.tools import _exiftool as exiftool
 from rsgispy.vectorprocess import (
     is_geoparquet_file,
     is_geoparquet_format,
@@ -33,14 +36,6 @@ except ImportError:
     Image = None  # type: ignore[assignment]
     TAGS = {}
     HAVE_PIL = False
-
-try:
-    import exiftool  # pylint: disable=import-error
-
-    HAVE_EXIFTOOL = True
-except ImportError:
-    exiftool = None  # type: ignore[assignment]
-    HAVE_EXIFTOOL = False
 
 __all__ = [
     "ImageTimeCluster",
@@ -591,9 +586,6 @@ def create_flightline_vec(
             line_vec_lyr="flight_lines",
         )
     """
-    rsgispy.check_optional_dep(
-        HAVE_EXIFTOOL, "create_flightline_vec", "pyexiftool", "imaging"
-    )
     sorted_imgs = rsgispy.tools.files.sort_file_by_datetime(input_imgs)
     print(f"There are {len(sorted_imgs)} input images")
 
@@ -732,9 +724,6 @@ def create_flightline_extern_gps_vec(
             line_vec_lyr="flight_lines",
         )
     """
-    rsgispy.check_optional_dep(
-        HAVE_EXIFTOOL, "create_flightline_extern_gps_vec", "pyexiftool", "imaging"
-    )
     exif_entries: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
     with exiftool.ExifToolHelper() as et:
         for _, row in gps_data_df.iterrows():
@@ -872,9 +861,6 @@ def define_extern_gps_in_imgs(
             gimbal_yaw=0.0,
         )
     """
-    rsgispy.check_optional_dep(
-        HAVE_EXIFTOOL, "define_extern_gps_in_imgs", "pyexiftool", "imaging"
-    )
     n_imgs = 0
     tqdm_cls = rsgispy.get_tqdm()
     with exiftool.ExifToolHelper() as et:

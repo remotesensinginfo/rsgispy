@@ -103,9 +103,6 @@ class _FakeExifToolHelper:
 
 
 def test_create_flightline_vec(tmp_path, monkeypatch):
-    if not rsgispy.droneutils.HAVE_EXIFTOOL:
-        return
-
     img1 = str(tmp_path / "img1.jpg")
     img2 = str(tmp_path / "img2.jpg")
     _create_test_jpeg(img1)
@@ -193,9 +190,6 @@ def test_create_flightline_vec(tmp_path, monkeypatch):
 
 
 def test_create_flightline_extern_gps_and_define_tags(tmp_path, monkeypatch):
-    if not rsgispy.droneutils.HAVE_EXIFTOOL:
-        return
-
     img1 = tmp_path / "p1.jpg"
     img2 = tmp_path / "p2.jpg"
     _create_test_jpeg(img1)
@@ -303,45 +297,6 @@ def test_create_flightline_extern_gps_and_define_tags(tmp_path, monkeypatch):
     assert writes[0][2] == ["-P", "-overwrite_original"]
 
 
-def test_optional_exiftool_missing_droneutils():
-    """Verify droneutils omits exiftool functions when exiftool is missing."""
-    import importlib
-    from unittest.mock import patch
-
-    orig_droneutils = rsgispy.droneutils
-    try:
-        with patch.dict(sys.modules, {"exiftool": None}):
-            sys.modules.pop("rsgispy.droneutils", None)
-            drone_mod = importlib.import_module("rsgispy.droneutils")
-
-        assert not drone_mod.HAVE_EXIFTOOL
-        for fn_name in (
-            "create_flightline_vec",
-            "create_flightline_extern_gps_vec",
-            "define_extern_gps_in_imgs",
-        ):
-            assert hasattr(drone_mod, fn_name)
-            assert fn_name in drone_mod.__all__
-
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            drone_mod.create_flightline_vec([], "p.gpkg", "p", "l.gpkg", "l")
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            drone_mod.create_flightline_extern_gps_vec(
-                pd.DataFrame(), ".", "p.gpkg", "p", "l.gpkg", "l"
-            )
-        with pytest.raises(rsgispy.RSGISPyException, match="pip install"):
-            drone_mod.define_extern_gps_in_imgs(
-                pd.DataFrame(), ".", 50.0, 0.0, -90.0, 0.0
-            )
-
-        for sym_name in ("ImageTimeCluster", "split_photos_by_time"):
-            assert hasattr(drone_mod, sym_name)
-            assert sym_name in drone_mod.__all__
-    finally:
-        sys.modules["rsgispy.droneutils"] = orig_droneutils
-        rsgispy.droneutils = orig_droneutils
-
-
 def test_droneutils_pil_guard_exif_subifd_and_flightline_edge_cases(
     tmp_path, monkeypatch
 ):
@@ -414,7 +369,6 @@ def test_droneutils_pil_guard_exif_subifd_and_flightline_edge_cases(
         def get_metadata(self, path):
             return [meta[path]]
 
-    monkeypatch.setattr(droneutils, "HAVE_EXIFTOOL", True)
     monkeypatch.setattr(
         droneutils,
         "exiftool",
@@ -470,3 +424,16 @@ def test_droneutils_pil_guard_exif_subifd_and_flightline_edge_cases(
     np.testing.assert_allclose(ext_pts["lat"].to_numpy(), [-33.8688, -34.0])
     np.testing.assert_allclose(ext_pts["lon"].to_numpy(), [-151.2093, -151.5])
     assert ext_pts["sensor_index"].iloc[0] is None
+
+
+def test_droneutils_exiftool_not_found(monkeypatch):
+    """The EXIF functions raise a clear error when ExifTool is not installed."""
+    import rsgispy.tools._exiftool as et_mod  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.setattr(et_mod, "find_exiftool", lambda executable=None: None)
+    with pytest.raises(rsgispy.RSGISPyException, match="ExifTool program was not found"):
+        rsgispy.droneutils.create_flightline_vec([], "p.gpkg", "p", "l.gpkg", "l")
+    with pytest.raises(rsgispy.RSGISPyException, match="ExifTool program was not found"):
+        rsgispy.droneutils.define_extern_gps_in_imgs(
+            pd.DataFrame(), ".", 50.0, 0.0, -90.0, 0.0
+        )

@@ -47,8 +47,8 @@ Installation
 ------------
 
 The mapping functions need ``matplotlib`` (and ``geopandas`` for vector
-layers). Basemaps from web tile services need ``contextily``, and point
-density maps need ``mpl-scatter-density``; both are in the ``mapping`` extra:
+layers). Basemaps from web tile services need ``contextily``, which is in
+the ``mapping`` extra:
 
 .. code-block:: bash
 
@@ -458,9 +458,9 @@ conifer plantations.
    to 100 % scale. Contains modified Copernicus Sentinel data (2018).
 
 To show point density (e.g. thousands of observations), use
-:func:`~rsgispy.mapping.vector.create_vec_pt_density_map`, which needs an axis
-created with ``projection='scatter_density'`` (``mpl-scatter-density``
-package).
+:func:`~rsgispy.mapping.vector.create_vec_pt_density_map`, which counts the
+points in hexagonal cells with matplotlib's ``hexbin`` (``gridsize`` sets the
+number of cells across the map).
 
 Step 6 — Scale bars, north arrows and zoom boxes
 ------------------------------------------------

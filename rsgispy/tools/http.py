@@ -2,7 +2,7 @@
 The tools.http module provides HTTP request, file download, and download
 tracking database utilities.
 
-Functions requiring ``requests`` or ``pysondb`` raise
+Functions requiring ``requests`` raise
 :class:`rsgispy.RSGISPyException` if those optional dependencies are not
 installed.
 """
@@ -28,14 +28,6 @@ try:
 except ImportError:
     requests = None  # type: ignore[assignment]
     HAVE_REQUESTS = False
-
-try:
-    import pysondb  # pylint: disable=import-error
-
-    HAVE_PYSONDB = True
-except ImportError:
-    pysondb = None  # type: ignore[assignment]
-    HAVE_PYSONDB = False
 
 __all__ = [
     "RSGISPyResponseException",
@@ -368,9 +360,9 @@ def create_file_listings_db(
     use_pbar: bool = True,
 ) -> None:
     """
-    Build a ``pysondb`` JSON tracking database for HTTP file URLs.
+    Build a SQLite tracking database for HTTP file URLs.
 
-    :param db_json: Path to the JSON database file.
+    :param db_json: Path to the SQLite database file.
     :param file_urls: Mapping of ``filename -> URL``.
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
                      (Default = ``True``).
@@ -379,12 +371,9 @@ def create_file_listings_db(
 
         import rsgispy.tools.http
         rsgispy.tools.http.create_file_listings_db(
-            "http_files.json", {"data.zip": "https://example.com/data.zip"}
+            "http_files.db", {"data.zip": "https://example.com/data.zip"}
         )
     """
-    rsgispy.check_optional_dep(
-        HAVE_PYSONDB, "create_file_listings_db", "pysondb", "dataaccess"
-    )
     tqdm_cls = rsgispy.get_tqdm()
     db_data = [
         {
@@ -395,7 +384,7 @@ def create_file_listings_db(
         }
         for c_file in tqdm_cls(file_urls, disable=not use_pbar)
     ]
-    write_download_queue_db(pysondb, db_json, db_data)
+    write_download_queue_db(db_json, db_data)
 
 
 def download_http_files_use_lst_db(
@@ -409,9 +398,9 @@ def download_http_files_use_lst_db(
     use_pbar: bool = True,
 ) -> None:
     """
-    Download pending files listed in a ``pysondb`` JSON database via HTTP or ``wget``.
+    Download pending files listed in a SQLite tracking database via HTTP or ``wget``.
 
-    :param db_json: Path to the JSON database file.
+    :param db_json: Path to the SQLite database file.
     :param out_dir_path: Output directory where files will be saved.
     :param http_user: Optional HTTP username.
     :param http_pass: Optional HTTP password.
@@ -425,13 +414,10 @@ def download_http_files_use_lst_db(
 
         import rsgispy.tools.http
         rsgispy.tools.http.download_http_files_use_lst_db(
-            "http_files.json", "./downloads", check_file_exists=True
+            "http_files.db", "./downloads", check_file_exists=True
         )
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    rsgispy.check_optional_dep(
-        HAVE_PYSONDB, "download_http_files_use_lst_db", "pysondb", "dataaccess"
-    )
     if not use_wget:
         rsgispy.check_optional_dep(
             HAVE_REQUESTS,
@@ -471,5 +457,5 @@ def download_http_files_use_lst_db(
         return dwnlded, lcl_path
 
     process_download_queue_db(
-        pysondb, db_json, _download_record, use_pbar=use_pbar
+        db_json, _download_record, use_pbar=use_pbar
     )

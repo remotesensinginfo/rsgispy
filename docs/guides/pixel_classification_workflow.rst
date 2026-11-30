@@ -62,9 +62,8 @@ the ``modelling`` extra:
 
    pip install "rsgispy[classification,gbdt,modelling]"
 
-``seaborn`` is used for nicer box plots and correlation matrices if it is
-installed, but it is not required. Every step that needs an optional package
-can be switched off with an argument of the example script (``use_gbdt``,
+Every step that needs an optional package can be switched off with an
+argument of the example script (``use_gbdt``,
 ``use_boruta``, ``use_shap``, ``use_salib``).
 
 Overview
