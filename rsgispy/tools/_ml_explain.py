@@ -12,6 +12,7 @@ import threading
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import warnings
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -44,14 +45,6 @@ except ImportError:
     HAVE_SCIPY = False
 
 try:
-    import seaborn as sns  # pylint: disable=import-error
-
-    HAVE_SEABORN = True
-except ImportError:
-    sns = None  # type: ignore[assignment]
-    HAVE_SEABORN = False
-
-try:
     import shap  # pylint: disable=import-error
 
     HAVE_SHAP = True
@@ -71,7 +64,6 @@ except ImportError:
 __all__ = [
     "HAVE_SALIB",
     "HAVE_SCIPY",
-    "HAVE_SEABORN",
     "HAVE_SHAP",
     "extract_native_feature_importances",
     "finalise_plot",
@@ -126,28 +118,46 @@ def _plot_class_feature_distribution(
 ) -> Tuple[Any, Any]:
     """Draw a violin or box plot of ``col_name`` grouped by ``cls_col``."""
     fig, ax = get_fig_ax(ax, figsize=(6, 4))
-    if HAVE_SEABORN:
+    groups = sorted(data_df[cls_col].dropna().unique().tolist(), key=str)
+    series_list = [
+        data_df.loc[data_df[cls_col] == g, col_name].dropna().to_numpy(dtype=float)
+        for g in groups
+    ]
+    # Plot only the classes with values (violinplot fails on an empty group).
+    keep = [i for i, vals in enumerate(series_list) if vals.size > 0]
+    groups = [groups[i] for i in keep]
+    series_list = [series_list[i] for i in keep]
+    positions = list(range(1, len(groups) + 1))
+    colours = [matplotlib.colormaps["tab10"](i % 10) for i in range(len(groups))]
+    if series_list:
         if box_plots:
-            sns.boxplot(data=data_df, x=cls_col, y=col_name, ax=ax)
+            bplot = ax.boxplot(
+                series_list,
+                positions=positions,
+                patch_artist=True,
+                medianprops={"color": "black"},
+            )
+            for patch, colour in zip(bplot["boxes"], colours):
+                patch.set_facecolor(colour)
+                patch.set_alpha(0.8)
         else:
-            sns.violinplot(data=data_df, x=cls_col, y=col_name, ax=ax)
-    else:
-        groups = sorted(
-            data_df[cls_col].dropna().unique().tolist(),
-            key=str,
-        )
-        series_list = [
-            data_df.loc[data_df[cls_col] == g, col_name].dropna().to_numpy()
-            for g in groups
-        ]
-        if box_plots:
-            ax.boxplot(series_list, tick_labels=[str(g) for g in groups])
-        else:
-            ax.violinplot(series_list)
-            ax.set_xticks(range(1, len(groups) + 1))
-            ax.set_xticklabels([str(g) for g in groups])
-        ax.set_xlabel(cls_col)
-        ax.set_ylabel(col_name)
+            vplot = ax.violinplot(
+                series_list, positions=positions, showextrema=False
+            )
+            for body, colour in zip(vplot["bodies"], colours):
+                body.set_facecolor(colour)
+                body.set_edgecolor("black")
+                body.set_alpha(0.8)
+            # Inner box: interquartile range and median, as in seaborn.
+            q1, med, q3 = zip(
+                *(np.percentile(vals, [25, 50, 75]) for vals in series_list)
+            )
+            ax.vlines(positions, q1, q3, color="black", linewidth=4)
+            ax.scatter(positions, med, color="white", s=12, zorder=3)
+    ax.set_xticks(positions)
+    ax.set_xticklabels([str(g) for g in groups])
+    ax.set_xlabel(cls_col)
+    ax.set_ylabel(col_name)
     return fig, ax
 
 

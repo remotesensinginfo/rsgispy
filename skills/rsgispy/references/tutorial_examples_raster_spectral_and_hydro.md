@@ -1,6 +1,6 @@
 # Tutorial Code Examples: Raster, Mapping, Vector, Spectral, Change, Hydrology, TileGraph & Data Access
 
-Self-contained, runnable examples distilled from sections `01`–`03`, `06`–`09`, and `12` of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) notebooks (matching `rsgispy` v0.5.1).
+Self-contained, runnable examples distilled from sections `01`–`03`, `06`–`09`, and `12` of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) notebooks (matching `rsgispy` v0.6.0).
 
 ---
 
@@ -530,10 +530,10 @@ granules = nasa_cmr.find_granules(
     start_date=datetime.datetime(2020, 4, 1), end_date=datetime.datetime(2020, 5, 30),
 )
 nasa_cmr.create_cmr_dwnld_db(
-    db_json="atl08_db.json", granule_lst=granules, dwnld_file_mime_type="application/x-hdf5"
+    db_json="atl08_db.db", granule_lst=granules, dwnld_file_mime_type="application/x-hdf5"
 )
 nasa_cmr.download_granules_use_dwnld_db(
-    db_json="atl08_db.json", out_path="atl08_dwnlds", user_pass_file="earthdata_creds.txt"
+    db_json="atl08_db.db", out_path="atl08_dwnlds", user_pass_file="earthdata_creds.txt"
 )
 
 # 3. USGS M2M (Landsat Collection 2 L2)

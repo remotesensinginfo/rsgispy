@@ -1,6 +1,64 @@
 Release notes
 =============
 
+0.6.0
+-----
+
+This release removes optional dependencies that are no longer maintained
+(``pysondb``, ``alphashape``, ``pyexiftool``, ``mpl-scatter-density`` and
+``seaborn``), replacing them with the standard library, ``shapely`` and
+``matplotlib``, and raises the minimum Python version to 3.12.
+
+Changed
+~~~~~~~
+
+* **Python 3.12 or later is required** (it was 3.10). The core dependencies
+  (``numpy``, ``scipy``, ``rasterio``, ``pyproj``) need 3.12 for their
+  current releases, and Python 3.10 reached its end of life in October 2026.
+* **HTTP, FTP and NASA CMR download databases are SQLite files.**
+  ``rsgispy.tools.http.create_file_listings_db``,
+  ``rsgispy.tools.ftp.create_file_listings_db``,
+  ``filter_file_listings_db``, ``download_files_use_lst_db``,
+  ``download_http_files_use_lst_db``,
+  ``rsgispy.dataaccess.nasa_cmr.create_cmr_dwnld_db`` and
+  ``download_granules_use_dwnld_db`` use the standard library
+  :mod:`sqlite3` instead of ``pysondb``, so they no longer need an optional
+  package. A database written by an earlier version (a ``pysondb`` JSON file)
+  is not read: these functions raise an error and the database must be
+  created again. Each download is recorded as soon as it completes, so an
+  interrupted run resumes where it stopped. In the NASA CMR database, the CMR
+  granule ID is stored as ``granule_id``.
+* ``rsgispy.vector.geoms.create_alpha_shape`` calculates the hull with
+  :func:`shapely.concave_hull` instead of the ``alphashape`` package. The
+  ``alpha_val``, ``alpha_vals`` and ``max_iter`` arguments are replaced by
+  ``ratio`` (``0`` most concave to ``1`` the convex hull; default ``0.3``)
+  and ``allow_holes``, the hull is calculated in the layer's own coordinates,
+  and the second element of the returned tuple is the ``ratio``.
+* ``rsgispy.mapping.vector.create_vec_pt_density_map`` bins the points with
+  matplotlib's ``hexbin``, so it draws on an ordinary axis (no
+  ``projection='scatter_density'``). ``density_dpi`` is replaced by
+  ``gridsize``, and the returned artist is a
+  :class:`matplotlib.collections.PolyCollection`.
+* The EXIF functions in :mod:`rsgispy.tools.imaging` and
+  :mod:`rsgispy.droneutils` call the ExifTool program through an internal
+  helper instead of the ``pyexiftool`` package. ExifTool must still be
+  installed and on ``PATH`` (or set ``RSGISPY_EXIFTOOL`` to its path); the
+  functions raise an error saying so if it is not found. The
+  ``HAVE_EXIFTOOL`` flags are removed.
+* The class distribution plots of the classification, regression and SDM
+  feature tools are drawn with matplotlib only (``seaborn`` is no longer
+  used if installed).
+
+Dependencies
+~~~~~~~~~~~~
+
+* Removed: ``pysondb`` (``dataaccess``), ``alphashape`` (``vector``),
+  ``mpl-scatter-density`` (``mapping``), ``pyexiftool`` (``imaging``).
+* Added: ``affine`` (core; it was installed with ``rasterio``),
+  ``joblib`` and ``tabulate`` (``classification``), ``joblib``
+  (``regression``), and a new ``changedetect`` extra with ``pyod``
+  (included in ``all``).
+
 0.5.1
 -----
 

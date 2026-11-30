@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import geopandas as gpd
 import matplotlib
+import matplotlib.collections
 import matplotlib.colors
 
 from conftest import write_raster
@@ -539,29 +540,32 @@ def test_optional_contextily_density_and_wmts(tmp_path):
     mock_cx.add_basemap.assert_called_once()
     plt.close(fig)
 
-    # Mock mpl_scatter_density and axis.scatter_density
-    mock_msd = types.ModuleType("mpl_scatter_density")
+    # Point density via hexbin
     gdf_pts = gpd.GeoDataFrame(
-        {"id": [1, 2]},
-        geometry=[Point(500010.0, 5199910.0), Point(500050.0, 5199950.0)],
+        {"id": [1, 2, 3]},
+        geometry=[
+            Point(500010.0, 5199910.0),
+            Point(500011.0, 5199911.0),
+            Point(500050.0, 5199950.0),
+        ],
         crs="EPSG:32630",
     )
     fig, ax = plt.subplots()
-    ax.scatter_density = MagicMock(return_value="density_artist")
-    with patch.dict(sys.modules, {"mpl_scatter_density": mock_msd}):
-        density_artist = map_vector.create_vec_pt_density_map(
-            ax,
-            gdf_pts,
-            bbox=(500000.0, 500100.0, 5199900.0, 5200000.0),
-            use_log_norm=True,
-            sub_in_vec=True,
-            title_str="Density",
-        )
-    assert density_artist == "density_artist"
-    ax.scatter_density.assert_called_once()
-    sd_kwargs = ax.scatter_density.call_args.kwargs
-    assert isinstance(sd_kwargs["cmap"], matplotlib.colors.Colormap)
-    assert isinstance(sd_kwargs["norm"], matplotlib.colors.LogNorm)
+    density_artist = map_vector.create_vec_pt_density_map(
+        ax,
+        gdf_pts,
+        bbox=(500000.0, 500100.0, 5199900.0, 5200000.0),
+        use_log_norm=True,
+        sub_in_vec=True,
+        title_str="Density",
+        gridsize=10,
+        show_colour_bar=True,
+    )
+    assert isinstance(density_artist, matplotlib.collections.PolyCollection)
+    assert isinstance(density_artist.norm, matplotlib.colors.LogNorm)
+    counts = density_artist.get_array()
+    # Empty cells are not drawn; the two nearby points share one cell.
+    assert sorted(counts.tolist()) == [1.0, 2.0]
     plt.close(fig)
 
     # Mock WMTS XML + GTiff creation via rasterio.shutil.copy
@@ -1151,21 +1155,17 @@ def test_vector_subset_exact_and_optional_dep_guards(monkeypatch, tmp_path):
     sub = map_vector._subset_vec_bbox(pts, (0.0, 1.0, 0.0, 1.0))
     assert list(sub["id"]) == [1]
 
-    # Guard missing mpl_scatter_density and contextily
+    # Guard missing contextily
     real_import = builtins.__import__
 
     def _block_opt(name, *args, **kwargs):
-        if name in ("mpl_scatter_density", "contextily"):
+        if name == "contextily":
             raise ImportError(f"No module named '{name}'")
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", _block_opt)
     fig, ax = plt.subplots()
     try:
-        with pytest.raises(RSGISPyException, match="mpl-scatter-density"):
-            map_vector.create_vec_pt_density_map(
-                ax, pts, bbox=(0.0, 1.0, 0.0, 1.0)
-            )
         with pytest.raises(RSGISPyException, match="contextily"):
             map_basemaps.add_contextily_basemap(
                 ax, epsg_crs=3857, cx_src="dummy"

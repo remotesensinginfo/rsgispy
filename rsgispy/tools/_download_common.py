@@ -1,11 +1,13 @@
 """
-Internal shared HTTP streaming download and ``pysondb`` download-queue helpers
+Internal shared HTTP streaming download and SQLite download-queue helpers
 for :mod:`rsgispy.tools` and :mod:`rsgispy.dataaccess`.
 """
 
 import contextlib
+import json
 import os
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+import sqlite3
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import rsgispy
 import rsgispy.tools.hashing
@@ -13,6 +15,7 @@ import rsgispy.tools.hashing
 __all__ = [
     "stream_http_download",
     "write_download_queue_db",
+    "read_download_queue_db",
     "process_download_queue_db",
 ]
 
@@ -127,49 +130,136 @@ def stream_http_download(
         raise
 
 
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def _open_queue_db(db_file: str) -> sqlite3.Connection:
+    """
+    Open (creating if needed) a SQLite download-queue database.
+
+    Each record is stored as a JSON object in the ``record`` column, with the
+    ``downloaded`` flag mirrored into its own column so pending records can be
+    selected without decoding every row.
+
+    :param db_file: Path to the SQLite database file.
+    :return: An open :class:`sqlite3.Connection`.
+    """
+    if os.path.isfile(db_file) and os.path.getsize(db_file) > 0:
+        with open(db_file, "rb") as in_fp:
+            header = in_fp.read(len(_SQLITE_HEADER))
+        if header != _SQLITE_HEADER:
+            raise rsgispy.RSGISPyException(
+                f"'{db_file}' is not a SQLite database. Download listing "
+                "databases are now stored with SQLite rather than the pysondb "
+                "JSON format used previously; please regenerate the database."
+            )
+    conn = sqlite3.connect(db_file)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS dwnld_queue ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "downloaded INTEGER NOT NULL DEFAULT 0, "
+        "record TEXT NOT NULL)"
+    )
+    conn.commit()
+    return conn
+
+
 def write_download_queue_db(
-    pysondb_mod: Any,
-    db_json: str,
+    db_file: str,
     records: Sequence[Dict[str, Any]],
 ) -> None:
     """
-    Open or initialise a ``pysondb`` JSON queue database and insert ``records``
-    when non-empty.
+    Open or initialise a SQLite download-queue database and append ``records``.
 
-    :param pysondb_mod: Imported ``pysondb`` module object.
-    :param db_json: Path to the JSON database file.
-    :param records: Sequence of queue record dictionaries to append.
+    The database file is created (with an empty queue) even when ``records``
+    is empty.
+
+    :param db_file: Path to the SQLite database file.
+    :param records: Sequence of queue record dictionaries to append. Each
+                    should include a boolean ``downloaded`` key.
     """
-    lst_db = pysondb_mod.getDb(db_json)
-    if records:
-        lst_db.addMany(list(records))
+    with contextlib.closing(_open_queue_db(db_file)) as conn:
+        with conn:
+            conn.executemany(
+                "INSERT INTO dwnld_queue (downloaded, record) VALUES (?, ?)",
+                [
+                    (
+                        int(bool(rcd.get("downloaded", False))),
+                        json.dumps({k: v for k, v in rcd.items() if k != "id"}),
+                    )
+                    for rcd in records
+                ],
+            )
+
+
+def read_download_queue_db(
+    db_file: str,
+    pending_only: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Read the records from a SQLite download-queue database.
+
+    :param db_file: Path to the SQLite database file.
+    :param pending_only: Only return records with ``downloaded=False`` when
+                         ``True`` (Default = ``False``).
+    :return: List of record dictionaries, each including its integer ``id``.
+    """
+    if not os.path.isfile(db_file):
+        raise rsgispy.RSGISPyException(
+            f"Download database file does not exist: '{db_file}'"
+        )
+    sql = "SELECT id, downloaded, record FROM dwnld_queue"
+    if pending_only:
+        sql += " WHERE downloaded = 0"
+    sql += " ORDER BY id"
+    with contextlib.closing(_open_queue_db(db_file)) as conn:
+        rows = conn.execute(sql).fetchall()
+    out_records = []
+    for rcd_id, downloaded, rcd_json in rows:
+        rcd = json.loads(rcd_json)
+        rcd["downloaded"] = bool(downloaded)
+        rcd["id"] = rcd_id
+        out_records.append(rcd)
+    return out_records
+
+
+def _mark_downloaded(conn: sqlite3.Connection, rcd_id: int, lcl_path: str) -> None:
+    """Set ``downloaded=True`` and ``lcl_path`` for queue record ``rcd_id``."""
+    (rcd_json,) = conn.execute(
+        "SELECT record FROM dwnld_queue WHERE id = ?", (rcd_id,)
+    ).fetchone()
+    rcd = json.loads(rcd_json)
+    rcd["lcl_path"] = lcl_path
+    rcd["downloaded"] = True
+    with conn:
+        conn.execute(
+            "UPDATE dwnld_queue SET downloaded = 1, record = ? WHERE id = ?",
+            (json.dumps(rcd), rcd_id),
+        )
 
 
 def process_download_queue_db(
-    pysondb_mod: Any,
-    db_json: str,
+    db_file: str,
     download_record_fn: Callable[[Dict[str, Any]], Tuple[bool, str]],
     *,
     use_pbar: bool = True,
 ) -> None:
     """
-    Process pending (``downloaded=False``) records in a ``pysondb`` download
-    queue database, updating each completed entry with ``lcl_path`` and
-    ``downloaded=True``.
+    Process pending (``downloaded=False``) records in a SQLite download-queue
+    database, updating each completed entry with ``lcl_path`` and
+    ``downloaded=True``. Each record is committed as soon as it completes, so
+    an interrupted run can be resumed.
 
-    :param pysondb_mod: Imported ``pysondb`` module object.
-    :param db_json: Path to the JSON database file.
+    :param db_file: Path to the SQLite database file.
     :param download_record_fn: Callback accepting a queue record dict and
                                returning ``(success, local_path)``.
     :param use_pbar: Display a tqdm progress bar when ``True`` (Default = ``True``).
     """
     tqdm_cls = rsgispy.get_tqdm()
-    lst_db = pysondb_mod.getDb(db_json)
-    dwld_files = lst_db.getByQuery({"downloaded": False})
+    dwld_files = read_download_queue_db(db_file, pending_only=True)
 
-    for record in tqdm_cls(dwld_files, disable=not use_pbar):
-        success, lcl_path = download_record_fn(record)
-        if success:
-            lst_db.updateById(
-                record["id"], {"lcl_path": lcl_path, "downloaded": True}
-            )
+    with contextlib.closing(_open_queue_db(db_file)) as conn:
+        for record in tqdm_cls(dwld_files, disable=not use_pbar):
+            success, lcl_path = download_record_fn(record)
+            if success:
+                _mark_downloaded(conn, record["id"], lcl_path)

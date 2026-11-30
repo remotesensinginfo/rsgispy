@@ -2,8 +2,8 @@
 The tools.ftp module provides FTP directory traversal, download/upload,
 and tracking database utilities.
 
-Functions requiring ``pysondb`` raise :class:`rsgispy.RSGISPyException` if
-``pysondb`` is not installed.
+File listing databases are stored as SQLite files (via the standard
+library :mod:`sqlite3`).
 """
 
 import ftplib
@@ -15,17 +15,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import rsgispy
 from rsgispy.tools._download_common import (
     process_download_queue_db,
+    read_download_queue_db,
     write_download_queue_db,
 )
 import rsgispy.tools.files
-
-try:
-    import pysondb  # pylint: disable=import-error
-
-    HAVE_PYSONDB = True
-except ImportError:
-    pysondb = None  # type: ignore[assignment]
-    HAVE_PYSONDB = False
 
 __all__ = [
     "get_ftp_file_listings",
@@ -205,8 +198,8 @@ def create_file_listings_db(
     use_pbar: bool = True,
 ) -> None:
     """
-    Traverse an FTP server directory tree and save file listings to a ``pysondb``
-    JSON database.
+    Traverse an FTP server directory tree and save file listings to a SQLite
+    tracking database.
 
     :param db_json: Path to the output JSON database file.
     :param ftp_url: FTP server hostname.
@@ -223,13 +216,10 @@ def create_file_listings_db(
 
         import rsgispy.tools.ftp
         rsgispy.tools.ftp.create_file_listings_db(
-            "ftp_files.json", "ftp.example.com", "/pub/data"
+            "ftp_files.db", "ftp.example.com", "/pub/data"
         )
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    rsgispy.check_optional_dep(
-        HAVE_PYSONDB, "create_file_listings_db", "pysondb", "dataaccess"
-    )
     tqdm_cls = rsgispy.get_tqdm()
     _, non_dirs_lst = get_ftp_file_listings(
         ftp_url,
@@ -249,7 +239,7 @@ def create_file_listings_db(
         }
         for c_file in tqdm_cls(non_dirs_lst, disable=not use_pbar)
     ]
-    write_download_queue_db(pysondb, db_json, db_data)
+    write_download_queue_db(db_json, db_data)
 
 
 def filter_file_listings_db(
@@ -260,12 +250,12 @@ def filter_file_listings_db(
     use_pbar: bool = True,
 ) -> None:
     """
-    Filter a ``pysondb`` FTP listings database for paths/filenames containing any
+    Filter a SQLite FTP listings database for paths/filenames containing any
     string in ``filter_vals`` and write matching records to ``out_db_file``.
 
-    :param db_json: Input JSON database file path.
+    :param db_json: Input SQLite database file path.
     :param filter_vals: Substrings to match.
-    :param out_db_file: Output filtered JSON database file path.
+    :param out_db_file: Output filtered SQLite database file path.
     :param filter_path: Match against full remote path when ``True`` (Default = ``False``).
     :param use_pbar: If ``True``, display a tqdm progress bar during filtering
                      (Default = ``True``).
@@ -274,15 +264,11 @@ def filter_file_listings_db(
 
         import rsgispy.tools.ftp
         rsgispy.tools.ftp.filter_file_listings_db(
-            "ftp_files.json", [".tif", ".xml"], "filtered_files.json"
+            "ftp_files.db", [".tif", ".xml"], "filtered_files.db"
         )
     """
-    rsgispy.check_optional_dep(
-        HAVE_PYSONDB, "filter_file_listings_db", "pysondb", "dataaccess"
-    )
     tqdm_cls = rsgispy.get_tqdm()
-    lst_db = pysondb.getDb(db_json)
-    db_data = lst_db.getAll()
+    db_data = read_download_queue_db(db_json)
 
     out_db_data = []
     for file_rcd in tqdm_cls(db_data, disable=not use_pbar):
@@ -302,7 +288,7 @@ def filter_file_listings_db(
             )
 
     if out_db_data:
-        write_download_queue_db(pysondb, out_db_file, out_db_data)
+        write_download_queue_db(out_db_file, out_db_data)
 
 
 def _remove_partial(tmp_file: str) -> None:
@@ -449,9 +435,9 @@ def download_files_use_lst_db(
     use_pbar: bool = True,
 ) -> None:
     """
-    Download pending files listed in a ``pysondb`` FTP listings database.
+    Download pending files listed in a SQLite FTP listings database.
 
-    :param db_json: Path to the JSON database file.
+    :param db_json: Path to the SQLite database file.
     :param out_dir_path: Local output root directory.
     :param ftp_timeout: Timeout in seconds (Default = ``300``).
     :param ftp_user: Optional FTP username.
@@ -465,13 +451,10 @@ def download_files_use_lst_db(
 
         import rsgispy.tools.ftp
         rsgispy.tools.ftp.download_files_use_lst_db(
-            "ftp_files.json", "./downloads", create_dir_struct=True
+            "ftp_files.db", "./downloads", create_dir_struct=True
         )
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
-    rsgispy.check_optional_dep(
-        HAVE_PYSONDB, "download_files_use_lst_db", "pysondb", "dataaccess"
-    )
 
     def _download_record(dwn_file: Dict[str, Any]) -> Tuple[bool, str]:
         # The remote path comes from the server: keep it inside out_dir_path.
@@ -493,7 +476,7 @@ def download_files_use_lst_db(
         return dwnlded, local_path
 
     process_download_queue_db(
-        pysondb, db_json, _download_record, use_pbar=use_pbar
+        db_json, _download_record, use_pbar=use_pbar
     )
 
 

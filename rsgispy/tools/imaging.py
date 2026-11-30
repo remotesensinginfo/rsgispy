@@ -2,9 +2,10 @@
 The tools.imaging module contains functions for non-spatial image, EXIF,
 PDF image, and QR code utilities.
 
-Functions requiring ``imageio``, ``pyexiftool``, ``pymupdf``/``fitz``, or
-``qrcode`` raise :class:`rsgispy.RSGISPyException` at runtime if the optional
-dependency is not installed.
+Functions requiring ``imageio``, ``pymupdf``/``fitz``, or ``qrcode`` raise
+:class:`rsgispy.RSGISPyException` at runtime if the optional dependency is not
+installed. The EXIF functions run the `ExifTool <https://exiftool.org>`_
+program, which must be installed separately and be on ``PATH``.
 """
 
 import os
@@ -14,6 +15,7 @@ from typing import Any, Dict, List, Optional
 import rsgispy
 import rsgispy.tools.files
 import rsgispy.tools.strings
+from rsgispy.tools import _exiftool as exiftool
 
 try:
     import imageio.v2 as imageio_v2  # pylint: disable=import-error
@@ -22,14 +24,6 @@ try:
 except ImportError:
     imageio_v2 = None  # type: ignore[assignment]
     HAVE_IMAGEIO = False
-
-try:
-    import exiftool  # pylint: disable=import-error
-
-    HAVE_EXIFTOOL = True
-except ImportError:
-    exiftool = None  # type: ignore[assignment]
-    HAVE_EXIFTOOL = False
 
 try:
     import pymupdf as fitz_mod  # pylint: disable=import-error
@@ -185,7 +179,7 @@ def list_exif_info_pil(input_img: str) -> None:
 
 def list_exif_info(input_img: str) -> None:
     """
-    Print EXIF metadata from ``input_img`` using ``exiftool``.
+    Print EXIF metadata from ``input_img`` using the ExifTool program.
 
     :param input_img: Path to the input image file.
 
@@ -194,7 +188,6 @@ def list_exif_info(input_img: str) -> None:
         import rsgispy.tools.imaging
         rsgispy.tools.imaging.list_exif_info("photo.jpg")
     """
-    rsgispy.check_optional_dep(HAVE_EXIFTOOL, "list_exif_info", "pyexiftool", "imaging")
     exif_dict = get_exif_info(input_img)
     for exif_tag, exif_val in exif_dict.items():
         print(f"{exif_tag}:\t{exif_val}")
@@ -202,7 +195,8 @@ def list_exif_info(input_img: str) -> None:
 
 def get_exif_info(input_img: str) -> Dict[str, Any]:
     """
-    Return a dictionary of EXIF metadata from ``input_img`` using ``exiftool``.
+    Return a dictionary of EXIF metadata from ``input_img`` using the ExifTool
+    program (which must be installed and on ``PATH``).
 
     :param input_img: Path to the input image file.
     :return: Dictionary mapping EXIF tag names to metadata values.
@@ -212,7 +206,6 @@ def get_exif_info(input_img: str) -> Dict[str, Any]:
         import rsgispy.tools.imaging
         exif = rsgispy.tools.imaging.get_exif_info("photo.jpg")
     """
-    rsgispy.check_optional_dep(HAVE_EXIFTOOL, "get_exif_info", "pyexiftool", "imaging")
     out_exif_data: Dict[str, Any] = {}
     with exiftool.ExifToolHelper() as et_helper:
         exif_data = et_helper.get_metadata(input_img)

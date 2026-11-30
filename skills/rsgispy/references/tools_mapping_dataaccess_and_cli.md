@@ -1,6 +1,6 @@
 # Mapping, Data Access, Drone Utilities, General Tools & CLI
 
-Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29 `rsgispy.tools.*` modules, and all 11 CLI entrypoints in `rsgispy` v0.5.1.
+Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29 `rsgispy.tools.*` modules, and all 11 CLI entrypoints in `rsgispy` v0.6.0.
 
 ---
 
@@ -20,7 +20,7 @@ Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29
   - `create_vec_lyr_map(ax, gp_vecs, bbox, title_str=None, vec_fill_clrs='grey', vec_line_clrs='black', vec_line_widths=0.25, vec_fill_alphas=1.0, vec_markersize=None, show_scale_bar=True, ...)` -> list of collections
   - Line layers are drawn in `vec_line_clrs` (polygons/points use `vec_fill_clrs` with `vec_line_clrs` edges; mixed layers are split by geometry type).
   - `create_choropleth_vec_lyr_map(ax, gp_vec, vec_col, bbox, title_str=None, vec_fill_cmap=None, vec_var_norm=None, ..., show_colour_bar=False, cbar_label=None)` -> first collection (for `fig.colorbar`)
-  - `create_vec_pt_density_map(ax, gp_vec, bbox, title_str=None, cmap_name='viridis', use_log_norm=False, density_norm_vmin=1.0, density_norm_vmax=None, density_dpi=72, ..., show_colour_bar=False, cbar_label=None)` -> density artist
+  - `create_vec_pt_density_map(ax, gp_vec, bbox, title_str=None, cmap_name='viridis', use_log_norm=False, density_norm_vmin=1.0, density_norm_vmax=None, gridsize=100, ..., show_colour_bar=False, cbar_label=None)` -> hexbin `PolyCollection` (plain axis; no `mpl-scatter-density`)
 - **Basemaps (`mapping.basemaps`)**:
   - `add_contextily_basemap(ax, epsg_crs, cx_src, cx_zoom_lvl='auto', cx_attribution=None, cx_att_size=8)` -> `AxesImage` (requires `mapping` extra / `contextily`)
   - `create_wmts_img_map(ax, wmts_url, wmts_lyr, bbox, bbox_epsg, wmts_zoom_level=None, ...)` -> `AxesImage`

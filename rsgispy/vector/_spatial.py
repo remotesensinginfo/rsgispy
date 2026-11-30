@@ -8,8 +8,8 @@ import os
 from typing import List, Optional, Sequence, Tuple, Union
 
 import geopandas as gpd
+import shapely
 import shapely.geometry
-import shapely.ops
 from shapely.geometry.base import BaseGeometry
 
 import rsgispy
@@ -103,15 +103,14 @@ def create_alpha_shape(
     out_vec_lyr: Optional[str] = None,
     *,
     out_format: str = "GPKG",
-    alpha_val: Optional[float] = None,
-    alpha_vals: Optional[Sequence[float]] = None,
-    max_iter: int = 10000,
+    ratio: float = 0.3,
+    allow_holes: bool = False,
     del_exist_vec: bool = False,
     out_compress: Optional[Union[str, bool]] = None,
-) -> Tuple[Union[bool, Optional[gpd.GeoDataFrame]], Optional[float]]:
+) -> Tuple[Union[bool, Optional[gpd.GeoDataFrame]], float]:
     """
-    Calculate a concave hull (alpha shape) polygon around all vertices of the
-    input vector layer using the ``alphashape`` package.
+    Calculate a concave hull polygon around all vertices of the input vector
+    layer using :func:`shapely.concave_hull` (GEOS).
 
     :param vec_file: Input vector file path or :class:`geopandas.GeoDataFrame`.
     :param vec_lyr: Input vector layer name (or ``None``).
@@ -122,89 +121,62 @@ def create_alpha_shape(
                          could be constructed) instead of writing to disk.
     :param out_vec_lyr: Output vector layer name.
     :param out_format: Output vector format driver (Default = ``'GPKG'``).
-    :param alpha_val: Alpha parameter controlling hull tightness. If ``None``
-                      and ``alpha_vals`` is ``None``, it is estimated
-                      automatically using ``alphashape.optimizealpha``.
-    :param alpha_vals: Optional sequence of candidate alpha values tested in
-                       order; the first producing a valid ``Polygon`` or
-                       ``MultiPolygon`` is used.
-    :param max_iter: Maximum iterations when estimating alpha automatically
-                     (Default = ``10000``).
+    :param ratio: Concaveness of the hull, from ``0.0`` (most concave) to
+                  ``1.0`` (the convex hull). It is the maximum hull edge
+                  length as a fraction of the difference between the
+                  longest and shortest edges of the Delaunay triangulation
+                  of the points (Default = ``0.3``).
+    :param allow_holes: If ``True``, the hull may contain holes
+                        (Default = ``False``).
     :param del_exist_vec: If ``True``, overwrite existing ``out_vec_file``
                           (Default = ``False``).
     :param out_compress: Optional GeoParquet compression setting.
-    :return: When ``out_vec_file`` is provided, tuple ``(vec_output, alpha_val)``
+    :return: When ``out_vec_file`` is provided, tuple ``(vec_output, ratio)``
              where ``vec_output`` is a boolean indicating whether a hull was
              written. When ``out_vec_file`` is ``None``, tuple
-             ``(out_gdf_or_none, alpha_val)``.
+             ``(out_gdf_or_none, ratio)``.
 
     .. code:: python
 
         import rsgispy.vector.geoms
 
-        created, used_alpha = rsgispy.vector.geoms.create_alpha_shape(
-            "pts.gpkg", "pts", "hull.gpkg", "hull", alpha_vals=[10.0, 5.0, 2.0]
+        created, used_ratio = rsgispy.vector.geoms.create_alpha_shape(
+            "pts.gpkg", "pts", "hull.gpkg", "hull", ratio=0.2
         )
-    """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    try:
-        import alphashape  # pylint: disable=import-outside-toplevel
-    except ImportError as err:
-        raise rsgispy.RSGISPyException(
-            "The 'alphashape' package is required for create_alpha_shape."
-        ) from err
 
+    .. versionchanged:: 0.6.0
+       The hull is calculated with :func:`shapely.concave_hull` rather than
+       the ``alphashape`` package, so ``alpha_val``, ``alpha_vals`` and
+       ``max_iter`` are replaced by ``ratio`` and ``allow_holes``, and the
+       second element of the returned tuple is the ``ratio`` used.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    if not 0.0 <= ratio <= 1.0:
+        raise rsgispy.RSGISPyException(
+            f"ratio must be between 0 and 1 (got {ratio})."
+        )
     out_path = prepare_optional_out_vec(out_vec_file, del_exist_vec=del_exist_vec)
     pts = get_vec_lyr_as_pts(vec_file, vec_lyr, use_pbar=False)
     if len(pts) < 3:
         raise rsgispy.RSGISPyException(
-            "At least three points are required to compute an alpha shape."
+            "At least three points are required to compute a concave hull."
         )
 
-    xs = [pt[0] for pt in pts]
-    ys = [pt[1] for pt in pts]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-    ran_x = max_x - min_x
-    ran_y = max_y - min_y
-    if ran_x == 0 or ran_y == 0:
-        raise rsgispy.RSGISPyException(
-            "Input points have zero extent along X or Y; cannot normalise "
-            "coordinates for alpha shape."
-        )
-
-    norm_pts = [((pt[0] - min_x) / ran_x, (pt[1] - min_y) / ran_y) for pt in pts]
-
-    alpha_shape_geom = None
-    if alpha_vals is not None:
-        for alpha_test_val in alpha_vals:
-            cand_shape = alphashape.alphashape(norm_pts, alpha=alpha_test_val)
-            if cand_shape.geom_type in ("MultiPolygon", "Polygon"):
-                alpha_val = alpha_test_val
-                alpha_shape_geom = cand_shape
-                break
-    else:
-        if alpha_val is None:
-            alpha_val = alphashape.optimizealpha(norm_pts, max_iterations=max_iter)
-        alpha_shape_geom = alphashape.alphashape(norm_pts, alpha=alpha_val)
+    hull_geom = shapely.concave_hull(
+        shapely.MultiPoint(pts), ratio=ratio, allow_holes=allow_holes
+    )
 
     out_gdf: Optional[gpd.GeoDataFrame] = None
     if (
-        alpha_shape_geom is not None
-        and not alpha_shape_geom.is_empty
-        and alpha_shape_geom.geom_type in ("Polygon", "MultiPolygon")
+        hull_geom is not None
+        and not hull_geom.is_empty
+        and hull_geom.geom_type in ("Polygon", "MultiPolygon")
     ):
-        out_alpha_shape = shapely.ops.transform(
-            lambda x, y, z=None: ((x * ran_x) + min_x, (y * ran_y) + min_y),
-            alpha_shape_geom,
-        )
         crs_info = read_vec_info(vec_file, vec_lyr).get("crs")
-        out_gdf = gpd.GeoDataFrame(
-            {"geometry": [out_alpha_shape]}, crs=crs_info
-        )
+        out_gdf = gpd.GeoDataFrame({"geometry": [hull_geom]}, crs=crs_info)
 
     if out_path is None:
-        return out_gdf, alpha_val
+        return out_gdf, ratio
 
     if out_gdf is not None:
         out_lyr = resolve_out_lyr_name(out_path, out_vec_lyr)
@@ -215,9 +187,9 @@ def create_alpha_shape(
             out_format=out_format,
             out_compress=out_compress,
         )
-        return True, alpha_val
+        return True, ratio
 
-    return False, alpha_val
+    return False, ratio
 
 
 def get_geoms_as_bboxs(

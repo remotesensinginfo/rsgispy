@@ -358,7 +358,7 @@ def create_vec_pt_density_map(
     use_log_norm: bool = False,
     density_norm_vmin: float = 1.0,
     density_norm_vmax: Optional[float] = None,
-    density_dpi: int = 72,
+    gridsize: Union[int, Tuple[int, int]] = 100,
     show_scale_bar: bool = True,
     use_grid: bool = False,
     show_map_axis: bool = True,
@@ -374,12 +374,11 @@ def create_vec_pt_density_map(
     cbar_label: Optional[str] = None,
 ) -> Any:
     """
-    Add a point-density plot from a GeoPandas points layer onto ``ax``.
+    Add a point-density plot from a GeoPandas points layer onto ``ax``, binning
+    the points into hexagonal cells with :meth:`matplotlib.axes.Axes.hexbin`.
+    Cells with no points are not drawn.
 
-    Note: ``ax`` must be created with ``projection='scatter_density'``, which
-    requires the optional ``mpl_scatter_density`` package.
-
-    :param ax: Matplotlib axis created with ``projection='scatter_density'``.
+    :param ax: Matplotlib axis.
     :param gp_vec: GeoDataFrame containing point geometries.
     :param bbox: Bounding box ``(MinX, MaxX, MinY, MaxY)`` for the display extent.
     :param title_str: Optional map title (Default = None).
@@ -387,7 +386,8 @@ def create_vec_pt_density_map(
     :param use_log_norm: Use logarithmic density normalisation (Default = False).
     :param density_norm_vmin: Minimum density normalisation value (Default = 1.0).
     :param density_norm_vmax: Maximum density normalisation value (Default = None).
-    :param density_dpi: DPI used to bin point density (Default = 72).
+    :param gridsize: Number of hexagons in the x direction across ``bbox``,
+                     or an ``(nx, ny)`` tuple (Default = 100).
     :param show_scale_bar: Whether to add a scale bar (Default = True).
     :param use_grid: Whether to enable axis gridlines (Default = False).
     :param show_map_axis: Whether to display axis ticks and frame (Default = True).
@@ -403,8 +403,8 @@ def create_vec_pt_density_map(
     :param north_arrow_loc: North arrow placement string (Default = ``'upper left'``).
     :param show_colour_bar: Draw a colour bar beside the map (Default = False).
     :param cbar_label: Optional colour bar label (Default = None).
-    :return: The point density artist (a
-             ``mpl_scatter_density.ScatterDensityArtist``), e.g. for
+    :return: The point density artist (the
+             :class:`matplotlib.collections.PolyCollection` from ``hexbin``), e.g. for
              ``fig.colorbar(artist)``; with ``show_colour_bar=True`` the colour
              bar is ``artist.colorbar``.
 
@@ -412,36 +412,22 @@ def create_vec_pt_density_map(
 
         import geopandas as gpd
         import matplotlib.pyplot as plt
-        import mpl_scatter_density  # noqa: F401
         import rsgispy.mapping.vector as map_vec
 
-        fig = plt.figure()
-        ax = fig.add_subplot(1, 1, 1, projection="scatter_density")
+        fig, ax = plt.subplots()
         pts_gdf = gpd.read_file("points.gpkg")
         density_artist = map_vec.create_vec_pt_density_map(
             ax=ax,
             gp_vec=pts_gdf,
             bbox=(250000.0, 270000.0, 280000.0, 290000.0),
         )
+
+    .. versionchanged:: 0.6.0
+       Density is binned with :meth:`matplotlib.axes.Axes.hexbin`, so ``ax``
+       is an ordinary axis (``mpl-scatter-density`` is no longer used) and
+       ``density_dpi`` is replaced by ``gridsize``.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    # pylint: disable=import-outside-toplevel,import-error,unused-import
-    try:
-        import mpl_scatter_density  # noqa: F401
-
-        has_msd = True
-        msd_err: Optional[str] = None
-    except ImportError as exc:
-        has_msd = False
-        msd_err = str(exc)
-    rsgispy.check_optional_dep(
-        has_msd,
-        "create_vec_pt_density_map",
-        "mpl-scatter-density",
-        "mapping",
-        error_detail=msd_err,
-    )
-
     gp_vec_sub = _subset_vec_bbox(gp_vec, bbox) if sub_in_vec else gp_vec
 
     c_cmap = (
@@ -457,12 +443,15 @@ def create_vec_pt_density_map(
             vmin=density_norm_vmin, vmax=density_norm_vmax
         )
 
-    density_artist = ax.scatter_density(
+    density_artist = ax.hexbin(
         gp_vec_sub.geometry.x,
         gp_vec_sub.geometry.y,
-        dpi=density_dpi,
+        gridsize=gridsize,
+        extent=(bbox[0], bbox[1], bbox[2], bbox[3]),
+        mincnt=1,
         norm=c_norm,
         cmap=c_cmap,
+        linewidths=0.0,
         zorder=plot_zorder,
     )
 

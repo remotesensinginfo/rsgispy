@@ -26,7 +26,7 @@ Instead of wrapping compiled C++ extensions and GDAL SWIG (`osgeo`) bindings, `r
 
 - **Existing RSGISLib users** who want a `pip` installable, pure-Python alternative without C++/GDAL compilation constraints, while retaining familiar subpackage names, data type constants (`TYPE_*`), and workflows. Note, while the functionality is similar, `rsgispy` is not a drop-in replacement for RSGISLib and some workflows may require minor adjustments as the module structure has been reorganised and some functions have been renamed or restructured. Also, it is important to note that `rsgispy` is still under active development and some features from RSGISLib may not yet be implemented but RSGISLib will not be maintained in the long term and will shortly be deprecated in favour of `rsgispy`.
 - **Remote sensing researchers & Earth observation practitioners** building reproducible satellite, airborne, or UAV processing pipelines in Python or Jupyter notebooks.
-- **GIS analysts & data engineers** working with Cloud-Optimised GeoTIFFs, GeoParquet, and multi-layer raster/vector stacks on Linux, macOS, or Windows (Python 3.10–3.14).
+- **GIS analysts & data engineers** working with Cloud-Optimised GeoTIFFs, GeoParquet, and multi-layer raster/vector stacks on Linux, macOS, or Windows (Python 3.12–3.14).
 
 ## Background & RSGISLib History
 
@@ -104,18 +104,19 @@ Optional feature groups can be installed individually or all together via `pip` 
   accelerated function has a pure-Python / NumPy fallback, so `numba` is never
   required; set `RSGISPY_DISABLE_NUMBA=1` to force the fallbacks. Without it,
   most hydrology topological tools need `allow_pure_python=True`.
-- `classification`: `optuna`, `pyarrow`, `scikit-learn`, `scipy`
-- `regression`: `optuna`, `pyarrow`, `scikit-learn`, `scipy`
+- `classification`: `joblib`, `optuna`, `pyarrow`, `scikit-learn`, `scipy`, `tabulate`
+- `regression`: `joblib`, `optuna`, `pyarrow`, `scikit-learn`, `scipy`
 - `xgboost`: `optuna`, `scikit-learn`, `xgboost`
 - `lightgbm`: `lightgbm`, `optuna`, `scikit-learn`
 - `catboost`: `catboost`, `optuna`, `scikit-learn`
 - `gbdt`: `xgboost`, `lightgbm`, `catboost`, `optuna`, `scikit-learn`
 - `modelling`: `SALib`, `scikit-learn`, `scipy`, `shap`
+- `changedetect`: `pyod`
 - `stats`: `scikit-gstat`, `scikit-learn`, `scipy`
-- `vector`: `alphashape`, `h3`, `openpyxl`, `pyarrow`, `rtree`, `xlsxwriter`
-- `mapping`: `contextily`, `mpl-scatter-density`, `owslib`
-- `dataaccess`: `beautifulsoup4`, `osmnx`, `planet`, `pycurl`, `pysondb`, `requests`
-- `imaging`: `h5py`, `imageio`, `pillow`, `pyexiftool`, `pymupdf`, `qrcode`, `scikit-image`
+- `vector`: `h3`, `openpyxl`, `pyarrow`, `rtree`, `xlsxwriter`
+- `mapping`: `contextily`, `owslib`
+- `dataaccess`: `beautifulsoup4`, `osmnx`, `planet`, `pycurl`, `requests`
+- `imaging`: `h5py`, `imageio`, `pillow`, `pymupdf`, `qrcode`, `scikit-image`
 - `unmixing`: `scipy`
 - `jupyter`: `ipywidgets`
 - `all`: all optional runtime dependencies above
@@ -132,7 +133,7 @@ pip install -e ".[all,test]"
 pip install -e ".[dev]"
 ```
 
-> **Note:** On Linux, installing `dataaccess` or `all` may require `libcurl4-openssl-dev` and `libssl-dev` if `pycurl` is built from source. On macOS, `xgboost` and `lightgbm` (included in `xgboost`, `lightgbm`, `gbdt`, and `all`) require the OpenMP runtime (`brew install libomp`). Functions using `pyexiftool` (`imaging` / `all`) also require the `exiftool` command-line tool on `PATH`.
+> **Note:** On Linux, installing `dataaccess` or `all` may require `libcurl4-openssl-dev` and `libssl-dev` if `pycurl` is built from source. On macOS, `xgboost` and `lightgbm` (included in `xgboost`, `lightgbm`, `gbdt`, and `all`) require the OpenMP runtime (`brew install libomp`). The EXIF functions (`rsgispy.tools.imaging` EXIF readers and `rsgispy.droneutils`) run the [ExifTool](https://exiftool.org) program, which must be installed separately and be on `PATH` (or set `RSGISPY_EXIFTOOL` to its path).
 
 ## Quickstart
 
