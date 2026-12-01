@@ -305,7 +305,7 @@ Encoding, Distance, Least-Cost Path, Filling & Sampling
 * :doc:`imagecalc/encoding` — Integer recoding and one-hot category encoding.
 * :doc:`imagecalc/distance` — Distance-to-pixel-values (full and tiled) and morphological buffering.
 * :doc:`imagecalc/leastcostpath` — Least-cost path calculation across raster cost surfaces.
-* :doc:`imagecalc/fill` — K-nearest-neighbour and iterative region-growing filling.
+* :doc:`imagecalc/fill` — Spatial and external-DataFrame k-nearest-neighbour filling (:func:`~rsgispy.imagecalc.fill.calc_fill_regions_knn`, :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn`, :func:`~rsgispy.imagecalc.fill.sample_knn_external_pixels`) and iterative region-growing filling.
 * :doc:`imagecalc/calc_pt_win_smpls` — Windowed summary statistics around point samples.
 
 .. toctree::

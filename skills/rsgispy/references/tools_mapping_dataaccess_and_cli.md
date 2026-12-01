@@ -100,12 +100,13 @@ Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29
 
 ---
 
-## 5. `rsgispy.cli.*` (11 Command-Line Entrypoints)
+## 5. `rsgispy.cli.*` (12 Command-Line Entrypoints)
 
-All commands support `-V/--version` and `-h/--help`, and also expose a `.py` alias (e.g., `rsgisimginfo.py`, `rsgiscalcimgstats.py`).
+All commands are installed without `.py` extensions and support `-V/--version` and `-h/--help`.
 
 | Command | Module | Required Flags | Key Optional Flags |
 | --- | --- | --- | --- |
+| `rsgispyinfo` | `cli.pyinfo` | *(none)* | `--check-imports`, `--subpackages`, `--drivers`, `--all`, `--json` |
 | `rsgisimginfo` | `cli.imginfo` | `-i PATH_OR_GLOB...` | `--wkt`, `--proj4`, `--metadata`, `--full-metadata`, `--calc-stats`, `--json` |
 | `rsgiscalcimgstats` | `cli.calcimgstats` | `-i PATH_OR_GLOB...` | `-t/--thematic`, `-n/--nodata VALUE`, `--include-zero`, `--no-pyramids`, `--no-clrtab`, `--approx`, `--ignore-cog`, `-j/--n-cores N`, `--tile-size PX`, `--no-pbar` |
 | `rsgisvectools` | `cli.vectools` | `-i PATH` | `-l/--layer`, `-c/--column`, `--layers`, `--columns`, `--n-feats`, `--proj`, `--bbox`, `--geom`, `--unique-vals`, `--json` |

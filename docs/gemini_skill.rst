@@ -45,7 +45,7 @@ What the Skill Provides
     ``rsgispy.modelling.species_distribution``.
   - ``tools_mapping_dataaccess_and_cli.md`` — ``rsgispy.mapping``,
     ``rsgispy.dataaccess``, ``rsgispy.droneutils``, all 29
-    ``rsgispy.tools.*`` modules, and all 11 ``rsgispy.cli`` tools.
+    ``rsgispy.tools.*`` modules, and all 12 ``rsgispy.cli`` tools.
 
 Installing in Gemini CLI
 ------------------------
