@@ -1350,3 +1350,248 @@ def test_sample_and_external_knn_roundtrip(tmp_path):
         mae = np.mean(np.abs(filled[:, inside] - truth[:, inside]))
         assert mae < 2.5
 
+
+def test_calc_fill_regions_external_knn_node_parity_and_subset(tmp_path):
+    """Node output matches calc_fill_regions_external_knn (subset fill/dist bands, weights, norm)."""
+    import pandas as pd
+    from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph, infer_node_meta
+
+    rng = np.random.default_rng(11)
+    # 3-band predictor raster: dist_bands=[3, 1] maps to f_a, f_b
+    vals_arr = rng.uniform(0.0, 50.0, size=(3, 12, 12)).astype(np.float32)
+    vals_arr[2, :, :6] = 10.0
+    vals_arr[0, :, :6] = 2000.0
+    vals_arr[2, :, 6:] = 40.0
+    vals_arr[0, :, 6:] = 8000.0
+    vals_arr[0, 11, 11] = -9999.0  # missing predictor pixel
+
+    in_arr = np.full((3, 12, 12), 7.0, dtype=np.float32)
+    in_arr[1, 4:8, :] = -9999.0
+    in_arr[2, 4:8, :] = -9999.0
+
+    vals_img = write_raster(
+        tmp_path / "node_vals.tif", vals_arr, nodata=-9999.0, band_names=["f_b", "unused", "f_a"]
+    )
+    in_img = write_raster(
+        tmp_path / "node_in.tif", in_arr, nodata=-9999.0, band_names=["keep", "", ""]
+    )
+    msk_arr = np.zeros((1, 12, 12), dtype=np.uint8)
+    msk_arr[0, 4:8, :] = 1
+    msk_img = write_raster(tmp_path / "node_msk.tif", msk_arr, dtype="uint8", nodata=0)
+
+    ref_df = pd.DataFrame(
+        {
+            "f_a": [10.0, 11.0, 9.5, 40.0, 41.0, 39.0],
+            "f_b": [2000.0, 2100.0, 1950.0, 8000.0, 7900.0, 8100.0],
+            "t1": [1.0, 2.0, 3.0, 10.0, 20.0, 30.0],
+            "t2": [100.0, 105.0, 110.0, 200.0, 210.0, 220.0],
+        }
+    )
+
+    ref_out = str(tmp_path / "ref_out.tif")
+    ic_fill.calc_fill_regions_external_knn(
+        input_img=in_img,
+        in_values_img=vals_img,
+        output_img=ref_out,
+        ref_df=ref_df,
+        fill_cols=["t1", "t2"],
+        dist_cols=["f_a", "f_b"],
+        in_fill_regions_img=msk_img,
+        fill_region_val=1,
+        fill_bands=[2, 3],
+        dist_bands=[3, 1],
+        k=3,
+        summary=rsgispy.SUMTYPE_MEAN,
+        distance_weighted=True,
+        normalise_dist=True,
+        datatype=rsgispy.TYPE_32FLOAT,
+        calc_stats=False,
+        use_pbar=False,
+    )
+
+    src_node = RasterSource(in_img, dtype=np.float32)
+    val_node = RasterSource(vals_img, dtype=np.float32)
+    reg_node = RasterSource(msk_img, dtype=np.uint8)
+    fill_node = ic_fill.calc_fill_regions_external_knn_node(
+        source=src_node,
+        values_source=val_node,
+        ref_df=ref_df,
+        fill_cols=["t1", "t2"],
+        dist_cols=["f_a", "f_b"],
+        fill_regions_source=reg_node,
+        fill_region_val=1,
+        fill_bands=[2, 3],
+        dist_bands=[3, 1],
+        k=3,
+        summary=rsgispy.SUMTYPE_MEAN,
+        distance_weighted=True,
+        normalise_dist=True,
+        out_dtype=rsgispy.TYPE_32FLOAT,
+    )
+
+    meta = infer_node_meta(fill_node)
+    assert meta.n_bands == 3
+    assert meta.band_names == ("keep", "t1", "t2")
+    assert meta.dtype == np.dtype(np.float32)
+    assert meta.nodata == -9999.0
+
+    node_out = str(tmp_path / "node_out.tif")
+    TileGraph(
+        DiskSink(
+            fill_node,
+            node_out,
+            datatype=rsgispy.TYPE_32FLOAT,
+            calc_stats=False,
+        ),
+        block_size=5,
+    ).run(use_pbar=False)
+
+    with rasterio.open(ref_out) as d_ref, rasterio.open(node_out) as d_node:
+        assert np.allclose(d_ref.read(), d_node.read(), equal_nan=True)
+        assert d_ref.descriptions == d_node.descriptions
+
+
+def test_calc_fill_regions_external_knn_node_in_memory_pipeline_and_halo(tmp_path):
+    """Chain ArraySource + BandMathOp + StackBands -> external KNN node -> median_filter_node -> MemorySink."""
+    import pandas as pd
+    from rsgispy.imagefilter.stats import median_filter_node
+    from rsgispy.imageprocess import (
+        ArraySource,
+        BandMathOp,
+        MemorySink,
+        SelectBands,
+        StackBands,
+        TileGraph,
+        infer_node_meta,
+    )
+
+    yy, xx = np.mgrid[0:16, 0:16].astype(np.float32)
+    b1 = xx + 1.0
+    b2 = yy + 1.0
+    target = 2.0 * b1 + 3.0 * b2
+    corrupted = target.copy()
+    corrupted[5:10, 5:10] = -9999.0
+
+    # Sample reference points from known region outside the gap
+    valid = corrupted != -9999.0
+    ref_df = pd.DataFrame(
+        {
+            "target": target[valid].ravel(),
+            "b1": b1[valid].ravel(),
+            "feat_sum": (b1 + b2)[valid].ravel(),
+        }
+    )
+
+    raw_src = ArraySource(corrupted, nodata=-9999.0, dtype=np.float32)
+    pred_base = ArraySource(np.stack([b1, b2], axis=0), nodata=-9999.0, dtype=np.float32)
+    # Derive predictor bands via SelectBands + BandMathOp without touching disk
+    b1_node = SelectBands(pred_base, [1])
+    b2_node = SelectBands(pred_base, [2])
+    feat_sum = BandMathOp({"x": b1_node, "y": b2_node}, "x + y", nodata=-9999.0)
+    predictors = StackBands([b1_node, feat_sum])
+
+    # fill_regions_source=None detects nodata (-9999.0) directly in raw_src
+    filled = ic_fill.calc_fill_regions_external_knn_node(
+        source=raw_src,
+        values_source=predictors,
+        ref_df=ref_df,
+        fill_cols=["target"],
+        dist_cols=["b1", "feat_sum"],
+        fill_regions_source=None,
+        k=3,
+        summary=rsgispy.SUMTYPE_MEAN,
+        distance_weighted=True,
+        normalise_dist=True,
+    )
+    meta_filled = infer_node_meta(filled)
+    assert meta_filled.band_names == ("target",)
+    assert meta_filled.dtype == np.dtype(np.float32)
+
+    # Downstream halo operation verifies halo_y / halo_x alignment and multi-core thread safety
+    smoothed = median_filter_node(filled, filter_size=3, no_data_val=-9999.0)
+
+    sink_filled = MemorySink(filled, name="filled")
+    sink_smoothed = MemorySink(smoothed, name="smoothed")
+    results = TileGraph(
+        [sink_filled, sink_smoothed],
+        block_size=6,
+    ).run(use_pbar=False, n_jobs=2)
+
+    filled_arr = results["filled"][0]
+    smoothed_arr = results["smoothed"][0]
+    # Non-gap pixels untouched
+    assert np.allclose(filled_arr[valid], target[valid])
+    # Gap pixels closely approximate the planar target surface
+    assert np.mean(np.abs(filled_arr[~valid] - target[~valid])) < 3.5
+    # Smoothed output has no nodata gaps left inside
+    assert np.all(smoothed_arr != -9999.0)
+    assert np.all(np.isfinite(smoothed_arr))
+
+    # Parallel n_jobs=2 must match single-threaded n_jobs=1 bit-for-bit
+    single_res = TileGraph(
+        [MemorySink(filled, name="filled"), MemorySink(smoothed, name="smoothed")],
+        block_size=6,
+    ).run(use_pbar=False, n_jobs=1)
+    assert np.array_equal(single_res["filled"][0], filled_arr)
+    assert np.array_equal(single_res["smoothed"][0], smoothed_arr)
+
+    # Also test reading ref_df from a CSV path on disk
+    csv_path = tmp_path / "node_ref.csv"
+    ref_df.to_csv(csv_path, index=False)
+    filled_csv = ic_fill.calc_fill_regions_external_knn_node(
+        source=raw_src,
+        values_source=predictors,
+        ref_df=csv_path,
+        fill_cols=["target"],
+        dist_cols=["b1", "feat_sum"],
+        k=3,
+        distance_weighted=True,
+        normalise_dist=True,
+    )
+    csv_res = TileGraph(
+        MemorySink(filled_csv, name="csv_filled"), block_size=8
+    ).run(use_pbar=False)
+    assert np.allclose(csv_res["csv_filled"][0], filled_arr)
+
+
+def test_calc_fill_regions_external_knn_node_validation_errors():
+    """Node builder and infer_node_meta raise RSGISPyException on invalid arguments."""
+    import pandas as pd
+    from rsgispy.imageprocess import ArraySource, infer_node_meta
+
+    ref_df = pd.DataFrame({"d1": [1.0, 2.0], "d2": [3.0, 4.0], "y": [10.0, 20.0]})
+    arr_f = ArraySource(np.ones((1, 4, 4), dtype=np.float32), nodata=-9999.0)
+    arr_v = ArraySource(np.ones((2, 4, 4), dtype=np.float32), nodata=-9999.0)
+    arr_int_no_nd = ArraySource(np.ones((1, 4, 4), dtype=np.uint8), nodata=None)
+
+    with pytest.raises(rsgispy.RSGISPyException, match="source must be a TileNode"):
+        ic_fill.calc_fill_regions_external_knn_node("not_a_node", arr_v, ref_df, ["y"], ["d1", "d2"])  # type: ignore[arg-type]
+
+    with pytest.raises(rsgispy.RSGISPyException, match="values_source must be a TileNode"):
+        ic_fill.calc_fill_regions_external_knn_node(arr_f, "not_a_node", ref_df, ["y"], ["d1", "d2"])  # type: ignore[arg-type]
+
+    with pytest.raises(rsgispy.RSGISPyException, match="fill_regions_source must be a TileNode"):
+        ic_fill.calc_fill_regions_external_knn_node(
+            arr_f, arr_v, ref_df, ["y"], ["d1", "d2"], fill_regions_source="bad"  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(rsgispy.RSGISPyException, match="match"):
+        ic_fill.calc_fill_regions_external_knn_node(
+            arr_f, arr_v, ref_df, ["y"], ["d1", "d2"], dist_bands=[1]
+        )
+
+    # Integer source without nodata and without fill_regions_source fails infer_meta
+    bad_int_node = ic_fill.calc_fill_regions_external_knn_node(
+        arr_int_no_nd, arr_v, ref_df, ["y"], ["d1", "d2"]
+    )
+    with pytest.raises(rsgispy.RSGISPyException, match="in_no_data"):
+        infer_node_meta(bad_int_node)
+
+    # Mismatched dist_cols vs values_source bands fails infer_meta
+    bad_val_bands = ic_fill.calc_fill_regions_external_knn_node(
+        arr_f, arr_f, ref_df, ["y"], ["d1", "d2"]
+    )
+    with pytest.raises(rsgispy.RSGISPyException, match="dist_cols"):
+        infer_node_meta(bad_val_bands)
+
+

@@ -31,7 +31,11 @@ from rsgispy.imagecalc.stats import (
     _validate_histogram_options,
 )
 from rsgispy.imageprocess import (
+    NodeMeta,
     OnlineStatsAccumulator,
+    TileContext,
+    TileNode,
+    TileTensor,
     build_valid_cube_mask,
     build_valid_mask,
     cast_result_block,
@@ -279,6 +283,181 @@ def _resolve_per_band_nodata(
     return nds
 
 
+def _prepare_external_knn_model(
+    ref_df: Union[pd.DataFrame, str, os.PathLike],
+    fill_cols: Sequence[str],
+    dist_cols: Sequence[str],
+    k: int,
+    summary: int,
+    distance_weighted: bool,
+    normalise_dist: bool,
+    scipy_mod: Any,
+) -> Tuple[Any, np.ndarray, int, Optional[np.ndarray], Optional[np.ndarray], List[str], List[str]]:
+    """Validate KNN options, load reference DataFrame, and build KD-tree state."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    if int(k) < 1:
+        raise rsgispy.RSGISPyException("k must be >= 1.")
+    if summary not in _VALID_SUMMARY_TYPES:
+        raise rsgispy.RSGISPyException("Summary method not recognised/available.")
+    if distance_weighted and summary not in (
+        rsgispy.SUMTYPE_MEAN,
+        rsgispy.SUMTYPE_MODE,
+    ):
+        raise rsgispy.RSGISPyException(
+            "distance_weighted=True is only supported with SUMTYPE_MEAN or SUMTYPE_MODE."
+        )
+
+    fill_col_list = _normalise_col_names(fill_cols, "fill_cols")
+    dist_col_list = _normalise_col_names(dist_cols, "dist_cols")
+
+    ref_dist, ref_fill = _load_ref_dataframe(ref_df, fill_col_list, dist_col_list)
+    k_eff = min(int(k), int(ref_dist.shape[0]))
+    if int(k) > int(ref_dist.shape[0]):
+        warnings.warn(
+            f"Requested k={k} exceeds valid reference sample count "
+            f"({ref_dist.shape[0]}); using k={k_eff}.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+    feat_mean: Optional[np.ndarray] = None
+    feat_std: Optional[np.ndarray] = None
+    if normalise_dist:
+        feat_mean = np.mean(ref_dist, axis=0)
+        raw_std = np.std(ref_dist, axis=0)
+        feat_std = np.where(raw_std > 0.0, raw_std, 1.0)
+        ref_dist_tree = (ref_dist - feat_mean) / feat_std
+    else:
+        ref_dist_tree = ref_dist
+
+    kd_tree = scipy_mod.spatial.cKDTree(ref_dist_tree)
+    return (
+        kd_tree,
+        ref_fill,
+        k_eff,
+        feat_mean,
+        feat_std,
+        fill_col_list,
+        dist_col_list,
+    )
+
+
+def _fill_external_knn_block(
+    in_raw: np.ndarray,
+    val_block: Optional[np.ndarray],
+    reg_arr: Optional[np.ndarray],
+    *,
+    fill_band_list: Sequence[int],
+    dist_band_list: Optional[Sequence[int]],
+    kd_tree: Any,
+    ref_fill: np.ndarray,
+    k_eff: int,
+    feat_mean: Optional[np.ndarray],
+    feat_std: Optional[np.ndarray],
+    summary: int,
+    distance_weighted: bool,
+    scipy_stats_mod: Any,
+    fill_mask_fn: Any,
+    fill_region_val: Union[int, float],
+    eff_in_nds: Sequence[Optional[float]],
+    eff_val_nds: Sequence[Optional[float]],
+    out_np_dtype: np.dtype,
+    eff_out_nd: Optional[Union[int, float]],
+) -> np.ndarray:
+    """Fill target pixels for one 3D raster block ``(C_in, H, W)``."""
+    # pylint: disable=too-many-arguments,too-many-locals
+    n_bands, win_h, win_w = int(in_raw.shape[0]), int(in_raw.shape[1]), int(in_raw.shape[2])
+
+    if reg_arr is not None:
+        target_mask = fill_mask_fn(reg_arr, fill_region_val)
+    else:
+        target_sub = in_raw[[b - 1 for b in fill_band_list]].astype(
+            np.float64, copy=False
+        )
+        target_mask = ~build_valid_cube_mask(
+            target_sub, no_data_val=eff_in_nds, axis=0
+        )
+
+    pred_vals: Optional[np.ndarray] = None
+    query_mask: Optional[np.ndarray] = None
+    missing_feat_mask: Optional[np.ndarray] = None
+
+    if np.any(target_mask):
+        if val_block is None:
+            raise rsgispy.RSGISPyException("Predictor block must not be None.")
+        if dist_band_list is not None:
+            feat_cube = val_block[[b - 1 for b in dist_band_list]].astype(
+                np.float64, copy=False
+            )
+        else:
+            feat_cube = val_block.astype(np.float64, copy=False)
+
+        val_valid = build_valid_cube_mask(
+            feat_cube, no_data_val=eff_val_nds, axis=0
+        )
+        query_mask = target_mask & val_valid
+        missing_feat_mask = target_mask & (~val_valid)
+
+        if np.any(query_mask):
+            query_feats = feat_cube[:, query_mask].T
+            if feat_mean is not None and feat_std is not None:
+                query_feats = (query_feats - feat_mean) / feat_std
+            dists, idxs = kd_tree.query(query_feats, k=k_eff)
+            if k_eff == 1:
+                dists = dists[:, None]
+                idxs = idxs[:, None]
+            nbr_vals = ref_fill[idxs]
+            pred_vals = _summarise_neighbours_multiband(
+                nbr_vals=nbr_vals,
+                summary=summary,
+                dists=dists if distance_weighted else None,
+                scipy_stats_mod=scipy_stats_mod,
+            )
+
+    fill_band_to_col = {b_idx: pos for pos, b_idx in enumerate(fill_band_list)}
+    nd_arg = float(eff_out_nd) if eff_out_nd is not None else None
+    missing_fill_val: Union[int, float]
+    if eff_out_nd is not None:
+        missing_fill_val = eff_out_nd
+    elif np.issubdtype(out_np_dtype, np.floating):
+        missing_fill_val = float("nan")
+    else:
+        missing_fill_val = 0
+
+    out_cube = np.empty((n_bands, win_h, win_w), dtype=out_np_dtype)
+    for b_idx in range(1, n_bands + 1):
+        raw_band = in_raw[b_idx - 1]
+        if raw_band.dtype == out_np_dtype:
+            out_band = raw_band.copy()
+        else:
+            out_band = cast_result_block(
+                raw_band,
+                win_h,
+                win_w,
+                out_np_dtype,
+                nodata=nd_arg,
+            )
+
+        col_pos = fill_band_to_col.get(b_idx)
+        if col_pos is not None:
+            if (
+                query_mask is not None
+                and pred_vals is not None
+                and np.any(query_mask)
+            ):
+                out_band[query_mask] = round_clamp_to_dtype(
+                    pred_vals[:, col_pos],
+                    out_np_dtype,
+                    nodata=nd_arg,
+                )
+            if missing_feat_mask is not None and np.any(missing_feat_mask):
+                out_band[missing_feat_mask] = missing_fill_val
+
+        out_cube[b_idx - 1] = out_band
+
+    return out_cube
+
+
 def _run_calc_fill_regions_external_knn(
     input_img: Union[str, os.PathLike],
     in_values_img: Union[str, os.PathLike],
@@ -308,20 +487,24 @@ def _run_calc_fill_regions_external_knn(
     """Implementation of :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn`."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements
-    if int(k) < 1:
-        raise rsgispy.RSGISPyException("k must be >= 1.")
-    if summary not in _VALID_SUMMARY_TYPES:
-        raise rsgispy.RSGISPyException("Summary method not recognised/available.")
-    if distance_weighted and summary not in (
-        rsgispy.SUMTYPE_MEAN,
-        rsgispy.SUMTYPE_MODE,
-    ):
-        raise rsgispy.RSGISPyException(
-            "distance_weighted=True is only supported with SUMTYPE_MEAN or SUMTYPE_MODE."
-        )
-
-    fill_col_list = _normalise_col_names(fill_cols, "fill_cols")
-    dist_col_list = _normalise_col_names(dist_cols, "dist_cols")
+    (
+        kd_tree,
+        ref_fill,
+        k_eff,
+        feat_mean,
+        feat_std,
+        fill_col_list,
+        dist_col_list,
+    ) = _prepare_external_knn_model(
+        ref_df=ref_df,
+        fill_cols=fill_cols,
+        dist_cols=dist_cols,
+        k=k,
+        summary=summary,
+        distance_weighted=distance_weighted,
+        normalise_dist=normalise_dist,
+        scipy_mod=scipy_mod,
+    )
 
     in_path = os.fspath(input_img)
     val_path = os.fspath(in_values_img)
@@ -344,27 +527,6 @@ def _run_calc_fill_regions_external_knn(
             "The input image and fill regions image do not have the same projection."
         )
 
-    ref_dist, ref_fill = _load_ref_dataframe(ref_df, fill_col_list, dist_col_list)
-    k_eff = min(int(k), int(ref_dist.shape[0]))
-    if int(k) > int(ref_dist.shape[0]):
-        warnings.warn(
-            f"Requested k={k} exceeds valid reference sample count "
-            f"({ref_dist.shape[0]}); using k={k_eff}.",
-            UserWarning,
-            stacklevel=3,
-        )
-
-    feat_mean: Optional[np.ndarray] = None
-    feat_std: Optional[np.ndarray] = None
-    if normalise_dist:
-        feat_mean = np.mean(ref_dist, axis=0)
-        raw_std = np.std(ref_dist, axis=0)
-        feat_std = np.where(raw_std > 0.0, raw_std, 1.0)
-        ref_dist_tree = (ref_dist - feat_mean) / feat_std
-    else:
-        ref_dist_tree = ref_dist
-
-    kd_tree = scipy_mod.spatial.cKDTree(ref_dist_tree)
     norm_opts = normalise_creation_options(creation_opts)
 
     open_paths = [in_path, val_path]
@@ -453,9 +615,6 @@ def _run_calc_fill_regions_external_knn(
         in_off_c, in_off_r = grid.offsets[in_path]
         val_off_c, val_off_r = grid.offsets[val_path]
         reg_off_c, reg_off_r = grid.offsets[reg_path] if reg_path is not None else (0, 0)
-        fill_band_to_col = {
-            b_idx: pos for pos, b_idx in enumerate(fill_band_list)
-        }
         all_in_bands = list(range(1, in_ds.count + 1))
 
         for out_win in iter_dataset_windows(
@@ -469,82 +628,430 @@ def _run_calc_fill_regions_external_knn(
             in_win = Window(in_off_c + win_c, in_off_r + win_r, win_w, win_h)
             in_raw = in_ds.read(all_in_bands, window=in_win)
 
+            reg_arr: Optional[np.ndarray] = None
             if reg_ds is not None:
                 reg_win = Window(
                     reg_off_c + win_c, reg_off_r + win_r, win_w, win_h
                 )
                 reg_arr = reg_ds.read(1, window=reg_win)
-                target_mask = fill_mask_fn(reg_arr, fill_region_val)
+                target_check = fill_mask_fn(reg_arr, fill_region_val)
             else:
                 target_sub = in_raw[[b - 1 for b in fill_band_list]].astype(
                     np.float64, copy=False
                 )
-                target_mask = ~build_valid_cube_mask(
+                target_check = ~build_valid_cube_mask(
                     target_sub, no_data_val=eff_in_nds, axis=0
                 )
 
-            pred_vals: Optional[np.ndarray] = None
-            query_mask: Optional[np.ndarray] = None
-            missing_feat_mask: Optional[np.ndarray] = None
-
-            if np.any(target_mask):
+            val_block: Optional[np.ndarray] = None
+            if np.any(target_check):
                 val_win = Window(
                     val_off_c + win_c, val_off_r + win_r, win_w, win_h
                 )
                 val_block = val_ds.read(
                     dist_band_list, window=val_win, out_dtype=np.float64
                 )
-                val_valid = build_valid_cube_mask(
-                    val_block, no_data_val=eff_val_nds, axis=0
+
+            out_cube = _fill_external_knn_block(
+                in_raw=in_raw,
+                val_block=val_block,
+                reg_arr=reg_arr,
+                fill_band_list=fill_band_list,
+                dist_band_list=None,
+                kd_tree=kd_tree,
+                ref_fill=ref_fill,
+                k_eff=k_eff,
+                feat_mean=feat_mean,
+                feat_std=feat_std,
+                summary=summary,
+                distance_weighted=distance_weighted,
+                scipy_stats_mod=scipy_mod.stats,
+                fill_mask_fn=fill_mask_fn,
+                fill_region_val=fill_region_val,
+                eff_in_nds=eff_in_nds,
+                eff_val_nds=eff_val_nds,
+                out_np_dtype=out_np_dtype,
+                eff_out_nd=eff_out_nd,
+            )
+            dst.write(out_cube, all_in_bands, window=out_win)
+
+
+def _normalise_node_bands_arg(
+    bands: Optional[Sequence[int]],
+    cols: Sequence[str],
+    label: str,
+) -> Optional[List[int]]:
+    """Pre-validate optional 1-based band indices passed to the node builder."""
+    if bands is None:
+        return None
+    if isinstance(bands, (str, bytes)) or not isinstance(bands, Sequence):
+        raise rsgispy.RSGISPyException(
+            f"{label} must be a sequence of 1-based integer band indices."
+        )
+    band_list = [int(b) for b in bands]
+    if not band_list:
+        raise rsgispy.RSGISPyException(
+            f"{label} must contain at least one 1-based band index."
+        )
+    if len(set(band_list)) != len(band_list):
+        raise rsgispy.RSGISPyException(
+            f"{label} contains duplicate band indices: {band_list}."
+        )
+    if any(b < 1 for b in band_list):
+        raise rsgispy.RSGISPyException(
+            f"All entries in {label} must be >= 1 (1-based band indices)."
+        )
+    if len(band_list) != len(cols):
+        col_lbl = "fill_cols" if label == "fill_bands" else "dist_cols"
+        raise rsgispy.RSGISPyException(
+            f"Number of {col_lbl} ({len(cols)}) must match "
+            f"number of {label} ({len(band_list)})."
+        )
+    return band_list
+
+
+def _resolve_node_out_dtype(out_dtype: Any) -> Optional[np.dtype]:
+    """Resolve an optional NumPy dtype, dtype string, or ``rsgispy.TYPE_*``."""
+    if out_dtype is None:
+        return None
+    if isinstance(out_dtype, int) and not isinstance(out_dtype, bool):
+        return np.dtype(rsgispy.get_numpy_datatype(out_dtype))
+    return np.dtype(out_dtype)
+
+
+class _ExternalKnnFillNode(TileNode):
+    """Tile-graph node backing :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn_node`."""
+
+    # pylint: disable=too-many-instance-attributes
+
+    def __init__(
+        self,
+        source: TileNode,
+        values_source: TileNode,
+        fill_regions_source: Optional[TileNode],
+        *,
+        kd_tree: Any,
+        ref_fill: np.ndarray,
+        k_eff: int,
+        feat_mean: Optional[np.ndarray],
+        feat_std: Optional[np.ndarray],
+        fill_cols: List[str],
+        dist_cols: List[str],
+        fill_bands: Optional[List[int]],
+        dist_bands: Optional[List[int]],
+        fill_region_val: Union[int, float],
+        summary: int,
+        distance_weighted: bool,
+        in_no_data: Optional[float],
+        values_no_data: Optional[float],
+        out_dtype: Optional[np.dtype],
+        no_data_val: Optional[float],
+        scipy_stats_mod: Any,
+        fill_mask_fn: Any,
+        name: Optional[str] = None,
+    ) -> None:
+        inputs: List[TileNode] = [source, values_source]
+        if fill_regions_source is not None:
+            inputs.append(fill_regions_source)
+        super().__init__(
+            inputs=inputs,
+            name=name or "calc_fill_regions_external_knn",
+        )
+        self.has_regions = fill_regions_source is not None
+        self.kd_tree = kd_tree
+        self.ref_fill = ref_fill
+        self.k_eff = k_eff
+        self.feat_mean = feat_mean
+        self.feat_std = feat_std
+        self.fill_cols = fill_cols
+        self.dist_cols = dist_cols
+        self.fill_bands = fill_bands
+        self.dist_bands = dist_bands
+        self.fill_region_val = fill_region_val
+        self.summary = summary
+        self.distance_weighted = bool(distance_weighted)
+        self.in_no_data = in_no_data
+        self.values_no_data = values_no_data
+        self.explicit_out_dtype = out_dtype
+        self.explicit_no_data_val = no_data_val
+        self.scipy_stats_mod = scipy_stats_mod
+        self.fill_mask_fn = fill_mask_fn
+
+        self._resolved_in_nd: Optional[float] = in_no_data
+        self._resolved_val_nd: Optional[float] = values_no_data
+        self._resolved_out_dtype: np.dtype = (
+            out_dtype if out_dtype is not None else np.dtype(np.float64)
+        )
+        self._resolved_out_nd: Optional[Union[int, float]] = no_data_val
+
+    def infer_meta(self, inputs: Sequence[NodeMeta]) -> NodeMeta:
+        in_meta = inputs[0]
+        val_meta = inputs[1]
+        reg_meta = inputs[2] if self.has_regions else None
+
+        if reg_meta is not None and reg_meta.n_bands is not None and reg_meta.n_bands < 1:
+            raise rsgispy.RSGISPyException(
+                "fill_regions_source must have at least 1 band."
+            )
+
+        if in_meta.n_bands is not None:
+            if self.fill_bands is not None:
+                for b_idx in self.fill_bands:
+                    validate_band_index(b_idx, in_meta.n_bands, "source")
+                fill_band_list = self.fill_bands
+            else:
+                fill_band_list = list(range(1, in_meta.n_bands + 1))
+                if len(fill_band_list) != len(self.fill_cols):
+                    raise rsgispy.RSGISPyException(
+                        f"Number of fill_cols ({len(self.fill_cols)}) must match "
+                        f"number of target fill bands ({len(fill_band_list)})."
+                    )
+        else:
+            fill_band_list = self.fill_bands or list(range(1, len(self.fill_cols) + 1))
+
+        if val_meta.n_bands is not None:
+            if self.dist_bands is not None:
+                for b_idx in self.dist_bands:
+                    validate_band_index(b_idx, val_meta.n_bands, "values_source")
+            elif val_meta.n_bands != len(self.dist_cols):
+                raise rsgispy.RSGISPyException(
+                    f"Number of dist_cols ({len(self.dist_cols)}) must match "
+                    f"number of predictor dist bands ({val_meta.n_bands})."
                 )
-                query_mask = target_mask & val_valid
-                missing_feat_mask = target_mask & (~val_valid)
 
-                if np.any(query_mask):
-                    query_feats = val_block[:, query_mask].T
-                    if feat_mean is not None and feat_std is not None:
-                        query_feats = (query_feats - feat_mean) / feat_std
-                    dists, idxs = kd_tree.query(query_feats, k=k_eff)
-                    if k_eff == 1:
-                        dists = dists[:, None]
-                        idxs = idxs[:, None]
-                    nbr_vals = ref_fill[idxs]
-                    pred_vals = _summarise_neighbours_multiband(
-                        nbr_vals=nbr_vals,
-                        summary=summary,
-                        dists=dists if distance_weighted else None,
-                        scipy_stats_mod=scipy_mod.stats,
-                    )
+        eff_in_nd = (
+            float(self.in_no_data)
+            if self.in_no_data is not None
+            else in_meta.nodata
+        )
+        eff_val_nd = (
+            float(self.values_no_data)
+            if self.values_no_data is not None
+            else val_meta.nodata
+        )
 
-            for b_idx in all_in_bands:
-                raw_band = in_raw[b_idx - 1]
-                if raw_band.dtype == out_np_dtype:
-                    out_band = raw_band.copy()
-                else:
-                    out_band = cast_result_block(
-                        raw_band,
-                        win_h,
-                        win_w,
-                        out_np_dtype,
-                        nodata=float(eff_out_nd),
-                    )
+        if (
+            not self.has_regions
+            and eff_in_nd is None
+            and in_meta.dtype is not None
+            and not np.issubdtype(in_meta.dtype, np.floating)
+        ):
+            raise rsgispy.RSGISPyException(
+                "in_no_data (or source nodata metadata) is required when "
+                "fill_regions_source is None for integer inputs."
+            )
 
-                col_pos = fill_band_to_col.get(b_idx)
-                if col_pos is not None:
-                    if (
-                        query_mask is not None
-                        and pred_vals is not None
-                        and np.any(query_mask)
-                    ):
-                        out_band[query_mask] = round_clamp_to_dtype(
-                            pred_vals[:, col_pos],
-                            out_np_dtype,
-                            nodata=float(eff_out_nd),
-                        )
-                    if missing_feat_mask is not None and np.any(missing_feat_mask):
-                        out_band[missing_feat_mask] = eff_out_nd
+        eff_out_dtype = (
+            self.explicit_out_dtype
+            if self.explicit_out_dtype is not None
+            else (in_meta.dtype if in_meta.dtype is not None else np.dtype(np.float64))
+        )
+        eff_out_nd = resolve_out_nodata(
+            eff_out_dtype,
+            out_no_data_val=self.explicit_no_data_val,
+            fallback_nodata=eff_in_nd,
+            allow_round_int=True,
+            allow_nonfinite_float=True,
+        )
+        if (
+            eff_out_nd is not None
+            and np.issubdtype(eff_out_dtype, np.integer)
+            and not math.isnan(float(eff_out_nd))
+        ):
+            eff_out_nd = int(eff_out_nd)
 
-                dst.write(out_band, b_idx, window=out_win)
+        self._resolved_in_nd = eff_in_nd
+        self._resolved_val_nd = eff_val_nd
+        self._resolved_out_dtype = eff_out_dtype
+        self._resolved_out_nd = eff_out_nd
+
+        out_names: Optional[Tuple[str, ...]] = None
+        if in_meta.band_names is not None:
+            names_list = list(in_meta.band_names)
+            for b_idx, col_name in zip(fill_band_list, self.fill_cols, strict=True):
+                existing = (
+                    names_list[b_idx - 1].strip() if names_list[b_idx - 1] else ""
+                )
+                if not existing or existing == f"Band {b_idx}":
+                    names_list[b_idx - 1] = col_name
+            out_names = tuple(names_list)
+        elif in_meta.n_bands is not None and len(fill_band_list) == in_meta.n_bands:
+            col_by_band = dict(zip(fill_band_list, self.fill_cols, strict=True))
+            out_names = tuple(col_by_band[b] for b in range(1, in_meta.n_bands + 1))
+
+        return NodeMeta(
+            n_bands=in_meta.n_bands,
+            band_names=out_names,
+            dtype=eff_out_dtype,
+            nodata=float(eff_out_nd) if eff_out_nd is not None else None,
+        )
+
+    def evaluate(
+        self,
+        inputs: Sequence[TileTensor],
+        halo_y: int,
+        halo_x: int,
+        ctx: TileContext,
+        state: Any = None,
+    ) -> TileTensor:
+        del ctx, state
+        aligned_in = inputs[0].crop(halo_y, halo_x)
+        aligned_val = inputs[1].crop(halo_y, halo_x)
+        reg_arr: Optional[np.ndarray] = None
+        if self.has_regions:
+            reg_arr = inputs[2].crop(halo_y, halo_x).data[0]
+
+        in_raw = aligned_in.data
+        val_raw = aligned_val.data
+        n_in_bands = int(in_raw.shape[0])
+        n_val_bands = int(val_raw.shape[0])
+
+        if self.fill_bands is not None:
+            for b_idx in self.fill_bands:
+                validate_band_index(b_idx, n_in_bands, "source")
+            fill_band_list = self.fill_bands
+        else:
+            fill_band_list = list(range(1, n_in_bands + 1))
+            if len(fill_band_list) != len(self.fill_cols):
+                raise rsgispy.RSGISPyException(
+                    f"Number of fill_cols ({len(self.fill_cols)}) must match "
+                    f"number of target fill bands ({len(fill_band_list)})."
+                )
+
+        if self.dist_bands is not None:
+            for b_idx in self.dist_bands:
+                validate_band_index(b_idx, n_val_bands, "values_source")
+            dist_band_list = self.dist_bands
+        else:
+            dist_band_list = list(range(1, n_val_bands + 1))
+            if len(dist_band_list) != len(self.dist_cols):
+                raise rsgispy.RSGISPyException(
+                    f"Number of dist_cols ({len(self.dist_cols)}) must match "
+                    f"number of predictor dist bands ({len(dist_band_list)})."
+                )
+
+        eff_in_nds = [self._resolved_in_nd] * len(fill_band_list)
+        eff_val_nds = [self._resolved_val_nd] * len(dist_band_list)
+
+        out_cube = _fill_external_knn_block(
+            in_raw=in_raw,
+            val_block=val_raw,
+            reg_arr=reg_arr,
+            fill_band_list=fill_band_list,
+            dist_band_list=dist_band_list,
+            kd_tree=self.kd_tree,
+            ref_fill=self.ref_fill,
+            k_eff=self.k_eff,
+            feat_mean=self.feat_mean,
+            feat_std=self.feat_std,
+            summary=self.summary,
+            distance_weighted=self.distance_weighted,
+            scipy_stats_mod=self.scipy_stats_mod,
+            fill_mask_fn=self.fill_mask_fn,
+            fill_region_val=self.fill_region_val,
+            eff_in_nds=eff_in_nds,
+            eff_val_nds=eff_val_nds,
+            out_np_dtype=self._resolved_out_dtype,
+            eff_out_nd=self._resolved_out_nd,
+        )
+        return aligned_in.with_data(out_cube)
+
+    def describe_params(self) -> str:
+        return (
+            f"fill_cols={self.fill_cols} dist_cols={self.dist_cols} "
+            f"k={self.k_eff}"
+        )
+
+
+def _build_calc_fill_regions_external_knn_node(
+    source: TileNode,
+    values_source: TileNode,
+    ref_df: Union[pd.DataFrame, str, os.PathLike],
+    fill_cols: Sequence[str],
+    dist_cols: Sequence[str],
+    fill_regions_source: Optional[TileNode],
+    fill_region_val: Union[int, float],
+    fill_bands: Optional[Sequence[int]],
+    dist_bands: Optional[Sequence[int]],
+    k: int,
+    summary: int,
+    distance_weighted: bool,
+    normalise_dist: bool,
+    in_no_data: Optional[float],
+    values_no_data: Optional[float],
+    out_dtype: Optional[Any],
+    no_data_val: Optional[float],
+    name: Optional[str],
+    scipy_mod: Any,
+    fill_mask_fn: Any,
+) -> TileNode:
+    """Validate inputs and construct :class:`_ExternalKnnFillNode`."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    if not isinstance(source, TileNode):
+        raise rsgispy.RSGISPyException(
+            "source must be a TileNode instance."
+        )
+    if not isinstance(values_source, TileNode):
+        raise rsgispy.RSGISPyException(
+            "values_source must be a TileNode instance."
+        )
+    if fill_regions_source is not None and not isinstance(
+        fill_regions_source, TileNode
+    ):
+        raise rsgispy.RSGISPyException(
+            "fill_regions_source must be a TileNode instance or None."
+        )
+
+    (
+        kd_tree,
+        ref_fill,
+        k_eff,
+        feat_mean,
+        feat_std,
+        fill_col_list,
+        dist_col_list,
+    ) = _prepare_external_knn_model(
+        ref_df=ref_df,
+        fill_cols=fill_cols,
+        dist_cols=dist_cols,
+        k=k,
+        summary=summary,
+        distance_weighted=distance_weighted,
+        normalise_dist=normalise_dist,
+        scipy_mod=scipy_mod,
+    )
+    fill_band_list = _normalise_node_bands_arg(
+        fill_bands, fill_col_list, "fill_bands"
+    )
+    dist_band_list = _normalise_node_bands_arg(
+        dist_bands, dist_col_list, "dist_bands"
+    )
+    resolved_dtype = _resolve_node_out_dtype(out_dtype)
+
+    return _ExternalKnnFillNode(
+        source=source,
+        values_source=values_source,
+        fill_regions_source=fill_regions_source,
+        kd_tree=kd_tree,
+        ref_fill=ref_fill,
+        k_eff=k_eff,
+        feat_mean=feat_mean,
+        feat_std=feat_std,
+        fill_cols=fill_col_list,
+        dist_cols=dist_col_list,
+        fill_bands=fill_band_list,
+        dist_bands=dist_band_list,
+        fill_region_val=fill_region_val,
+        summary=summary,
+        distance_weighted=distance_weighted,
+        in_no_data=in_no_data,
+        values_no_data=values_no_data,
+        out_dtype=resolved_dtype,
+        no_data_val=no_data_val,
+        scipy_stats_mod=scipy_mod.stats,
+        fill_mask_fn=fill_mask_fn,
+        name=name,
+    )
 
 
 def _resolve_auto_col_names(

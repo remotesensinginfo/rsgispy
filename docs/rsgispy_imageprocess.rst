@@ -253,6 +253,8 @@ same builder.
        :func:`~rsgispy.imagecalc.encoding.one_hot_category_encoding`
      - :func:`~rsgispy.imagecalc.encoding.recode_int_raster_node`,
        :func:`~rsgispy.imagecalc.encoding.one_hot_category_encoding_node`
+   * - :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn`
+     - :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn_node`
    * - :func:`~rsgispy.imageutils.masking.mask_img`,
        :func:`~rsgispy.imageutils.masking.gen_finite_mask`,
        :func:`~rsgispy.imageutils.masking.gen_valid_mask`,

@@ -247,7 +247,10 @@ result):
 * :mod:`~rsgispy.imagecalc.encoding`: ``recode_int_raster_node``,
   ``one_hot_category_encoding_node`` (categories given);
 * :mod:`~rsgispy.imagecalc.percentiles`: ``calc_imgs_pxl_percentiles_node``,
-  ``calc_img_band_pxl_percentiles_node`` (N inputs, e.g. dates).
+  ``calc_img_band_pxl_percentiles_node`` (N inputs, e.g. dates);
+* :mod:`~rsgispy.imagecalc.fill`: ``calc_fill_regions_external_knn_node``
+  (feature-space KNN fill against an external DataFrame; see
+  :doc:`imagecalc/fill`).
 
 .. code-block:: python
 
@@ -305,7 +308,7 @@ Encoding, Distance, Least-Cost Path, Filling & Sampling
 * :doc:`imagecalc/encoding` — Integer recoding and one-hot category encoding.
 * :doc:`imagecalc/distance` — Distance-to-pixel-values (full and tiled) and morphological buffering.
 * :doc:`imagecalc/leastcostpath` — Least-cost path calculation across raster cost surfaces.
-* :doc:`imagecalc/fill` — Spatial and external-DataFrame k-nearest-neighbour filling (:func:`~rsgispy.imagecalc.fill.calc_fill_regions_knn`, :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn`, :func:`~rsgispy.imagecalc.fill.sample_knn_external_pixels`) and iterative region-growing filling.
+* :doc:`imagecalc/fill` — Spatial and external-DataFrame k-nearest-neighbour filling (:func:`~rsgispy.imagecalc.fill.calc_fill_regions_knn`, :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn`, :func:`~rsgispy.imagecalc.fill.calc_fill_regions_external_knn_node`, :func:`~rsgispy.imagecalc.fill.sample_knn_external_pixels`) and iterative region-growing filling.
 * :doc:`imagecalc/calc_pt_win_smpls` — Windowed summary statistics around point samples.
 
 .. toctree::
