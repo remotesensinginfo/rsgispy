@@ -393,6 +393,7 @@ CLI_MODULES = [
     "filehash",
     "imginfo",
     "proj",
+    "pyinfo",
     "userpassfile",
     "vectools",
     "wgs84imgres",

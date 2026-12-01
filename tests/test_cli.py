@@ -1,4 +1,4 @@
-"""Comprehensive tests for all 11 rsgispy.cli command-line tools."""
+"""Comprehensive tests for all 12 rsgispy.cli command-line tools."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import sys
+import tomllib
 import warnings
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ import pytest
 import rasterio
 from shapely.geometry import Point, Polygon
 
+import rsgispy
 from rsgispy import RSGISPyException
 from rsgispy.cli import (
     batchconvert2cog,
@@ -27,6 +29,7 @@ from rsgispy.cli import (
     filehash,
     imginfo,
     proj,
+    pyinfo,
     userpassfile,
     vectools,
     wgs84imgres,
@@ -642,3 +645,82 @@ def test_imginfo_densified_bounds_streaming_stats_and_tiled_detection(
     s256 = write_raster(str(tmp_path / "s256.tif"), np.ones((256, 256), dtype=np.uint8))
     assert imginfo.collect_img_info(t256)["is_tiled"] is True
     assert imginfo.collect_img_info(s256)["is_tiled"] is False
+
+
+class TestPyInfoCLI:
+    """Tests for rsgispyinfo CLI."""
+
+    def test_pyinfo_default_and_json_output(self, capsys):
+        """Default report and --json include version, C libs, Numba, and deps."""
+        assert pyinfo.main([]) == 0
+        out = capsys.readouterr().out
+        assert f"=== rsgispy {rsgispy.__version__} ===" in out
+        assert "GDAL / PROJ / GEOS :" in out
+        assert "Core Dependencies:" in out
+        assert "Optional Extras:" in out
+        assert "rasterio" in out
+
+        assert pyinfo.main(["--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["rsgispy"]["version"] == rsgispy.__version__
+        assert payload["geospatial_libs"]["gdal"] == rasterio.__gdal_version__
+        assert any(
+            d["package"] == "rasterio" and d["installed"]
+            for d in payload["core_dependencies"]
+        )
+        assert "subpackages" not in payload
+        assert "drivers" not in payload
+
+    def test_pyinfo_subpackages_drivers_and_all(self, capsys):
+        """--subpackages, --drivers, and --all include extended sections."""
+        assert pyinfo.main(["--subpackages", "--drivers", "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert "imagecalc" in payload["subpackages"]
+        assert "rsgispyinfo" in payload["cli_tools"]
+        assert "GTiff" in payload["drivers"]["raster"]
+        assert len(payload["drivers"]["vector"]) > 0
+
+        assert pyinfo.main(["--all"]) == 0
+        txt = capsys.readouterr().out
+        assert "Subpackages (" in txt
+        assert "CLI Tools (" in txt
+        assert "Raster Drivers (" in txt
+        assert "Vector Drivers (" in txt
+
+    def test_pyinfo_check_imports_reports_error(self, monkeypatch, capsys):
+        """--check-imports surfaces import failures cleanly without crashing."""
+        monkeypatch.setattr(
+            pyinfo,
+            "_check_pkg_import",
+            lambda dist_name: (
+                (False, "ImportError: broken wheel")
+                if dist_name == "scipy"
+                else (True, None)
+            ),
+        )
+        assert pyinfo.main(["--check-imports"]) == 0
+        txt = capsys.readouterr().out
+        assert "Import Errors:" in txt
+        assert "ImportError: broken wheel" in txt
+
+    def test_pyinfo_version_flag(self, capsys):
+        """-V/--version exits cleanly with the package version."""
+        with pytest.raises(SystemExit) as exc_info:
+            pyinfo.main(["--version"])
+        assert exc_info.value.code == 0
+        assert rsgispy.__version__ in capsys.readouterr().out
+
+
+def test_pyproject_scripts_no_py_duplicates():
+    """Console scripts in pyproject.toml have no .py aliases and match rsgispy.cli."""
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pyproject_path = os.path.join(repo_root, "pyproject.toml")
+    with open(pyproject_path, "rb") as fh:
+        data = tomllib.load(fh)
+
+    scripts = data["project"]["scripts"]
+    assert all(not name.endswith(".py") for name in scripts)
+    cli_pkg = __import__("rsgispy.cli", fromlist=["__all__"])
+    expected = {f"rsgis{mod}": f"rsgispy.cli.{mod}:cli_main" for mod in cli_pkg.__all__}
+    assert scripts == expected
+

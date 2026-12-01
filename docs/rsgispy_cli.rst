@@ -1,14 +1,13 @@
 rsgispy.cli
 ===========
 
-The :mod:`rsgispy.cli` subpackage provides 11 pure-Python command-line tools
+The :mod:`rsgispy.cli` subpackage provides 12 pure-Python command-line tools
 ported from RSGISLib with standardised option names, multi-file/glob input
 handling, JSON output modes where applicable, and zero ``osgeo`` or external
 shell dependencies.
 
-Each tool is installed as a console script under both its extensionless name
-(e.g., ``rsgisimginfo``) and its legacy ``.py`` alias (e.g.,
-``rsgisimginfo.py``).
+Each tool is installed as a console script under its extensionless command name
+(e.g., ``rsgisimginfo``, ``rsgispyinfo``).
 
 Standardised Option Conventions
 -------------------------------
@@ -55,6 +54,9 @@ Available Command-Line Tools
    * - ``rsgisproj``
      - Convert or inspect CRS definitions from rasters, vectors, EPSG, WKT,
        PROJ4, ESRI ``.prj``, or UTM zones.
+   * - ``rsgispyinfo``
+     - Display installed ``rsgispy`` version, Python runtime, GDAL/PROJ/GEOS
+       versions, Numba status, core/optional dependencies, and drivers.
    * - ``rsgisuserpassfile``
      - Create a base64-encoded username/password credentials file.
    * - ``rsgisvectools``
@@ -97,6 +99,10 @@ Module Reference
    :undoc-members:
 
 .. automodule:: rsgispy.cli.proj
+   :members:
+   :undoc-members:
+
+.. automodule:: rsgispy.cli.pyinfo
    :members:
    :undoc-members:
 

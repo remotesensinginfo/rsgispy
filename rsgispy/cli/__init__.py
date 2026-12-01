@@ -19,6 +19,7 @@ __all__ = [
     "filehash",
     "imginfo",
     "proj",
+    "pyinfo",
     "userpassfile",
     "vectools",
     "wgs84imgres",
