@@ -17,9 +17,6 @@ jobs:
   build:
 
     runs-on: ${{ matrix.os }}
-    # Python 3.15 is informational: its jobs run and report, but a failure
-    # does not fail the workflow (dependency wheels may lag behind).
-    continue-on-error: ${{ matrix.python-version == '3.15' }}
     defaults:
       run:
         shell: bash
@@ -27,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ["ubuntu-latest", "windows-latest", "macos-latest"]
-        python-version: ["3.12", "3.13", "3.14", "3.15"]
+        python-version: ["3.12", "3.13", "3.14"]
         extras: ["test", "all,test"]
 
     steps:
@@ -36,7 +33,6 @@ jobs:
       uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
-        allow-prereleases: true
     - name: Install system dependencies for optional packages (Linux)
       if: runner.os == 'Linux' && matrix.extras == 'all,test'
       run: |
