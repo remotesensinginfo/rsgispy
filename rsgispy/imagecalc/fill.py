@@ -1,7 +1,8 @@
 """
-The imagecalc.fill module provides spatial region filling utilities using
-``rasterio``, including k-nearest-neighbour filling (``scipy``) and
-balanced iterative region-growing filling (pure ``numpy``).
+The imagecalc.fill module provides spatial and feature-space region filling
+utilities using ``rasterio``, including spatial k-nearest-neighbour filling
+(``scipy``), external-DataFrame feature-space KNN filling and paired pixel
+sampling, and balanced iterative region-growing filling (pure ``numpy``).
 """
 
 from contextlib import ExitStack
@@ -13,12 +14,17 @@ import tempfile
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import pandas as pd
 import rasterio
 from rasterio.crs import CRS  # pylint: disable=no-name-in-module
 from rasterio.transform import Affine
 from rasterio.windows import Window
 
 import rsgispy
+from rsgispy.imagecalc._fill_external import (
+    _run_calc_fill_regions_external_knn,
+    _run_sample_knn_external_pixels,
+)
 from rsgispy.imageprocess import (
     IntersectionGrid,
     build_valid_mask,
@@ -46,6 +52,8 @@ except ImportError:
 
 __all__: List[str] = [
     "calc_fill_regions_knn",
+    "calc_fill_regions_external_knn",
+    "sample_knn_external_pixels",
     "region_growing_fill",
     "region_growing_fill_tiled",
 ]
@@ -248,6 +256,302 @@ def calc_fill_regions_knn(
                 out_arr = np.zeros((win_h, win_w), dtype=out_np_dtype)
 
             dst.write(out_arr, 1, window=out_win)
+
+
+def calc_fill_regions_external_knn(
+    input_img: Union[str, os.PathLike],
+    in_values_img: Union[str, os.PathLike],
+    output_img: Union[str, os.PathLike],
+    ref_df: Union[pd.DataFrame, str, os.PathLike],
+    fill_cols: Sequence[str],
+    dist_cols: Sequence[str],
+    in_fill_regions_img: Optional[Union[str, os.PathLike]] = None,
+    fill_region_val: Union[int, float] = 1,
+    fill_bands: Optional[Sequence[int]] = None,
+    dist_bands: Optional[Sequence[int]] = None,
+    k: int = 5,
+    summary: int = rsgispy.SUMTYPE_MEAN,
+    distance_weighted: bool = False,
+    normalise_dist: bool = False,
+    in_no_data: Optional[float] = None,
+    values_no_data: Optional[float] = None,
+    *,
+    gdalformat: str = "GTIFF",
+    datatype: Optional[int] = None,
+    no_data_val: Optional[float] = None,
+    calc_stats: bool = True,
+    use_pbar: bool = True,
+    creation_opts: Optional[Mapping[str, Any]] = None,
+) -> None:
+    """
+    Fill target regions or no-data gaps in a single- or multi-band raster
+    using k-nearest neighbours in feature space against an external
+    :class:`pandas.DataFrame` (or tabular file on disk).
+
+    Nearest neighbours are searched in the feature space defined by
+    ``dist_cols`` (matched against ``in_values_img``), and the corresponding
+    neighbour target values in ``fill_cols`` are summarised and written onto the
+    matching bands of ``output_img``. Pixels outside the fill target (and bands
+    not listed in ``fill_bands``) are copied unchanged from ``input_img``.
+
+    :param input_img: Path to the single- or multi-band input raster to fill.
+    :param in_values_img: Path to the raster providing predictor features for
+                          feature-space distance calculations (same CRS and
+                          grid resolution/alignment as ``input_img``).
+    :param output_img: Path to the output raster file.
+    :param ref_df: External :class:`pandas.DataFrame` or path to a table file
+                   readable by :func:`rsgispy.tools.tables.read_dataframe_table`.
+    :param fill_cols: Ordered column names in ``ref_df`` providing target values
+                      mapped 1-to-1 onto ``fill_bands`` (or all bands of
+                      ``input_img`` when ``fill_bands`` is ``None``).
+    :param dist_cols: Ordered column names in ``ref_df`` providing predictor
+                      features mapped 1-to-1 onto ``dist_bands`` (or all bands
+                      of ``in_values_img`` when ``dist_bands`` is ``None``).
+    :param in_fill_regions_img: Optional single-band mask raster where pixels
+                                equal to ``fill_region_val`` are filled. When
+                                ``None``, pixels that are invalid/no-data in any
+                                target band of ``input_img`` are filled.
+    :param fill_region_val: Pixel value in ``in_fill_regions_img`` marking
+                            regions to fill (Default = ``1``).
+    :param fill_bands: Optional 1-based band indices in ``input_img`` to fill
+                       (defaults to all bands in order).
+    :param dist_bands: Optional 1-based band indices in ``in_values_img``
+                       corresponding to ``dist_cols`` (defaults to all bands).
+    :param k: Number of nearest neighbours (Default = ``5``).
+    :param summary: Summary method ``rsgispy.SUMTYPE_*`` (``MEAN``, ``MEDIAN``,
+                    ``MODE``, ``MIN``, ``MAX``, ``SUM``, or ``RANGE``;
+                    Default = ``SUMTYPE_MEAN``).
+    :param distance_weighted: If ``True``, weight neighbour contributions by
+                              inverse feature distance (supported for
+                              ``SUMTYPE_MEAN`` and ``SUMTYPE_MODE``; exact
+                              zero-distance matches receive full weight;
+                              Default = ``False``).
+    :param normalise_dist: If ``True``, standardise each ``dist_cols`` feature
+                           to zero mean and unit variance using ``ref_df``
+                           statistics before building and querying the KD-tree
+                           (Default = ``False``).
+    :param in_no_data: Optional no-data override for ``input_img`` when
+                       ``in_fill_regions_img`` is ``None`` (defaults to
+                       ``input_img`` band nodata metadata).
+    :param values_no_data: Optional no-data override for ``in_values_img``
+                           (defaults to ``in_values_img`` band nodata metadata).
+    :param gdalformat: GDAL/rasterio output driver (Default = ``'GTIFF'``).
+    :param datatype: Optional ``rsgispy.TYPE_*`` output data type (defaults to
+                     ``input_img`` data type).
+    :param no_data_val: Optional output no-data value (defaults to ``input_img``
+                        no-data value when compatible with ``datatype``).
+    :param calc_stats: If ``True``, populate raster statistics and pyramids
+                       (Default = ``True``).
+    :param use_pbar: If ``True``, display a tqdm progress bar (Default = ``True``).
+    :param creation_opts: Optional mapping of GDAL creation options.
+
+    .. code:: python
+
+        import rsgispy
+        import rsgispy.imagecalc.fill as ic_fill
+
+        ref_df = ic_fill.sample_knn_external_pixels(
+            in_fill_img="target_s2.tif",
+            in_values_img="predictors_s1.tif",
+            sample_method="histogram",
+            n_samples=5000,
+        )
+        ic_fill.calc_fill_regions_external_knn(
+            input_img="target_s2.tif",
+            in_values_img="predictors_s1.tif",
+            output_img="target_s2_filled.tif",
+            ref_df=ref_df,
+            fill_cols=["Blue", "Green", "Red", "NIR"],
+            dist_cols=["VV", "VH"],
+            in_fill_regions_img="cloud_mask.tif",
+            fill_region_val=1,
+            k=5,
+            summary=rsgispy.SUMTYPE_MEAN,
+            distance_weighted=True,
+            normalise_dist=True,
+        )
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    rsgispy.check_optional_dep(
+        HAVE_SCIPY, "calc_fill_regions_external_knn", "scipy", "stats"
+    )
+    _run_calc_fill_regions_external_knn(
+        input_img=input_img,
+        in_values_img=in_values_img,
+        output_img=output_img,
+        ref_df=ref_df,
+        fill_cols=fill_cols,
+        dist_cols=dist_cols,
+        in_fill_regions_img=in_fill_regions_img,
+        fill_region_val=fill_region_val,
+        fill_bands=fill_bands,
+        dist_bands=dist_bands,
+        k=k,
+        summary=summary,
+        distance_weighted=distance_weighted,
+        normalise_dist=normalise_dist,
+        in_no_data=in_no_data,
+        values_no_data=values_no_data,
+        gdalformat=gdalformat,
+        datatype=datatype,
+        no_data_val=no_data_val,
+        calc_stats=calc_stats,
+        use_pbar=use_pbar,
+        creation_opts=creation_opts,
+        scipy_mod=scipy,
+        fill_mask_fn=_fill_mask_from_arr,
+    )
+
+
+def sample_knn_external_pixels(
+    in_fill_img: Union[str, os.PathLike],
+    in_values_img: Union[str, os.PathLike],
+    fill_bands: Optional[Sequence[int]] = None,
+    dist_bands: Optional[Sequence[int]] = None,
+    fill_cols: Optional[Sequence[str]] = None,
+    dist_cols: Optional[Sequence[str]] = None,
+    sample_method: str = "histogram",
+    n_samples: int = 10000,
+    samples_per_bin: Optional[int] = None,
+    pxl_n_sample: int = 10,
+    grid_step: Optional[Union[int, Tuple[int, int]]] = None,
+    hist_band: Optional[Union[int, str]] = None,
+    hist_weighting: str = "equal",
+    n_bins: Optional[int] = None,
+    bin_size: Optional[float] = None,
+    integer_bins: bool = False,
+    val_range: Optional[Tuple[float, float]] = None,
+    in_msk_img: Optional[Union[str, os.PathLike]] = None,
+    img_msk_val: int = 1,
+    fill_no_data: Optional[float] = None,
+    values_no_data: Optional[float] = None,
+    include_xy: bool = False,
+    rnd_seed: Optional[int] = 42,
+    out_file: Optional[Union[str, os.PathLike]] = None,
+    out_format: Optional[str] = None,
+    use_pbar: bool = True,
+) -> pd.DataFrame:
+    """
+    Stream paired target (``in_fill_img``) and predictor (``in_values_img``)
+    rasters and extract a :class:`pandas.DataFrame` of mutually valid pixel
+    samples suitable for :func:`calc_fill_regions_external_knn`.
+
+    Supported ``sample_method`` strategies:
+
+    * ``'histogram'`` (Default): Stratified histogram sampling on the target
+      values of ``hist_band`` (first band in ``fill_bands`` by default),
+      streaming in bounded memory with deterministic per-pixel hashing so
+      results are independent of block size. Supports ``'equal'`` (balanced
+      across non-empty bins via quota water-filling) or ``'proportional'``
+      bin allocation, fixed ``samples_per_bin``, ``n_bins``, ``bin_size``,
+      ``integer_bins=True`` for categorical bands, and Scott's rule when no
+      bin count/width is given.
+    * ``'random'``: Bounded-memory deterministic uniform random sample of
+      ``n_samples`` mutually valid pixels.
+    * ``'systematic'``: Every ``pxl_n_sample``-th mutually valid pixel across
+      streamed blocks.
+    * ``'grid'``: Mutually valid pixels on a regular spatial grid step
+      ``grid_step`` (integer or ``(step_x, step_y)`` tuple).
+    * ``'all'``: Every mutually valid pixel across the spatial intersection.
+
+    :param in_fill_img: Path to the raster containing target values to predict.
+    :param in_values_img: Path to the raster containing predictor distance
+                          features (same CRS and resolution as ``in_fill_img``).
+    :param fill_bands: Optional 1-based bands to sample from ``in_fill_img``
+                       (defaults to all bands).
+    :param dist_bands: Optional 1-based bands to sample from ``in_values_img``
+                       (defaults to all bands).
+    :param fill_cols: Optional column names for sampled target bands (defaults
+                      to band descriptions in ``in_fill_img`` or ``fill_b*``).
+    :param dist_cols: Optional column names for sampled predictor bands
+                      (defaults to band descriptions in ``in_values_img`` or
+                      ``dist_b*``, automatically disambiguated on collision).
+    :param sample_method: Sampling strategy: ``'histogram'``, ``'random'``,
+                          ``'systematic'``, ``'grid'``, or ``'all'``
+                          (Default = ``'histogram'``).
+    :param n_samples: Target total sample count for ``'histogram'`` (when
+                      ``samples_per_bin`` is ``None``) and ``'random'``, or
+                      used to derive default ``grid_step`` for ``'grid'``
+                      (Default = ``10000``).
+    :param samples_per_bin: Optional fixed maximum sample count per non-empty
+                            histogram bin (overrides ``n_samples`` when set).
+    :param pxl_n_sample: Stride across valid pixels for ``'systematic'``
+                         sampling (Default = ``10``).
+    :param grid_step: Integer or ``(step_x, step_y)`` pixel stride for
+                      ``'grid'`` sampling.
+    :param hist_band: 1-based band index into ``in_fill_img`` or column name in
+                      ``fill_cols`` used for histogram stratification
+                      (defaults to ``fill_bands[0]``).
+    :param hist_weighting: Histogram quota allocation mode when
+                           ``samples_per_bin`` is ``None``: ``'equal'``
+                           (balanced across bins, Default) or ``'proportional'``.
+    :param n_bins: Optional explicit number of equal-width histogram bins.
+    :param bin_size: Optional explicit histogram bin width.
+    :param integer_bins: If ``True``, construct one bin per integer value for
+                         categorical target rasters (Default = ``False``).
+    :param val_range: Optional ``(min_val, max_val)`` range restricting
+                      histogram bounds and sampled pixels.
+    :param in_msk_img: Optional mask raster (band 1 compared against
+                       ``img_msk_val``).
+    :param img_msk_val: Mask value identifying valid pixels (Default = ``1``).
+    :param fill_no_data: Optional no-data override for ``in_fill_img``.
+    :param values_no_data: Optional no-data override for ``in_values_img``.
+    :param include_xy: If ``True``, append pixel-centre ``x`` and ``y`` columns
+                       (Default = ``False``).
+    :param rnd_seed: Optional random seed for deterministic selection
+                     (Default = ``42``).
+    :param out_file: Optional file path to save the DataFrame via
+                     :func:`rsgispy.tools.tables.write_dataframe_table`.
+    :param out_format: Optional explicit format name passed to
+                       :func:`rsgispy.tools.tables.write_dataframe_table`.
+    :param use_pbar: If ``True``, display tqdm progress bars (Default = ``True``).
+    :return: :class:`pandas.DataFrame` with columns ordered as
+             ``[*fill_cols, *dist_cols]`` (plus ``['x', 'y']`` if
+             ``include_xy=True``).
+
+    .. code:: python
+
+        import rsgispy.imagecalc.fill as ic_fill
+
+        ref_df = ic_fill.sample_knn_external_pixels(
+            in_fill_img="target.tif",
+            in_values_img="predictors.tif",
+            sample_method="histogram",
+            n_samples=5000,
+            n_bins=20,
+            hist_weighting="equal",
+            out_file="knn_samples.parquet",
+        )
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    return _run_sample_knn_external_pixels(
+        in_fill_img=in_fill_img,
+        in_values_img=in_values_img,
+        fill_bands=fill_bands,
+        dist_bands=dist_bands,
+        fill_cols=fill_cols,
+        dist_cols=dist_cols,
+        sample_method=sample_method,
+        n_samples=n_samples,
+        samples_per_bin=samples_per_bin,
+        pxl_n_sample=pxl_n_sample,
+        grid_step=grid_step,
+        hist_band=hist_band,
+        hist_weighting=hist_weighting,
+        n_bins=n_bins,
+        bin_size=bin_size,
+        integer_bins=integer_bins,
+        val_range=val_range,
+        in_msk_img=in_msk_img,
+        img_msk_val=img_msk_val,
+        fill_no_data=fill_no_data,
+        values_no_data=values_no_data,
+        include_xy=include_xy,
+        rnd_seed=rnd_seed,
+        out_file=out_file,
+        out_format=out_format,
+        use_pbar=use_pbar,
+    )
 
 
 def _valid_seed_mask(
