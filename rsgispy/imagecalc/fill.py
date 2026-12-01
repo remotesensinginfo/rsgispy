@@ -22,11 +22,13 @@ from rasterio.windows import Window
 
 import rsgispy
 from rsgispy.imagecalc._fill_external import (
+    _build_calc_fill_regions_external_knn_node,
     _run_calc_fill_regions_external_knn,
     _run_sample_knn_external_pixels,
 )
 from rsgispy.imageprocess import (
     IntersectionGrid,
+    TileNode,
     build_valid_mask,
     cast_result_block,
     compute_spatial_intersection,
@@ -53,6 +55,7 @@ except ImportError:
 __all__: List[str] = [
     "calc_fill_regions_knn",
     "calc_fill_regions_external_knn",
+    "calc_fill_regions_external_knn_node",
     "sample_knn_external_pixels",
     "region_growing_fill",
     "region_growing_fill_tiled",
@@ -398,6 +401,157 @@ def calc_fill_regions_external_knn(
         calc_stats=calc_stats,
         use_pbar=use_pbar,
         creation_opts=creation_opts,
+        scipy_mod=scipy,
+        fill_mask_fn=_fill_mask_from_arr,
+    )
+
+
+def calc_fill_regions_external_knn_node(
+    source: TileNode,
+    values_source: TileNode,
+    ref_df: Union[pd.DataFrame, str, os.PathLike],
+    fill_cols: Sequence[str],
+    dist_cols: Sequence[str],
+    fill_regions_source: Optional[TileNode] = None,
+    fill_region_val: Union[int, float] = 1,
+    fill_bands: Optional[Sequence[int]] = None,
+    dist_bands: Optional[Sequence[int]] = None,
+    k: int = 5,
+    summary: int = rsgispy.SUMTYPE_MEAN,
+    distance_weighted: bool = False,
+    normalise_dist: bool = False,
+    in_no_data: Optional[float] = None,
+    values_no_data: Optional[float] = None,
+    *,
+    out_dtype: Optional[Any] = None,
+    no_data_val: Optional[float] = None,
+    name: Optional[str] = None,
+) -> TileNode:
+    """
+    Tile-graph node of :func:`calc_fill_regions_external_knn`: fill target
+    regions or no-data gaps in ``source`` using k-nearest neighbours in
+    feature space against ``ref_df`` (matched against ``values_source``),
+    for chaining in-memory inside a :class:`~rsgispy.imageprocess.TileGraph`
+    without intermediate raster files.
+
+    The KD-tree is constructed once when the node is created and shared safely
+    across streamed tiles (including parallel ``n_jobs > 1`` execution).
+    Unfilled pixels and bands not listed in ``fill_bands`` are preserved from
+    ``source``.
+
+    :param source: Upstream :class:`~rsgispy.imageprocess.TileNode` providing
+                   the single- or multi-band target raster to fill.
+    :param values_source: Upstream :class:`~rsgispy.imageprocess.TileNode`
+                          providing predictor features for distance lookup.
+    :param ref_df: External :class:`pandas.DataFrame` or path to a table file
+                   readable by :func:`rsgispy.tools.tables.read_dataframe_table`.
+    :param fill_cols: Ordered column names in ``ref_df`` providing target values
+                      mapped 1-to-1 onto ``fill_bands`` (or all bands of
+                      ``source`` when ``fill_bands`` is ``None``).
+    :param dist_cols: Ordered column names in ``ref_df`` providing predictor
+                      features mapped 1-to-1 onto ``dist_bands`` (or all bands
+                      of ``values_source`` when ``dist_bands`` is ``None``).
+    :param fill_regions_source: Optional single-band upstream
+                                :class:`~rsgispy.imageprocess.TileNode` whose
+                                band 1 equals ``fill_region_val`` at pixels to
+                                fill. When ``None``, pixels that are
+                                invalid/no-data in any target band of
+                                ``source`` are filled.
+    :param fill_region_val: Pixel value in ``fill_regions_source`` marking
+                            regions to fill (Default = ``1``).
+    :param fill_bands: Optional 1-based band indices in ``source`` to fill
+                       (defaults to all bands in order).
+    :param dist_bands: Optional 1-based band indices in ``values_source``
+                       corresponding to ``dist_cols`` (defaults to all bands).
+    :param k: Number of nearest neighbours (Default = ``5``).
+    :param summary: Summary method ``rsgispy.SUMTYPE_*`` (``MEAN``, ``MEDIAN``,
+                    ``MODE``, ``MIN``, ``MAX``, ``SUM``, or ``RANGE``;
+                    Default = ``SUMTYPE_MEAN``).
+    :param distance_weighted: If ``True``, weight neighbour contributions by
+                              inverse feature distance (supported for
+                              ``SUMTYPE_MEAN`` and ``SUMTYPE_MODE``;
+                              Default = ``False``).
+    :param normalise_dist: If ``True``, standardise each ``dist_cols`` feature
+                           to zero mean and unit variance using ``ref_df``
+                           statistics before building and querying the KD-tree
+                           (Default = ``False``).
+    :param in_no_data: Optional no-data override for ``source`` when
+                       ``fill_regions_source`` is ``None`` (defaults to
+                       ``source`` metadata nodata).
+    :param values_no_data: Optional no-data override for ``values_source``
+                           (defaults to ``values_source`` metadata nodata).
+    :param out_dtype: Optional output NumPy dtype, dtype string, or
+                      ``rsgispy.TYPE_*`` constant (defaults to ``source``
+                      metadata dtype, or ``float64`` if unknown).
+    :param no_data_val: Optional output no-data value (defaults to ``source``
+                        no-data value when compatible with ``out_dtype``).
+    :param name: Optional node name (Default =
+                 ``'calc_fill_regions_external_knn'``).
+    :return: :class:`~rsgispy.imageprocess.TileNode`.
+
+    .. code:: python
+
+        import rsgispy
+        import rsgispy.imagecalc.fill as ic_fill
+        from rsgispy.imageprocess import (
+            BandMathOp,
+            DiskSink,
+            RasterSource,
+            SelectBands,
+            TileGraph,
+        )
+
+        ref_df = ic_fill.sample_knn_external_pixels(
+            in_fill_img="target_s2.tif",
+            in_values_img="predictors_s1.tif",
+            sample_method="histogram",
+            n_samples=5000,
+        )
+        src = RasterSource("target_s2.tif")
+        s1 = RasterSource("predictors_s1.tif")
+        filled = ic_fill.calc_fill_regions_external_knn_node(
+            source=src,
+            values_source=s1,
+            ref_df=ref_df,
+            fill_cols=["Blue", "Green", "Red", "NIR"],
+            dist_cols=["VV", "VH"],
+            k=5,
+            summary=rsgispy.SUMTYPE_MEAN,
+            distance_weighted=True,
+            normalise_dist=True,
+        )
+        red = SelectBands(filled, [3])
+        nir = SelectBands(filled, [4])
+        ndvi = BandMathOp(
+            {"red": red, "nir": nir},
+            "(nir - red) / (nir + red)",
+            nodata=-9999.0,
+        )
+        TileGraph(DiskSink(ndvi, "ndvi_filled.tif", datatype=rsgispy.TYPE_32FLOAT)).run()
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    rsgispy.check_optional_dep(
+        HAVE_SCIPY, "calc_fill_regions_external_knn_node", "scipy", "stats"
+    )
+    return _build_calc_fill_regions_external_knn_node(
+        source=source,
+        values_source=values_source,
+        ref_df=ref_df,
+        fill_cols=fill_cols,
+        dist_cols=dist_cols,
+        fill_regions_source=fill_regions_source,
+        fill_region_val=fill_region_val,
+        fill_bands=fill_bands,
+        dist_bands=dist_bands,
+        k=k,
+        summary=summary,
+        distance_weighted=distance_weighted,
+        normalise_dist=normalise_dist,
+        in_no_data=in_no_data,
+        values_no_data=values_no_data,
+        out_dtype=out_dtype,
+        no_data_val=no_data_val,
+        name=name,
         scipy_mod=scipy,
         fill_mask_fn=_fill_mask_from_arr,
     )

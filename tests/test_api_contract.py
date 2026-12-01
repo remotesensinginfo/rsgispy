@@ -409,6 +409,15 @@ IN_ALL_CASES = (
     ]
     + [(_SDM, name) for name in SDM_PUBLIC_HELPERS]
     + [
+        ("rsgispy.imagecalc.fill", name)
+        for name in (
+            "calc_fill_regions_knn",
+            "calc_fill_regions_external_knn",
+            "calc_fill_regions_external_knn_node",
+            "sample_knn_external_pixels",
+        )
+    ]
+    + [
         (f"rsgispy.cli.{mod}", name)
         for mod in CLI_MODULES
         for name in (f"build_{mod}_parser", "main", "cli_main")
