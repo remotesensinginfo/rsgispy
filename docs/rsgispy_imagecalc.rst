@@ -247,7 +247,10 @@ result):
 * :mod:`~rsgispy.imagecalc.encoding`: ``recode_int_raster_node``,
   ``one_hot_category_encoding_node`` (categories given);
 * :mod:`~rsgispy.imagecalc.percentiles`: ``calc_imgs_pxl_percentiles_node``,
-  ``calc_img_band_pxl_percentiles_node`` (N inputs, e.g. dates).
+  ``calc_img_band_pxl_percentiles_node`` (N inputs, e.g. dates);
+* :mod:`~rsgispy.imagecalc.fill`: ``calc_fill_regions_external_knn_node``
+  (feature-space KNN fill against an external DataFrame; see
+  :doc:`imagecalc/fill`).
 
 .. code-block:: python
 
