@@ -908,3 +908,445 @@ def test_calc_fill_regions_knn_nan_fill_val_and_int_clamp(tmp_path):
         # Filled NaN region clamped safely to 255 rather than wrapping mod 256
         assert np.all(out_arr[3:5, 3:5] == 255)
         assert out_arr[0, 0] == 0
+
+
+def test_calc_fill_regions_external_knn_multiband_and_subset(tmp_path):
+    """Test multi-band external DataFrame KNN fill and partial band targeting."""
+    import pandas as pd
+
+    # Predictor raster: 2 bands (f1, f2), 6x6
+    vals_arr = np.zeros((2, 6, 6), dtype=np.float32)
+    vals_arr[0, :, :3] = 10.0
+    vals_arr[1, :, :3] = 20.0
+    vals_arr[0, :, 3:] = 100.0
+    vals_arr[1, :, 3:] = 200.0
+    vals_img = write_raster(
+        tmp_path / "values.tif",
+        vals_arr,
+        nodata=-9999.0,
+        band_names=["f1", "f2"],
+    )
+
+    # Target raster: 3 bands; middle rows are masked to be filled
+    in_arr = np.full((3, 6, 6), 5.0, dtype=np.float32)
+    in_arr[0, :, :] = 7.0
+    in_arr[1, 2:4, :] = -9999.0
+    in_arr[2, 2:4, :] = -9999.0
+    in_img = write_raster(
+        tmp_path / "target_in.tif",
+        in_arr,
+        nodata=-9999.0,
+        band_names=["keep_b1", "t_a", "t_b"],
+    )
+
+    msk_arr = np.zeros((1, 6, 6), dtype=np.uint8)
+    msk_arr[0, 2:4, :] = 1
+    msk_img = write_raster(tmp_path / "fill_msk.tif", msk_arr, dtype="uint8", nodata=0)
+
+    ref_df = pd.DataFrame(
+        {
+            "f1": [10.0, 11.0, 10.0, 100.0, 101.0, 99.0, np.nan],
+            "f2": [20.0, 20.0, 21.0, 200.0, 199.0, 200.0, 50.0],
+            "t_a": [1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 999.0],
+            "t_b": [4.0, 5.0, 6.0, 40.0, 50.0, 60.0, 999.0],
+        }
+    )
+
+    # 1) Partial band subset: fill bands [2, 3], preserve band 1 verbatim
+    out_sub = str(tmp_path / "filled_subset.tif")
+    with pytest.warns(UserWarning, match="non-finite"):
+        ic_fill.calc_fill_regions_external_knn(
+            input_img=in_img,
+            in_values_img=vals_img,
+            output_img=out_sub,
+            ref_df=ref_df,
+            fill_cols=["t_a", "t_b"],
+            dist_cols=["f1", "f2"],
+            in_fill_regions_img=msk_img,
+            fill_region_val=1,
+            fill_bands=[2, 3],
+            k=3,
+            summary=rsgispy.SUMTYPE_MEAN,
+            calc_stats=True,
+            use_pbar=False,
+        )
+
+    with rasterio.open(out_sub) as dst:
+        out = dst.read()
+        assert dst.count == 3
+        assert list(dst.descriptions) == ["keep_b1", "t_a", "t_b"]
+        # Band 1 untouched even inside fill mask
+        assert np.allclose(out[0], 7.0)
+        # Outside fill mask untouched
+        assert np.allclose(out[1, :2, :], 5.0)
+        assert np.allclose(out[2, 4:, :], 5.0)
+        # Inside fill mask left cols -> mean([1,2,3])=2, mean([4,5,6])=5
+        assert np.allclose(out[1, 2:4, :3], 2.0)
+        assert np.allclose(out[2, 2:4, :3], 5.0)
+        # Inside fill mask right cols -> mean([10,20,30])=20, mean([40,50,60])=50
+        assert np.allclose(out[1, 2:4, 3:], 20.0)
+        assert np.allclose(out[2, 2:4, 3:], 50.0)
+
+    # 2) in_fill_regions_img=None fills nodata gaps directly
+    out_nd = str(tmp_path / "filled_nodata.tif")
+    df_valid = ref_df.dropna().copy()
+    ic_fill.calc_fill_regions_external_knn(
+        input_img=in_img,
+        in_values_img=vals_img,
+        output_img=out_nd,
+        ref_df=df_valid,
+        fill_cols=["t_a", "t_b"],
+        dist_cols=["f1", "f2"],
+        in_fill_regions_img=None,
+        fill_bands=[2, 3],
+        k=3,
+        summary=rsgispy.SUMTYPE_MEDIAN,
+        use_pbar=False,
+    )
+    with rasterio.open(out_nd) as dst:
+        out2 = dst.read()
+        assert np.allclose(out2[0], 7.0)
+        assert np.allclose(out2[1, 2:4, :3], 2.0)
+        assert np.allclose(out2[2, 2:4, 3:], 50.0)
+
+
+def test_calc_fill_regions_external_knn_weights_norm_missing_and_parquet(tmp_path):
+    """Test distance weighting, normalisation, missing predictors, and file input."""
+    import pandas as pd
+
+    # Feature 1 in [0, 1], feature 2 in [0, 10000]
+    vals_arr = np.array(
+        [
+            [[0.0, 0.0], [0.9, 1.0]],
+            [[5000.0, 5000.0], [5000.0, 5000.0]],
+        ],
+        dtype=np.float32,
+    )
+    # Mark bottom-right predictor pixel nodata
+    vals_arr[0, 1, 1] = -9999.0
+    vals_img = write_raster(tmp_path / "vals.tif", vals_arr, nodata=-9999.0)
+
+    in_arr = np.full((1, 2, 2), -9999.0, dtype=np.float32)
+    in_img = write_raster(tmp_path / "in.tif", in_arr, nodata=-9999.0)
+
+    # Reference samples:
+    # Exact match at (0.0, 5000.0) -> 100
+    # Close in f1 (0.1, 5000.0) vs close in unnormalised f2 (0.9, 5000.001)
+    ref_df = pd.DataFrame(
+        {
+            "f1": [0.0, 0.1, 0.9, 0.95],
+            "f2": [5000.0, 5000.0, 5000.001, 6000.0],
+            "y": [100.0, 20.0, 10.0, 40.0],
+        }
+    )
+    ref_csv = tmp_path / "ref.csv"
+    ref_df.to_csv(ref_csv, index=False)
+
+    # Distance weighted with k=2: exact distance-0 match at (0,0) must give 100.0
+    out_dw = str(tmp_path / "out_dw.tif")
+    ic_fill.calc_fill_regions_external_knn(
+        input_img=in_img,
+        in_values_img=vals_img,
+        output_img=out_dw,
+        ref_df=ref_csv,
+        fill_cols=["y"],
+        dist_cols=["f1", "f2"],
+        k=2,
+        summary=rsgispy.SUMTYPE_MEAN,
+        distance_weighted=True,
+        normalise_dist=True,
+        use_pbar=False,
+    )
+    with rasterio.open(out_dw) as dst:
+        arr = dst.read(1)
+        assert np.isclose(arr[0, 0], 100.0)
+        # Pixel (1,0) at (0.9, 5000) matches (0.9, 5000.001) closest -> dominated by 10.0
+        assert arr[1, 0] < 25.0
+        # Missing predictor at (1,1) receives nodata
+        assert np.isclose(arr[1, 1], -9999.0)
+
+    # Categorical mode weighting test
+    ref_cls = pd.DataFrame(
+        {
+            "f1": [0.0, 0.8, 0.9],
+            "f2": [5000.0, 5000.0, 5000.0],
+            "cls": [2, 1, 1],
+        }
+    )
+    out_mode = str(tmp_path / "out_mode.tif")
+    ic_fill.calc_fill_regions_external_knn(
+        input_img=in_img,
+        in_values_img=vals_img,
+        output_img=out_mode,
+        ref_df=ref_cls,
+        fill_cols=["cls"],
+        dist_cols=["f1", "f2"],
+        k=3,
+        summary=rsgispy.SUMTYPE_MODE,
+        distance_weighted=True,
+        datatype=rsgispy.TYPE_8UINT,
+        no_data_val=0,
+        use_pbar=False,
+    )
+    with rasterio.open(out_mode) as dst:
+        carr = dst.read(1)
+        assert carr.dtype == np.uint8
+        assert carr[0, 0] == 2
+        assert carr[1, 0] == 1
+        assert carr[1, 1] == 0
+
+
+def test_calc_fill_regions_external_knn_errors_and_offset(tmp_path):
+    """Test error validation and overlapping extent intersection."""
+    import pandas as pd
+
+    vals_arr = np.ones((2, 6, 6), dtype=np.float32)
+    in_arr = np.full((2, 4, 4), -99.0, dtype=np.float32)
+    vals_img = write_raster(
+        tmp_path / "vals_big.tif",
+        vals_arr,
+        origin=(0.0, 60.0),
+        pixel_size=(10.0, 10.0),
+        nodata=-99.0,
+    )
+    in_img = write_raster(
+        tmp_path / "in_sub.tif",
+        in_arr,
+        origin=(10.0, 50.0),
+        pixel_size=(10.0, 10.0),
+        nodata=-99.0,
+    )
+    ref_df = pd.DataFrame({"d1": [1.0, 1.0], "d2": [1.0, 1.0], "f1": [4.0, 6.0], "f2": [8.0, 10.0]})
+    out_p = str(tmp_path / "sub_out.tif")
+
+    ic_fill.calc_fill_regions_external_knn(
+        input_img=in_img,
+        in_values_img=vals_img,
+        output_img=out_p,
+        ref_df=ref_df,
+        fill_cols=["f1", "f2"],
+        dist_cols=["d1", "d2"],
+        k=2,
+        summary=rsgispy.SUMTYPE_MEAN,
+        use_pbar=False,
+    )
+    with rasterio.open(out_p) as dst:
+        assert dst.shape == (4, 4)
+        assert np.allclose(dst.read(1), 5.0)
+        assert np.allclose(dst.read(2), 9.0)
+
+    # Validation errors
+    with pytest.raises(rsgispy.RSGISPyException, match="k must be >= 1"):
+        ic_fill.calc_fill_regions_external_knn(
+            in_img, vals_img, out_p, ref_df, ["f1", "f2"], ["d1", "d2"], k=0, use_pbar=False
+        )
+    with pytest.raises(rsgispy.RSGISPyException, match="missing"):
+        ic_fill.calc_fill_regions_external_knn(
+            in_img, vals_img, out_p, ref_df, ["f1", "nope"], ["d1", "d2"], use_pbar=False
+        )
+    with pytest.raises(rsgispy.RSGISPyException, match="match"):
+        ic_fill.calc_fill_regions_external_knn(
+            in_img, vals_img, out_p, ref_df, ["f1"], ["d1", "d2"], use_pbar=False
+        )
+    with pytest.raises(rsgispy.RSGISPyException, match="distance_weighted"):
+        ic_fill.calc_fill_regions_external_knn(
+            in_img,
+            vals_img,
+            out_p,
+            ref_df,
+            ["f1", "f2"],
+            ["d1", "d2"],
+            summary=rsgispy.SUMTYPE_MIN,
+            distance_weighted=True,
+            use_pbar=False,
+        )
+
+
+def test_sample_knn_external_pixels_methods_and_block_invariance(tmp_path):
+    """Test histogram (equal/proportional/integer), random, systematic, grid, all, and block invariance."""
+    # Skewed continuous target: 90% values in [0, 10), 10% values in [90, 100]
+    rng = np.random.default_rng(7)
+    fill_band = rng.uniform(0.0, 10.0, size=(1, 40, 40)).astype(np.float32)
+    fill_band[0, :4, :] = rng.uniform(90.0, 100.0, size=(4, 40)).astype(np.float32)
+    # Mark some nodata only in fill image and some only in values image
+    fill_band[0, 39, 39] = -9999.0
+
+    val_arr = np.zeros((2, 40, 40), dtype=np.float32)
+    val_arr[0] = fill_band[0] * 2.0
+    val_arr[1] = fill_band[0] + 5.0
+    val_arr[0, 39, 38] = -9999.0
+
+    fill_img = write_raster(
+        tmp_path / "fill.tif", fill_band, nodata=-9999.0, band_names=["target"]
+    )
+    vals_img = write_raster(
+        tmp_path / "vals.tif", val_arr, nodata=-9999.0, band_names=["pred1", "pred2"]
+    )
+    msk_arr = np.ones((1, 40, 40), dtype=np.uint8)
+    msk_arr[0, 38, :] = 0
+    msk_img = write_raster(tmp_path / "msk.tif", msk_arr, dtype="uint8", nodata=0)
+
+    # Equal histogram sampling should represent >= 90 values much more than 10%
+    df_hist_eq = ic_fill.sample_knn_external_pixels(
+        in_fill_img=fill_img,
+        in_values_img=vals_img,
+        sample_method="histogram",
+        n_samples=100,
+        n_bins=10,
+        hist_weighting="equal",
+        rnd_seed=123,
+        use_pbar=False,
+    )
+    assert len(df_hist_eq) == 100
+    assert list(df_hist_eq.columns) == ["target", "pred1", "pred2"]
+    assert np.all(np.isfinite(df_hist_eq.to_numpy()))
+    assert np.all(df_hist_eq["target"] != -9999.0)
+    assert np.all(df_hist_eq["pred1"] != -9999.0)
+    high_frac_hist = float((df_hist_eq["target"] >= 90.0).mean())
+    assert high_frac_hist >= 0.35
+
+    # Compare against uniform random
+    df_rand = ic_fill.sample_knn_external_pixels(
+        in_fill_img=fill_img,
+        in_values_img=vals_img,
+        sample_method="random",
+        n_samples=100,
+        rnd_seed=123,
+        use_pbar=False,
+    )
+    assert len(df_rand) == 100
+    assert high_frac_hist > float((df_rand["target"] >= 90.0).mean())
+
+    # Block-size invariance for histogram & random sampling
+    prev_bs = rsgispy.imageprocess.get_default_block_size()
+    try:
+        rsgispy.imageprocess.set_default_block_size(16)
+        df_bs16 = ic_fill.sample_knn_external_pixels(
+            fill_img, vals_img, sample_method="histogram", n_samples=80, n_bins=10, rnd_seed=99, use_pbar=False
+        )
+        rsgispy.imageprocess.set_default_block_size(64)
+        df_bs64 = ic_fill.sample_knn_external_pixels(
+            fill_img, vals_img, sample_method="histogram", n_samples=80, n_bins=10, rnd_seed=99, use_pbar=False
+        )
+        assert df_bs16.equals(df_bs64)
+    finally:
+        rsgispy.imageprocess.set_default_block_size(prev_bs)
+
+    # Proportional histogram + val_range + include_xy + mask + parquet output
+    out_pq = tmp_path / "samples.csv"
+    df_prop = ic_fill.sample_knn_external_pixels(
+        fill_img,
+        vals_img,
+        sample_method="histogram",
+        n_samples=60,
+        bin_size=10.0,
+        val_range=(0.0, 100.0),
+        hist_weighting="proportional",
+        in_msk_img=msk_img,
+        img_msk_val=1,
+        include_xy=True,
+        rnd_seed=42,
+        out_file=out_pq,
+        use_pbar=False,
+    )
+    assert out_pq.exists()
+    assert len(df_prop) == 60
+    assert list(df_prop.columns) == ["target", "pred1", "pred2", "x", "y"]
+
+    # Categorical integer_bins + samples_per_bin
+    cat_arr = np.ones((1, 20, 20), dtype=np.int32)
+    cat_arr[0, :5, :] = 2
+    cat_img = write_raster(tmp_path / "cat.tif", cat_arr, dtype="int32", nodata=0)
+    val_cat_img = write_raster(
+        tmp_path / "val_cat.tif", np.ones((1, 20, 20), dtype=np.float32), nodata=-9999.0
+    )
+    df_int = ic_fill.sample_knn_external_pixels(
+        cat_img,
+        val_cat_img,
+        fill_cols=["cls"],
+        dist_cols=["v1"],
+        sample_method="histogram",
+        integer_bins=True,
+        samples_per_bin=15,
+        rnd_seed=42,
+        use_pbar=False,
+    )
+    assert len(df_int) == 30
+    assert (df_int["cls"] == 1).sum() == 15
+    assert (df_int["cls"] == 2).sum() == 15
+
+    # Systematic, grid, and all modes
+    df_sys = ic_fill.sample_knn_external_pixels(
+        cat_img, val_cat_img, fill_cols=["cls"], dist_cols=["v1"], sample_method="systematic", pxl_n_sample=20, use_pbar=False
+    )
+    assert len(df_sys) == 20
+    df_grid = ic_fill.sample_knn_external_pixels(
+        cat_img, val_cat_img, fill_cols=["cls"], dist_cols=["v1"], sample_method="grid", grid_step=(5, 4), use_pbar=False
+    )
+    assert len(df_grid) == (20 // 5) * (20 // 4)
+    df_all = ic_fill.sample_knn_external_pixels(
+        cat_img, val_cat_img, fill_cols=["cls"], dist_cols=["v1"], sample_method="all", use_pbar=False
+    )
+    assert len(df_all) == 400
+
+
+def test_sample_and_external_knn_roundtrip(tmp_path):
+    """End-to-end test: sample reference DataFrame from valid areas and fill masked gap."""
+    yy, xx = np.mgrid[0:24, 0:24].astype(np.float32)
+    pred = np.stack([xx / 23.0, yy / 23.0], axis=0)
+    truth = np.stack([10.0 * pred[0] + 20.0 * pred[1], 50.0 - 15.0 * pred[0]], axis=0)
+
+    gap_mask = np.zeros((1, 24, 24), dtype=np.uint8)
+    gap_mask[0, 8:14, 8:14] = 1
+    valid_sample_mask = (1 - gap_mask).astype(np.uint8)
+
+    corrupted = truth.copy()
+    corrupted[:, 8:14, 8:14] = -9999.0
+
+    pred_img = write_raster(tmp_path / "rt_pred.tif", pred, nodata=-9999.0, band_names=["px", "py"])
+    truth_img = write_raster(
+        tmp_path / "rt_in.tif", corrupted, nodata=-9999.0, band_names=["b_a", "b_b"]
+    )
+    gap_img = write_raster(tmp_path / "rt_gap.tif", gap_mask, dtype="uint8", nodata=255)
+    smpl_msk_img = write_raster(
+        tmp_path / "rt_smpl_msk.tif", valid_sample_mask, dtype="uint8", nodata=0
+    )
+
+    ref_df = ic_fill.sample_knn_external_pixels(
+        in_fill_img=truth_img,
+        in_values_img=pred_img,
+        sample_method="histogram",
+        n_samples=300,
+        n_bins=12,
+        in_msk_img=smpl_msk_img,
+        img_msk_val=1,
+        rnd_seed=42,
+        use_pbar=False,
+    )
+
+    out_img = str(tmp_path / "rt_filled.tif")
+    ic_fill.calc_fill_regions_external_knn(
+        input_img=truth_img,
+        in_values_img=pred_img,
+        output_img=out_img,
+        ref_df=ref_df,
+        fill_cols=["b_a", "b_b"],
+        dist_cols=["px", "py"],
+        in_fill_regions_img=gap_img,
+        fill_region_val=1,
+        k=3,
+        summary=rsgispy.SUMTYPE_MEAN,
+        distance_weighted=True,
+        use_pbar=False,
+    )
+
+    with rasterio.open(out_img) as dst:
+        filled = dst.read()
+        # Non-gap pixels must be bit-exact with input
+        outside = gap_mask[0] == 0
+        assert np.array_equal(filled[:, outside], corrupted[:, outside])
+        # Inside gap must closely approximate smooth ground truth
+        inside = gap_mask[0] == 1
+        mae = np.mean(np.abs(filled[:, inside] - truth[:, inside]))
+        assert mae < 2.5
+

@@ -138,6 +138,7 @@ GTIFF_DEFAULT_FUNCS = [
     "rsgispy.imagecalc.distance:calc_dist_to_img_vals_tiled",
     "rsgispy.imagecalc.distance:buffer_img_pxl_vals",
     "rsgispy.imagecalc.fill:calc_fill_regions_knn",
+    "rsgispy.imagecalc.fill:calc_fill_regions_external_knn",
     "rsgispy.imagecalc.fill:region_growing_fill",
     "rsgispy.imagecalc.fill:region_growing_fill_tiled",
     "rsgispy.imagecalc.leastcostpath:perform_least_cost_path_calc",
