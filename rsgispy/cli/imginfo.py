@@ -652,7 +652,17 @@ def build_imginfo_parser() -> argparse.ArgumentParser:
             "(format, grid, pixel size, extent, CRS, overviews, and per-band table)."
         ),
     )
-    add_input_files_arg(parser, "Input raster image path(s) or glob pattern(s).")
+    parser.add_argument(
+        "inputs",
+        nargs="*",
+        metavar="PATH_OR_GLOB",
+        help="Input raster image path(s) or glob pattern(s).",
+    )
+    add_input_files_arg(
+        parser,
+        "Input raster image path(s) or glob pattern(s) (alternative to positional input).",
+        required=False,
+    )
     parser.add_argument(
         "--wkt",
         action="store_true",
@@ -692,7 +702,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_imginfo_parser()
     args = parser.parse_args(argv)
 
-    imgs = resolve_input_files(args.input, natural_sort=True)
+    raw_inputs = [*(args.inputs or []), *(args.input or [])]
+    if not raw_inputs:
+        parser.error(
+            "at least one input image path or glob is required "
+            "(positional PATH_OR_GLOB or -i/--input)"
+        )
+
+    imgs = resolve_input_files(raw_inputs, natural_sort=True)
     infos = [collect_img_info(img, calc_stats=args.calc_stats) for img in imgs]
 
     if args.json:

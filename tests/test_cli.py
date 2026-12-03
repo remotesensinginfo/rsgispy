@@ -210,6 +210,45 @@ class TestImgInfoCLI:
         assert len(data["bands"]) == 2
         assert data["bands"][0]["stats"]["min"] is not None
 
+    def test_imginfo_positional_matches_input_flag(self, tmp_path, capsys):
+        """Positional image arguments match -i/--input for text and JSON output."""
+        img1 = _make_geotiff(tmp_path / "a.tif", count=1, descriptions=["B1"])
+        img2 = _make_geotiff(tmp_path / "b.tif", count=1, descriptions=["B2"])
+
+        assert imginfo.main(["-i", img1]) == 0
+        expected_txt = capsys.readouterr().out
+        assert imginfo.main([img1]) == 0
+        assert capsys.readouterr().out == expected_txt
+
+        assert imginfo.main(["-i", img1, "--json", "--calc-stats"]) == 0
+        expected_json = json.loads(capsys.readouterr().out)
+        assert imginfo.main([img1, "--json", "--calc-stats"]) == 0
+        assert json.loads(capsys.readouterr().out) == expected_json
+        assert imginfo.main(["--json", "--calc-stats", img1]) == 0
+        assert json.loads(capsys.readouterr().out) == expected_json
+
+        # Multiple positional files and glob pattern
+        assert imginfo.main([img1, img2, "--json"]) == 0
+        multi_pos = json.loads(capsys.readouterr().out)
+        assert imginfo.main(["-i", img1, img2, "--json"]) == 0
+        multi_flag = json.loads(capsys.readouterr().out)
+        assert multi_pos == multi_flag
+        assert len(multi_pos) == 2
+
+        assert imginfo.main([str(tmp_path / "*.tif"), "--json"]) == 0
+        assert len(json.loads(capsys.readouterr().out)) == 2
+
+        # Combining positional and -i/--input
+        assert imginfo.main([img1, "-i", img2, "--json"]) == 0
+        assert len(json.loads(capsys.readouterr().out)) == 2
+
+    def test_imginfo_missing_inputs_errors(self, capsys):
+        """Invoking rsgisimginfo with no input files exits with usage error."""
+        with pytest.raises(SystemExit) as exc_info:
+            imginfo.main([])
+        assert exc_info.value.code == 2
+        assert "PATH_OR_GLOB" in capsys.readouterr().err
+
 
 class TestCalcImgStatsCLI:
     """Tests for rsgiscalcimgstats CLI."""

@@ -50,7 +50,8 @@ Available Command-Line Tools
      - Compute MD5, SHA, SHA3, or BLAKE2 cryptographic file hashes.
    * - ``rsgisimginfo``
      - Display complete, compact raster metadata (format, grid, pixel size,
-       extent, CRS, overviews, and per-band summary table) in a single open.
+       extent, CRS, overviews, and per-band summary table) in a single open;
+       accepts positional paths/globs or ``-i`` / ``--input``.
    * - ``rsgisproj``
      - Convert or inspect CRS definitions from rasters, vectors, EPSG, WKT,
        PROJ4, ESRI ``.prj``, or UTM zones.
