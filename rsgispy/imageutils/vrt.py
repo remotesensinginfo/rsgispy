@@ -348,6 +348,8 @@ def _format_vrt_source_path(
     """
     Return ``(source_filename_text, relativeToVRT_attr)`` for a VRT source.
     GDAL virtual file system paths (``/vsi...``) are written as they are.
+    Relative paths use ``/`` on every platform, which GDAL also reads on
+    Windows, so a VRT and its images can be moved between systems.
     """
     if input_img.startswith("/vsi"):
         return input_img, "0"
@@ -357,9 +359,9 @@ def _format_vrt_source_path(
     vrt_dir = os.path.dirname(os.path.abspath(out_vrt_file))
     try:
         rel_path = os.path.relpath(abs_in, vrt_dir)
-        return rel_path, "1"
-    except ValueError:
+    except ValueError:  # e.g. the image is on another Windows drive
         return abs_in, "0"
+    return rel_path.replace(os.sep, "/"), "1"
 
 
 def _format_vrt_nodata(val: Any) -> str:

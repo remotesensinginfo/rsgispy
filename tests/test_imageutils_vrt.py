@@ -368,7 +368,11 @@ def test_vrt_input_paths_are_checked(tmp_path):
 
 
 def test_vrt_output_directory_is_created(tmp_path):
-    """The VRT's directory is created if needed, with sources relative to it."""
+    """
+    The VRT's directory is created if needed, with sources relative to it.
+    Relative paths use '/' on every platform (Windows included), so the VRT
+    can be moved between systems.
+    """
     img = write_raster(tmp_path / "img.tif", np.full((4, 4), 3, dtype="uint8"))
     mosaic_vrt = tmp_path / "new" / "sub" / "mosaic.vrt"
     iu_vrt.create_mosaic_images_vrt([img], str(mosaic_vrt))
