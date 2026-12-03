@@ -19,6 +19,7 @@ import rsgispy
 from rsgispy import get_gdal_datatype_name as _gdal_typename
 from rsgispy.imageprocess import get_gdal_img_creation_opts
 from rsgispy.imageutils.vrt import (
+    _format_vrt_nodata,
     _resampling_to_vrt_name,
     _write_vrt_xml,
 )
@@ -69,18 +70,6 @@ def normalise_ovr_resampling(
             f"Unsupported overview resampling method '{resampling_method}'."
         )
     return resamp_name
-
-
-def format_nodata_text(val: Any) -> str:
-    """Format a scalar nodata value accurately for VRT XML text."""
-    if isinstance(val, (int, np.integer)):
-        return str(int(val))
-    fval = float(val)
-    if math.isnan(fval):
-        return "nan"
-    if fval.is_integer() and abs(fval) < 1e16:
-        return str(int(fval))
-    return repr(fval)
 
 
 def uniform_nodata(nodatavals: Sequence[Any]) -> Any:
@@ -138,7 +127,7 @@ def _build_tile_vrt_xml(
             band=str(b_idx),
         )
         nd_val = nodatavals[b_idx - 1]
-        nd_text = format_nodata_text(nd_val) if nd_val is not None else None
+        nd_text = _format_vrt_nodata(nd_val) if nd_val is not None else None
         if nd_text is not None:
             ET.SubElement(band_elem, "NoDataValue").text = nd_text
 
@@ -316,7 +305,7 @@ def write_ovr_bundle_vrt(
         nd_val = nodatavals[b_idx - 1]
         if nd_val is not None:
             nd_elem = ET.SubElement(band_elem, "NoDataValue")
-            nd_elem.text = format_nodata_text(nd_val)
+            nd_elem.text = _format_vrt_nodata(nd_val)
 
         if colour_interp is not None and b_idx - 1 < len(colour_interp):
             ci_name = colour_interp[b_idx - 1].name
