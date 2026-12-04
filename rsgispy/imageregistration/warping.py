@@ -5,8 +5,9 @@ co-registration for :mod:`rsgispy.imageregistration`.
 
 import os
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple, Union
+import warnings
 import xml.etree.ElementTree as ET
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import geopandas as gpd
 import numpy as np
@@ -27,6 +28,7 @@ from rsgispy.imageregistration import (
     TRANSFORM_SHIFT,
     TRANSFORM_SIMILARITY,
     TRANSFORM_TPS,
+    TYPE_RSGIS_IMG2MAP,
 )
 from rsgispy.imageregistration._helpers import (
     complete_tie_point_coords,
@@ -584,8 +586,10 @@ def warp_with_tie_points(
                            :data:`TRANSFORM_POLY2`, :data:`TRANSFORM_POLY3`,
                            :data:`TRANSFORM_TPS`, or ``'polynomial'``;
                            Default = :data:`TRANSFORM_AFFINE`).
-    :param poly_order: Polynomial order when ``transform_type='polynomial'``
-                       (Default = ``1``).
+    :param poly_order: Polynomial order ``1``, ``2`` or ``3`` when
+                       ``transform_type='polynomial'`` (Default = ``1``).
+                       Another order raises an error before anything is
+                       written.
     :param use_tps: Force thin-plate spline warping (Default = ``False``).
     :param match_ref_grid: Resample output to match ``in_ref_img`` extent and
                            dimensions (Default = ``True``). For
@@ -601,7 +605,15 @@ def warp_with_tie_points(
     :param calc_stats: Compute output image statistics and pyramids (Default = ``True``).
     :param use_pbar: If ``True``, display a progress bar during processing
                      (Default = ``True``).
-    :return: Dictionary containing transformation summary and fit RMSE.
+    :return: Dictionary with ``transform_type`` (the warp model:
+             ``'shift'``, ``'similarity'``, ``'affine'``, ``'poly1'``,
+             ``'poly2'``, ``'poly3'`` or ``'tps'``), ``n_gcps``, ``rmse``,
+             ``rmse_model``, ``output_img`` and, for a shift,
+             ``x_offset_map`` and ``y_offset_map``. ``rmse`` is the RMSE of
+             the tie points (map units of the reference CRS) about the model
+             ``rmse_model`` fitted to them by least squares: the requested
+             model, or ``'affine'`` for :data:`TRANSFORM_TPS` (a thin-plate
+             spline passes through every tie point).
 
     .. code:: python
 
@@ -671,6 +683,10 @@ def warp_with_tie_points(
         )
 
     eff_tps = use_tps or t_key == TRANSFORM_TPS
+    if t_key == "polynomial" and not eff_tps and int(poly_order) not in (1, 2, 3):
+        raise rsgispy.RSGISPyException(
+            f"poly_order must be 1, 2, or 3 (got {poly_order})."
+        )
     same_crs = True
     if ref_crs is not None and flt_crs is not None:
         same_crs = pyproj.CRS.from_user_input(
@@ -690,7 +706,7 @@ def warp_with_tie_points(
 
     if t_key in (TRANSFORM_AFFINE, TRANSFORM_POLY1):
         eff_order = 1
-        fit_key = TRANSFORM_AFFINE
+        fit_key = t_key
     elif t_key == TRANSFORM_SIMILARITY:
         eff_order = 1
         fit_key = TRANSFORM_SIMILARITY
@@ -720,6 +736,7 @@ def warp_with_tie_points(
         fitted_model = fit_geometric_model(sx, sy, dx, dy, model=fit_key)
         px, py = evaluate_geometric_model(fitted_model, sx, sy)
         rmse = float(np.sqrt(np.mean((px - dx) ** 2 + (py - dy) ** 2)))
+    rmse_model = fit_key if fitted_model is not None else None
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
     if out_dir and not os.path.exists(out_dir):
@@ -794,6 +811,7 @@ def warp_with_tie_points(
             "x_offset_map": tx,
             "y_offset_map": ty,
             "rmse": rmse,
+            "rmse_model": rmse_model,
             "output_img": out_path,
         }
 
@@ -882,15 +900,17 @@ def warp_with_tie_points(
                     use_pbar=use_pbar,
                 )
 
-    out_type = (
-        TRANSFORM_TPS
-        if eff_tps
-        else (TRANSFORM_SIMILARITY if t_key == TRANSFORM_SIMILARITY else f"poly{eff_order}")
-    )
+    if eff_tps:
+        out_type = TRANSFORM_TPS
+    elif t_key in (TRANSFORM_SIMILARITY, TRANSFORM_AFFINE):
+        out_type = t_key
+    else:
+        out_type = f"poly{eff_order}"
     return {
         "transform_type": out_type,
         "n_gcps": int(len(tie_df)),
         "rmse": rmse,
+        "rmse_model": rmse_model,
         "output_img": out_path,
     }
 
@@ -918,6 +938,15 @@ def coregister_images(
     out_gcp_file: Optional[Union[str, os.PathLike]] = None,
     rnd_seed: Optional[int] = None,
     *,
+    ref_no_data: Optional[float] = None,
+    flt_no_data: Optional[float] = None,
+    hist_bins: int = 64,
+    min_valid_frac: float = 0.8,
+    coord_space: str = "map",
+    max_trials: int = 1000,
+    refine_gcps: Optional[Union[float, Tuple[float, Optional[int]]]] = None,
+    use_multi_threaded: bool = True,
+    gcp_output_type: int = TYPE_RSGIS_IMG2MAP,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
     no_data_val: Optional[float] = None,
@@ -963,18 +992,50 @@ def coregister_images(
     :param sub_pxl_res: Sub-pixel refinement factor.
     :param metric_type: Similarity metric for :data:`TIE_METHOD_TEMPLATE_MATCH`
                         (Default = :data:`rsgispy.METRIC_CORRELATION`).
-    :param residual_thres: Maximum map-unit residual for inlier tie points.
+    :param residual_thres: Maximum residual of an inlier tie point about the
+                           outlier filter's model, in ``coord_space`` units:
+                           map units of the reference CRS for ``'map'`` (e.g.
+                           metres for UTM, but degrees for a geographic CRS),
+                           reference pixels for ``'pixel'`` (Default =
+                           ``2.0``). A :class:`UserWarning` is issued when it
+                           is more than 10 reference pixels.
     :param interp_method: Resampling method ``rsgispy.INTERP_*``.
     :param match_ref_grid: Resample onto ``in_ref_img`` grid (Default = ``True``).
     :param out_gcp_file: Optional path to save filtered inlier tie points.
     :param rnd_seed: Optional RNG seed for reproducible RANSAC sampling.
+    :param ref_no_data: Optional no-data override for ``in_ref_img`` when
+                        matching tie points.
+    :param flt_no_data: Optional no-data override for ``in_float_img`` when
+                        matching tie points.
+    :param hist_bins: Histogram bins for the mutual information metrics
+                      (Default = ``64``).
+    :param min_valid_frac: Minimum fraction of valid pixels in the windows of a
+                           candidate tie point (see
+                           :func:`~rsgispy.imageregistration.tiepoints.generate_tie_points`;
+                           Default = ``0.8``).
+    :param coord_space: Coordinates in which the outlier filter fits its model
+                        and measures the residuals: ``'map'`` (Default) or
+                        ``'pixel'`` (floating to reference pixel coordinates).
+    :param max_trials: Maximum RANSAC iterations (Default = ``1000``).
+    :param refine_gcps: Optional GCP outlier removal by ``gdal_warp``: a
+                        tolerance, or ``(tolerance, min_gcps)``.
+    :param use_multi_threaded: Enable multi-threaded warping (Default = ``True``).
+    :param gcp_output_type: Format constant ``TYPE_*`` of ``out_gcp_file`` when
+                            it is a plain text GCP file (Default =
+                            :data:`TYPE_RSGIS_IMG2MAP`); CSV, Parquet and
+                            vector files are chosen by the extension.
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
     :param datatype: Optional ``rsgispy.TYPE_*`` output data type (``None``
                      preserves input pixel dtype).
     :param no_data_val: Optional output no-data value.
     :param calc_stats: Compute output image statistics and pyramids (Default = ``True``).
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
-    :return: Dictionary containing tie-point counts, RMSE, and output info.
+    :return: Dictionary with ``n_tie_points``, ``n_inliers``, ``n_outliers``,
+             ``rmse`` and ``max_residual`` (of the inliers about the
+             outlier filter's model, named by ``rmse_model``: an affine
+             model for :data:`TRANSFORM_TPS`, otherwise ``transform_type``),
+             ``rmse_model``, ``transform_type`` (as reported by
+             :func:`warp_with_tie_points`) and ``output_img``.
 
     .. code:: python
 
@@ -991,6 +1052,31 @@ def coregister_images(
         )
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    ref_path = os.fspath(in_ref_img)
+    ensure_file_exists(ref_path, label="Reference image")
+    space_key = coord_space.strip().lower()
+    if space_key not in ("map", "pixel"):
+        raise rsgispy.RSGISPyException(
+            f"coord_space must be 'map' or 'pixel' (got '{coord_space}')."
+        )
+    with rasterio.open(ref_path, "r") as ref_src:
+        ref_crs = ref_src.crs
+        ref_pxl_size = float(max(ref_src.res))
+    if space_key == "pixel":
+        thres_pxls = float(residual_thres)
+    else:
+        thres_pxls = float(residual_thres) / ref_pxl_size if ref_pxl_size > 0 else 0.0
+    if thres_pxls > 10.0:
+        warnings.warn(
+            f"residual_thres={residual_thres:g} is {thres_pxls:.3g} reference pixels "
+            f"(coord_space='{space_key}'), so tie points that far from the model "
+            "are kept as inliers. With coord_space='map' it is in the map units of "
+            "the reference CRS (degrees for a geographic CRS); pass a smaller "
+            "value, or coord_space='pixel' for a threshold in reference pixels.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     tie_df = generate_tie_points(
         in_ref_img=in_ref_img,
         in_float_img=in_float_img,
@@ -1006,7 +1092,11 @@ def coregister_images(
         sd_flt_thres=sd_flt_thres,
         sub_pxl_res=sub_pxl_res,
         metric_type=metric_type,
+        hist_bins=hist_bins,
+        ref_no_data=ref_no_data,
+        flt_no_data=flt_no_data,
         use_pbar=use_pbar,
+        min_valid_frac=min_valid_frac,
     )
     if tie_df is None or len(tie_df) == 0:
         raise rsgispy.RSGISPyException(
@@ -1027,14 +1117,16 @@ def coregister_images(
         method=outlier_method,
         model=filter_model,
         residual_thres=residual_thres,
+        coord_space=coord_space,
+        max_trials=max_trials,
         rnd_seed=rnd_seed,
         return_model=True,
     )
 
     if out_gcp_file is not None:
-        with rasterio.open(in_ref_img, "r") as ref_src:
-            ref_crs = ref_src.crs
-        write_tie_points_file(inliers_df, out_gcp_file, crs=ref_crs)
+        write_tie_points_file(
+            inliers_df, out_gcp_file, output_type=gcp_output_type, crs=ref_crs
+        )
 
     warp_info = warp_with_tie_points(
         in_ref_img=in_ref_img,
@@ -1044,6 +1136,8 @@ def coregister_images(
         interp_method=interp_method,
         transform_type=transform_type,
         match_ref_grid=match_ref_grid,
+        refine_gcps=refine_gcps,
+        use_multi_threaded=use_multi_threaded,
         gdalformat=gdalformat,
         datatype=datatype,
         no_data_val=no_data_val,
@@ -1056,6 +1150,7 @@ def coregister_images(
         "n_inliers": diag["n_inliers"],
         "n_outliers": diag["n_outliers"],
         "rmse": diag["rmse"],
+        "rmse_model": diag["model"]["model"],
         "max_residual": diag["max_residual"],
         "transform_type": warp_info["transform_type"],
         "output_img": warp_info["output_img"],

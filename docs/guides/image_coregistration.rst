@@ -236,10 +236,11 @@ Step 3 — Generating tie points
 :func:`rsgispy.imageregistration.tiepoints.generate_tie_points` places
 candidate points on a grid every ``pixel_gap`` pixels and, for each, finds the
 location in the floating image that best matches a ``win_size`` × ``win_size``
-window of the reference image. Candidates are skipped where more than 20 % of
-the window is no data, where the window has too little texture (standard
-deviation below ``sd_ref_thres`` / ``sd_flt_thres``), or where the best match
-scores below ``threshold``. Two matching methods:
+window of the reference image. Candidates are skipped where less than
+``min_valid_frac`` (default 0.8) of the window, or of the floating image's
+window or search area, is valid (not no data), where the window has too little
+texture (standard deviation below ``sd_ref_thres`` / ``sd_flt_thres``), or
+where the best match scores below ``threshold``. Two matching methods:
 
 * ``TIE_METHOD_TEMPLATE_MATCH`` slides the window over a search area of
   ±``search_area`` pixels and computes ``metric_type`` (correlation by
@@ -335,7 +336,11 @@ agree with it:
 
 Choose ``residual_thres`` from the accuracy you need and the pixel size: one
 pixel is a good start; lower it when the tie points are precise (the
-tutorial pair uses 10 m, half of its 20 m pixels).
+tutorial pair uses 10 m, half of its 20 m pixels). It is in the map units of
+the reference CRS: degrees for a geographic CRS such as EPSG:4326, where the
+default of 2.0 keeps almost every point. With ``coord_space='pixel'`` the
+model is fitted to the pixel coordinates and ``residual_thres`` is in
+reference pixels.
 With ``return_model=True`` the function also returns diagnostics: the number
 of input points, inliers and outliers, and the RMSE and maximum residual of
 the inliers (map units). The inliers have an extra ``residual`` column. They
@@ -415,8 +420,11 @@ the two can be compared pixel by pixel; pixels outside the floating image are
 set to ``no_data_val``. ``interp_method`` controls the resampling:
 ``rsgispy.INTERP_NEAREST_NEIGHBOUR`` for classified or other categorical
 images, ``INTERP_BILINEAR`` or ``INTERP_CUBIC`` (sharper) for continuous
-data. The function returns the transform type, the number of GCPs and the fit
-RMSE.
+data. The function returns the transform type (``'affine'``, ``'poly2'``,
+``'tps'`` …), the number of GCPs, and the RMSE of the tie points (map units)
+about the model named by ``rmse_model``, fitted to them by least squares: the
+requested model, or an affine model for a thin-plate spline, which passes
+through every tie point.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -429,10 +437,18 @@ Step 7 — The one-call workflow
 
 :func:`rsgispy.imageregistration.warping.coregister_images` runs steps 3, 4
 and 6 in one call with the same parameters, and returns the tie point
-diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, ``rmse``,
-``max_residual``). Use it in batch processing once you have chosen the
+diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, and the
+``rmse`` and ``max_residual`` of the inliers about the outlier filter's
+model, ``rmse_model``) with the warp's ``transform_type`` and
+``output_img``. Use it in batch processing once you have chosen the
 parameters with the step-by-step functions; ``out_gcp_file`` saves the inlier
-tie points for checking.
+tie points for checking. The parameters of the steps are keyword arguments:
+``ref_no_data`` / ``flt_no_data``, ``hist_bins`` and ``min_valid_frac`` for
+the tie points, ``coord_space`` and ``max_trials`` for the outlier filter,
+``refine_gcps`` and ``use_multi_threaded`` for the warp, and
+``gcp_output_type`` for the format of a text ``out_gcp_file``. A warning is
+issued when ``residual_thres`` is more than 10 reference pixels (e.g. the
+default 2.0 with a geographic CRS).
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -568,7 +584,8 @@ Common problems
   offset (measure it first with ``find_image_offset``), ``threshold`` is too
   high for the images, the windows are mostly no data or cloud, or the band
   has little texture (water, snow, uniform fields). Increase ``search_area``,
-  lower ``threshold``, use a larger ``win_size`` or a different band.
+  lower ``threshold`` (or ``min_valid_frac``, for images with scattered no
+  data), use a larger ``win_size`` or a different band.
 * **"RANSAC failed to find a consensus set"** or most points are outliers —
   ``residual_thres`` is too small, the model is too simple for the distortion,
   or the matches are dominated by a repeated pattern. Look at the tie points

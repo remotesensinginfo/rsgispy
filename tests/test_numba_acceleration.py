@@ -527,6 +527,38 @@ def test_search_shift_surface_matches_numpy(metric_id):
 
 
 @needs_numba
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_search_shift_surface_nodata_blocks_match_numpy(metric_id):
+    """
+    The numba and NumPy shift searches agree when both images have blocks of
+    no data, including the shifts whose valid pixels do not overlap (or
+    overlap by fewer than ``min_valid_pxls``), which are NaN with count 0.
+    """
+    from rsgispy.imageregistration._helpers import search_shift_surface
+
+    rng = np.random.default_rng(40 + metric_id)
+    n_bands, h, w = 2, 30, 26
+    img = rng.normal(size=(n_bands, h + 6, w + 6)).cumsum(2)
+    ref = img[:, 3: 3 + h, 3: 3 + w]
+    flt = img[:, 2: 2 + h, 5: 5 + w]
+    ref_v = np.ones((h, w), dtype=bool)
+    ref_v[:, :8] = False
+    ref_v[22:, :] = False
+    ref_v[rng.random((h, w)) < 0.05] = False
+    flt_v = np.ones((h, w), dtype=bool)
+    flt_v[:, 18:] = False
+    flt_v[:4, :] = False
+    args = (ref, flt, ref_v, flt_v, metric_id, metric_id in (4, 5, 6), 12, 4, 16, 16)
+    surf_jit, cnt_jit = search_shift_surface(*args)
+    with disable_numba():
+        surf_py, cnt_py = search_shift_surface(*args)
+    assert np.isnan(surf_py).any() and np.isfinite(surf_py).any()
+    assert (cnt_py == 0).any()
+    np.testing.assert_array_equal(cnt_jit, cnt_py)
+    np.testing.assert_allclose(surf_jit, surf_py, rtol=1e-10, atol=1e-12, equal_nan=True)
+
+
+@needs_numba
 def test_non_finite_inputs_use_numpy_path():
     from rsgispy.imageregistration.tiepoints import _match_template_patch
 
