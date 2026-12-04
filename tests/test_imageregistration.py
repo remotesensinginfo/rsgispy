@@ -2075,3 +2075,220 @@ def test_polynomial_warps_fit_their_order(tmp_path, order):
             assert summary["rmse"] > 1.0
     assert errors[order] < 0.3
     assert errors[order] < 0.5 * errors[order - 1]
+
+
+def _aperiodic_texture(height: int, width: int, seed: int) -> np.ndarray:
+    """
+    A smooth texture with no repeating pattern: a sum of sinusoids with random
+    periods (8 to 200 pixels), directions and phases, so that it also matches
+    at the coarse levels of a pyramid search.
+    """
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float64)
+    out = np.full((height, width), 100.0)
+    for _ in range(24):
+        period = 8.0 * 25.0 ** rng.random()
+        theta = rng.uniform(0.0, np.pi)
+        phase = rng.uniform(0.0, 2.0 * np.pi)
+        k = 2.0 * np.pi / period
+        out += 4.0 * np.sqrt(period) * np.sin(
+            k * (xx * np.cos(theta) + yy * np.sin(theta)) + phase
+        )
+    return out + rng.normal(0.0, 1.0, out.shape)
+
+
+def _pyramid_pair(tmp_path, height=176, width=192, seed=5, name="pyr"):
+    """
+    Reference and floating images on the same grid, the floating image's
+    content moved by 7 rows and -11 columns, with no-data blocks in both.
+    """
+    d_row, d_col, pad = 7, -11, 16
+    tex = _aperiodic_texture(height + 2 * pad, width + 2 * pad, seed)
+    ref = tex[pad:pad + height, pad:pad + width].copy()
+    flt = tex[pad + d_row:pad + d_row + height, pad + d_col:pad + d_col + width].copy()
+    flt += np.random.default_rng(seed + 1).normal(0.0, 1.0, flt.shape)
+    ref[10:30, 120:170] = -9999.0
+    flt[140:165, 15:60] = -9999.0
+    ref_img = _write_raster(str(tmp_path / f"{name}_ref.tif"), ref.astype(np.float32))
+    flt_img = _write_raster(str(tmp_path / f"{name}_flt.tif"), flt.astype(np.float32))
+    return ref_img, flt_img
+
+
+@pytest.mark.parametrize(
+    "metric",
+    [
+        rsgispy.METRIC_CORRELATION,
+        rsgispy.METRIC_MUTUAL_INFO,
+        rsgispy.METRIC_NORM_MUTUAL_INFO,
+        rsgispy.METRIC_EUCLIDEAN,
+        rsgispy.METRIC_SQDIFF,
+        rsgispy.METRIC_MANHATTAN,
+    ],
+)
+def test_find_image_offset_pyramid_matches_full_search(tmp_path, metric):
+    """
+    P1: the opt-in coarse-to-fine search (pyramid_levels) gives exactly the
+    result of the search over every shift when its coarse levels find the
+    right peak, as they do on a textured pair. Asking for more levels than
+    the image allows (3 here: 176 / 8 < 32 pixels) uses as many as it does.
+    """
+    ref_img, flt_img = _pyramid_pair(tmp_path)
+    kwargs = dict(metric_type=metric, x_search=14, y_search=14, return_details=True)
+    full = imreg_shift.find_image_offset(ref_img, flt_img, **kwargs)
+    assert full["x_offset_pxl"] == pytest.approx(-11.0, abs=0.26)
+    assert full["y_offset_pxl"] == pytest.approx(-7.0, abs=0.26)
+    for levels in (1, 2, 3):
+        pyr = imreg_shift.find_image_offset(
+            ref_img, flt_img, pyramid_levels=levels, **kwargs
+        )
+        assert pyr == full, levels
+
+
+def test_find_image_offset_pyramid_searches_few_shifts(tmp_path, monkeypatch):
+    """
+    P1: with pyramid_levels=2 the whole search window (+/-14 pixels) is
+    searched only at a quarter of the resolution (+/-4). Each finer level
+    searches 5 x 5 windows around twice the best shifts of the coarser
+    level's candidates, so few of the 29 x 29 shifts are evaluated at full
+    resolution.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    ref_img, flt_img = _pyramid_pair(tmp_path)
+    calls = []
+    orig = imreg_helpers.search_shift_surface
+
+    def spy(ref, flt, ref_v, flt_v, metric_id, maximise, x_search, y_search, *args, **kw):
+        calls.append((ref_v.shape, 2 * y_search + 1, 2 * x_search + 1))
+        return orig(
+            ref, flt, ref_v, flt_v, metric_id, maximise, x_search, y_search, *args, **kw
+        )
+
+    monkeypatch.setattr(imreg_helpers, "search_shift_surface", spy)
+    for metric in (rsgispy.METRIC_CORRELATION, rsgispy.METRIC_MUTUAL_INFO):
+        calls.clear()
+        imreg_shift.find_image_offset(
+            ref_img, flt_img, metric_type=metric, x_search=14, y_search=14,
+            pyramid_levels=2,
+        )
+        assert calls[0] == ((44, 48), 9, 9)
+        assert set(calls[1:]) <= {((88, 96), 5, 5), ((176, 192), 5, 5)}
+        n_full = calls.count(((176, 192), 5, 5))
+        assert 1 <= n_full <= imreg_helpers._PYRAMID_CANDIDATES
+
+
+@pytest.mark.parametrize("peak, exp", [((-9, 11), (-9, 11)), ((-9, 20), (-9, 14))])
+def test_pyramid_shift_search_moves_off_window_edges(monkeypatch, peak, exp):
+    """
+    P1: when a level's best shift is on the edge of the window searched
+    around the coarser level's estimate, the window moves there, until the
+    best shift is inside the window or on the edge of the whole search window.
+    Here the coarser levels put the peak at (0, 0) and (-1, 1), so the
+    full-resolution search has to move from (-2, 2) to ``peak`` (sy, sx), or
+    stop at the +/-14 limit.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    level_peaks = {128: peak, 64: (-1, 1), 32: (0, 0)}
+    centres = []  # of the full-resolution windows
+
+    def fake(ref, flt, ref_v, flt_v, metric_id, maximise, x_search, y_search,
+             hist_bins=64, min_valid_pxls=16, *, x_centre=0, y_centre=0):
+        if ref_v.shape[0] == 128:
+            centres.append((y_centre, x_centre))
+        p_y, p_x = level_peaks[ref_v.shape[0]]
+        s_y = y_centre + np.arange(-y_search, y_search + 1)[:, None]
+        s_x = x_centre + np.arange(-x_search, x_search + 1)[None, :]
+        surface = -((s_y - p_y) ** 2 + (s_x - p_x) ** 2).astype(np.float64)
+        return surface, np.full(surface.shape, 100, dtype=np.int64)
+
+    monkeypatch.setattr(imreg_helpers, "search_shift_surface", fake)
+    arr = np.zeros((1, 128, 128))
+    valid = np.ones((128, 128), dtype=bool)
+    surface, counts = imreg_helpers.pyramid_shift_search(
+        arr, arr, valid, valid, rsgispy.METRIC_CORRELATION, True, 14, 14, 2
+    )
+    # The frame of the full search, in which only the full-resolution windows
+    # are evaluated: the first around twice the coarser estimate, then each
+    # moved to the best shift of the one before.
+    assert surface.shape == counts.shape == (29, 29)
+    assert centres[0] == (-2, 2) and len(centres) > 1
+    evaluated = np.zeros((29, 29), dtype=bool)
+    for c_y, c_x in centres:
+        evaluated[c_y + 12 : c_y + 17, c_x + 12 : c_x + 17] = True
+    assert np.array_equal(np.isfinite(surface), evaluated)
+    assert np.array_equal(counts > 0, evaluated)
+    iy, ix = imreg_helpers.find_surface_extremum(surface, maximise=True)
+    assert (iy - 14, ix - 14) == exp
+
+
+def test_surface_peaks_are_local_extrema_best_first():
+    """
+    P1: the coarse candidates of the pyramid search are the local extrema of
+    the surface, best first; non-finite cells are ignored.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    surface = np.array(
+        [
+            [0.10, 0.20, 0.15, 0.05, 0.30],
+            [0.25, 0.90, 0.35, 0.12, 0.22],
+            [0.11, 0.40, 0.14, 0.45, 0.13],
+            [0.16, 0.17, 0.42, 0.50, np.nan],
+            [0.70, 0.18, 0.19, 0.21, 0.24],
+        ]
+    )
+    peaks = [(1, 1), (4, 0), (3, 3), (0, 4)]
+    assert imreg_helpers._surface_peaks(surface, True, 5) == peaks
+    assert imreg_helpers._surface_peaks(surface, True, 2) == peaks[:2]
+    assert imreg_helpers._surface_peaks(-surface, False, 5) == peaks
+
+
+def test_find_image_offset_pyramid_levels_checked(tmp_path):
+    """
+    P1: pyramid_levels must be a whole number >= 0. It has no effect with
+    phase correlation, which does not search, or on an image too small for a
+    coarser level (60 / 2 < 32 pixels).
+    """
+    ref_img, flt_img = _pyramid_pair(tmp_path)
+    for bad in (-1, 1.5, "2", None):
+        with pytest.raises(rsgispy.RSGISPyException, match="pyramid_levels"):
+            imreg_shift.find_image_offset(ref_img, flt_img, pyramid_levels=bad)
+    kwargs = dict(metric_type=rsgispy.METRIC_PHASE_CORR, return_details=True)
+    assert imreg_shift.find_image_offset(
+        ref_img, flt_img, pyramid_levels=2, **kwargs
+    ) == imreg_shift.find_image_offset(ref_img, flt_img, **kwargs)
+    small_ref, small_flt = _pyramid_pair(tmp_path, height=60, width=60, name="small")
+    kwargs = dict(x_search=8, y_search=8, return_details=True)
+    assert imreg_shift.find_image_offset(
+        small_ref, small_flt, pyramid_levels=2, **kwargs
+    ) == imreg_shift.find_image_offset(small_ref, small_flt, **kwargs)
+
+
+@pytest.mark.parametrize("metric", [rsgispy.METRIC_CORRELATION, rsgispy.METRIC_MUTUAL_INFO])
+def test_find_image_offset_pyramid_repeating_pattern(tmp_path, metric):
+    """
+    In this texture, shifting the strongest pattern half a period in X and Y
+    gives the same pattern, so there is a second peak about (23, 23) pixels
+    from the right one. The finer patterns that tell the two apart are
+    averaged out at the coarse levels, where the wrong peak scores higher;
+    the right one is still among the best coarse peaks, which are all
+    followed to full resolution.
+    """
+    arr = _make_textured_array(192, 192)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500030.0, origin_y=5199980.0)
+    for levels in (2, 3):
+        res = imreg_shift.find_image_offset(
+            ref_img,
+            flt_img,
+            metric_type=metric,
+            x_search=25,
+            y_search=25,
+            return_details=True,
+            pyramid_levels=levels,
+        )
+        assert res["x_offset_pxl"] == pytest.approx(-3.0, abs=0.26)
+        assert res["y_offset_pxl"] == pytest.approx(2.0, abs=0.26)

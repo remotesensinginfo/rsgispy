@@ -7,6 +7,7 @@ Compiled-vs-fallback comparisons are skipped when ``numba`` is not installed;
 the infrastructure and no-numba import tests always run.
 """
 
+import contextlib
 import math
 import os
 import subprocess
@@ -718,6 +719,36 @@ def test_shift_surface_kernel_equals_gathered_metric(metric_id):
             if n_val >= 16 and n_scores:
                 exp[yi, xi] = score_sum / n_scores
     np.testing.assert_array_equal(surf, exp)
+
+
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_search_shift_surface_window_is_part_of_full_surface(metric_id):
+    """
+    P1 (coarse-to-fine search): a window of shifts around a centre other than
+    (0, 0) gives exactly (bit for bit) the matching part of the surface and
+    counts of the search around (0, 0), with numba and with NumPy, and the
+    two agree.
+    """
+    from rsgispy.imageregistration._helpers import search_shift_surface
+
+    ref, flt, ref_v, flt_v = _shift_search_images(80 + metric_id)
+    maximise = metric_id in (4, 5, 6)
+    windows = []
+    for use_numba in (True, False):
+        with contextlib.nullcontext() if use_numba else disable_numba():
+            full, full_cnt = search_shift_surface(
+                ref, flt, ref_v, flt_v, metric_id, maximise, 6, 5, 24, 16
+            )
+            # Shifts sy in [-5, 1] and sx in [1, 5]: rows 0-6, columns 7-11.
+            win, win_cnt = search_shift_surface(
+                ref, flt, ref_v, flt_v, metric_id, maximise, 2, 3, 24, 16,
+                x_centre=3, y_centre=-2,
+            )
+        assert win.shape == (7, 5)
+        np.testing.assert_array_equal(win, full[0:7, 7:12])
+        np.testing.assert_array_equal(win_cnt, full_cnt[0:7, 7:12])
+        windows.append(win)
+    np.testing.assert_allclose(windows[0], windows[1], rtol=1e-10, atol=1e-12, equal_nan=True)
 
 
 def _all_positions_template_surface(ref_patch, flt_search, metric_id, hist_bins):

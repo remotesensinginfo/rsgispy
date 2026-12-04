@@ -19,6 +19,9 @@ Usage::
         --search 15 --out-dir /tmp/imreg_bench --backends numba numpy \\
         --metrics correlation mutual_info
 
+``--pyramid-levels 0 3`` times the full search and the coarse-to-fine
+search (``pyramid_levels=3``) of ``find_image_offset``.
+
 ``--task template`` benchmarks ``generate_tie_points`` (template matching)
 instead, with ``--win-size`` and ``--tp-search`` setting the window and the
 search area.
@@ -105,11 +108,16 @@ def run_one(cfg: Dict[str, Any]) -> Dict[str, Any]:
             small["ref"], small["flt"], metric_type=cfg["metric"],
             x_search=4, y_search=4,
         )
+        # Only pass pyramid_levels when used, so that older versions run too.
+        pyr_kwargs = (
+            {"pyramid_levels": cfg["levels"]} if cfg.get("levels", 0) > 0 else {}
+        )
         rss_0 = _peak_rss_mb()
         t_0 = time.perf_counter()
         res = imreg_shift.find_image_offset(
             cfg["ref"], cfg["flt"], metric_type=cfg["metric"],
             x_search=cfg["search"], y_search=cfg["search"], return_details=True,
+            **pyr_kwargs,
         )
         out["time"] = time.perf_counter() - t_0
         out["result"] = [res["x_offset_pxl"], res["y_offset_pxl"], res["metric_value"]]
@@ -157,6 +165,8 @@ def main(argv: List[str]) -> None:
     parser.add_argument("--sizes", type=int, nargs="+", default=[1000, 2000, 3000])
     parser.add_argument("--search", type=int, default=15,
                         help="x_search / y_search of find_image_offset.")
+    parser.add_argument("--pyramid-levels", type=int, nargs="+", default=[0],
+                        help="pyramid_levels of find_image_offset (0 = full search).")
     parser.add_argument("--win-size", type=int, default=64)
     parser.add_argument("--tp-search", type=int, default=15,
                         help="search_area of generate_tie_points.")
@@ -175,19 +185,22 @@ def main(argv: List[str]) -> None:
     os.makedirs(out_dir, exist_ok=True)
     make_pair(out_dir, 64)
     rows = []
+    levels_list = args.pyramid_levels if args.task == "shift" else [0]
     for size in args.sizes:
         paths = make_pair(out_dir, size)
         for metric in args.metrics:
             for backend in args.backends:
-                cfg = {
-                    "task": args.task, "size": size, "metric": metric,
-                    "backend": backend, "search": args.search,
-                    "win_size": args.win_size, "tp_search": args.tp_search,
-                    "pixel_gap": args.pixel_gap, "out_dir": out_dir, **paths,
-                }
-                res = _spawn(cfg)
-                rows.append(res)
-                print(json.dumps(res), flush=True)
+                for levels in levels_list:
+                    cfg = {
+                        "task": args.task, "size": size, "metric": metric,
+                        "backend": backend, "search": args.search,
+                        "levels": levels, "win_size": args.win_size,
+                        "tp_search": args.tp_search, "pixel_gap": args.pixel_gap,
+                        "out_dir": out_dir, **paths,
+                    }
+                    res = _spawn(cfg)
+                    rows.append(res)
+                    print(json.dumps(res), flush=True)
 
     print()
     if args.task == "shift":
@@ -196,14 +209,14 @@ def main(argv: List[str]) -> None:
         print(f"generate_tie_points (template matching), win_size {args.win_size}, "
               f"search_area {args.tp_search}, pixel_gap {args.pixel_gap}")
     print()
-    print("| Image | Metric | Backend | Time (s) | Peak RSS (MB) | RSS growth (MB) "
-          "| Result |")
-    print("| --- | --- | --- | --- | --- | --- | --- |")
+    print("| Image | Metric | Backend | Levels | Time (s) | Peak RSS (MB) "
+          "| RSS growth (MB) | Result |")
+    print("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for res in rows:
         result = ", ".join(f"{v:.4g}" for v in res["result"])
         print(
             f"| {res['size']}² | {res['metric']} | {res['backend']} "
-            f"| {res['time']:.2f} | {res['rss_peak_mb']:.0f} "
+            f"| {res['levels']} | {res['time']:.2f} | {res['rss_peak_mb']:.0f} "
             f"| {res['rss_growth_mb']:.0f} | {result} |"
         )
 

@@ -363,13 +363,18 @@ def shift_surface_kernel(
     metric_id: int,
     hist_bins: int,
     min_valid_pxls: int,
+    y_centre: int = 0,
+    x_centre: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Compiled equivalent of
     :func:`rsgispy.imageregistration._helpers.search_shift_surface`: evaluate
-    the band-averaged metric for every integer shift ``(sy, sx)`` where
-    ``ref[r, c]`` is matched with ``flt[r - sy, c - sx]``. Parallel over
-    ``sy`` rows (each writes distinct output rows, so results are
+    the band-averaged metric for every integer shift ``(sy, sx)`` within
+    ``y_search`` / ``x_search`` of ``(y_centre, x_centre)``, where
+    ``ref[r, c]`` is matched with ``flt[r - sy, c - sx]``; index
+    ``[yi, xi]`` of the surface is the shift
+    ``(y_centre + yi - y_search, x_centre + xi - x_search)``. Parallel over
+    the shifts (each writes its own output cell, so results are
     deterministic). The metrics are computed directly from the arrays
     (:func:`_shift_similarity`), so no per-shift buffers are allocated.
     """
@@ -380,47 +385,46 @@ def shift_surface_kernel(
     n_x = 2 * x_search + 1
     surface = np.full((n_y, n_x), np.nan, dtype=np.float64)
     counts = np.zeros((n_y, n_x), dtype=np.int64)
-    for yi in prange(n_y):
-        sy = yi - y_search
+    for k in prange(n_y * n_x):
+        yi = k // n_x
+        xi = k - yi * n_x
+        sy = y_centre + yi - y_search
+        sx = x_centre + xi - x_search
         r_ref_0 = max(0, sy)
         r_ref_1 = min(h, h + sy)
-        if r_ref_1 <= r_ref_0:
+        c_ref_0 = max(0, sx)
+        c_ref_1 = min(w, w + sx)
+        if r_ref_1 <= r_ref_0 or c_ref_1 <= c_ref_0:
             continue
-        for xi in range(n_x):
-            sx = xi - x_search
-            c_ref_0 = max(0, sx)
-            c_ref_1 = min(w, w + sx)
-            if c_ref_1 <= c_ref_0:
-                continue
-            n_val = 0
-            for r in range(r_ref_0, r_ref_1):
-                for c in range(c_ref_0, c_ref_1):
-                    if ref_valid[r, c] and flt_valid[r - sy, c - sx]:
-                        n_val += 1
-            if n_val < min_valid_pxls:
-                continue
-            score_sum = 0.0
-            n_scores = 0
-            for b in range(n_bands):
-                val = _shift_similarity(
-                    ref_bands_arr[b],
-                    flt_bands_arr[b],
-                    ref_valid,
-                    flt_valid,
-                    r_ref_0,
-                    r_ref_1,
-                    c_ref_0,
-                    c_ref_1,
-                    sy,
-                    sx,
-                    n_val,
-                    metric_id,
-                    hist_bins,
-                )
-                if np.isfinite(val):
-                    score_sum += val
-                    n_scores += 1
-            if n_scores > 0:
-                surface[yi, xi] = score_sum / n_scores
-                counts[yi, xi] = n_val
+        n_val = 0
+        for r in range(r_ref_0, r_ref_1):
+            for c in range(c_ref_0, c_ref_1):
+                if ref_valid[r, c] and flt_valid[r - sy, c - sx]:
+                    n_val += 1
+        if n_val < min_valid_pxls:
+            continue
+        score_sum = 0.0
+        n_scores = 0
+        for b in range(n_bands):
+            val = _shift_similarity(
+                ref_bands_arr[b],
+                flt_bands_arr[b],
+                ref_valid,
+                flt_valid,
+                r_ref_0,
+                r_ref_1,
+                c_ref_0,
+                c_ref_1,
+                sy,
+                sx,
+                n_val,
+                metric_id,
+                hist_bins,
+            )
+            if np.isfinite(val):
+                score_sum += val
+                n_scores += 1
+        if n_scores > 0:
+            surface[yi, xi] = score_sum / n_scores
+            counts[yi, xi] = n_val
     return surface, counts

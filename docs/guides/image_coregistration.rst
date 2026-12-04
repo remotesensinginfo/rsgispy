@@ -172,7 +172,9 @@ offsets are in the floating image's CRS and pixels, the units in which
 ``apply_offset_to_image`` applies them (``x_offset_ref_pxl`` /
 ``y_offset_ref_pxl`` give the offset in reference pixels). When the two
 images have different CRSs, the floating image is matched on the reference
-grid and the offset is converted into the floating CRS.
+grid and the offset is converted into the floating CRS. For large images or
+search windows, ``pyramid_levels`` makes the search coarse-to-fine (see
+`Performance and large datasets`_).
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -549,9 +551,23 @@ Performance and large datasets
   more memory: the ``numba`` kernel computes each metric directly from the
   arrays, and without ``numba`` the overlap is processed a few rows at a
   time. ``numba`` makes the search much faster, above all for mutual
-  information. For large images, use a subset or a coarser copy of both
-  images (e.g. a 4× average-resampled VRT) to find the approximate offset,
-  then refine it with tie points.
+  information. For large images or search windows, set ``pyramid_levels``
+  (e.g. ``3``) for a coarse-to-fine search: each level halves the
+  resolution (2 × 2 block means, while the image keeps at least 32 pixels on
+  each side), the whole window is searched only on the coarsest level, and
+  its five best peaks are followed down the levels, each finer level
+  evaluating the shifts within 2 pixels of twice a peak's best shift on the
+  level above, so few shifts are evaluated at full resolution. Several
+  peaks are followed because, where a pattern repeats, the finer detail that
+  tells two peaks apart is averaged out at the coarse levels, which can then
+  score the wrong one higher. The result is that of the full search when
+  one of the five peaks leads to the right shift; with little texture at the
+  coarse scales, or a pattern that repeats more often, it can be missed, so
+  check ``metric_value`` or compare with a full search on a subset. The
+  coarser levels add about a third to the memory held for the overlap. For images too large to read
+  whole, use a subset or a coarser copy of both images (e.g. a 4×
+  average-resampled VRT) to find the approximate offset, then refine it
+  with tie points.
 * **Tie points** — the cost is proportional to the number of candidates
   (image area / ``pixel_gap²``) times the window and search area. A few
   hundred to a few thousand candidates are enough for most models: increase
