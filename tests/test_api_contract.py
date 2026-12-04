@@ -398,7 +398,7 @@ CLI_MODULES = [
     "vectools",
     "wgs84imgres",
 ]
-ML_SUBMODULES = ["stack", "scaling", "predict", "cv", "tune", "vector", "segments"]
+ML_SUBMODULES = ["stack", "scaling", "predict", "cv", "tune", "vector", "segments", "chips"]
 IMAGEFILTER_SUBMODULES = ["stats", "smooth", "edge", "sar", "texture", "chained"]
 
 IN_ALL_CASES = (

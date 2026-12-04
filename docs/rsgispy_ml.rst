@@ -31,6 +31,11 @@ unifying :mod:`rsgispy.classification`, :mod:`rsgispy.regression`, and
 * :mod:`rsgispy.ml.tune` — Unified Optuna hyperparameter optimisation
   (:func:`~rsgispy.ml.tune.tune_estimator`) with ``tqdm`` progress reporting
   and fold-local scaling.
+* :mod:`rsgispy.ml.chips` — Training-chip datasets for CNNs (segmentation,
+  pixel regression, chip classification and chip regression): a chip index
+  recording each chip's extent, input imagery, reference labels with their
+  validity periods, and whether each label has been checked, reviewable and
+  editable in QGIS. The format is specified in :doc:`formats/chip_dataset`.
 
 Examples
 --------
@@ -137,3 +142,4 @@ Submodules
    ml/tune
    ml/vector
    ml/segments
+   ml/chips

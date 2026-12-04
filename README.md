@@ -77,7 +77,7 @@ If you use `rsgispy` or build on concepts from RSGISLib in academic work, please
 | `rsgispy.dataaccess` | API clients for Copernicus OData, NASA CMR, OpenStreetMap, Planet, and USGS M2M |
 | `rsgispy.droneutils` | Drone photo organisation, EXIF metadata handling, and flightline vector generation |
 | `rsgispy.mapping` | Cartographic map composition (layout, scale bars, north arrows, raster/vector/basemap layers, and categorical legends) |
-| `rsgispy.ml` | Unified ML core (`stack`, `scaling`, `predict`, `cv`, `tune`): `ImageFeatureStack`, `FeatureScaler`, tiled raster inference, spatial CV, and Optuna tuning |
+| `rsgispy.ml` | Unified ML core (`stack`, `scaling`, `predict`, `cv`, `tune`, `chips`): `ImageFeatureStack`, `FeatureScaler`, tiled raster inference, spatial CV, Optuna tuning, and CNN training-chip datasets with label review in QGIS (format specified in the docs' Format Specifications) |
 | `rsgispy.classification` | Supervised image classification, accuracy assessment, and in-memory post-classification majority/sieve pipelines |
 | `rsgispy.regression` | Continuous univariate and multivariate image regression with scikit-learn and GBDTs, response curves, and feature selection |
 | `rsgispy.modelling` | Environmental and species distribution modelling with SHAP explanations and Sobol sensitivity analysis |
