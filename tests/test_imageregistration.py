@@ -470,3 +470,62 @@ def test_imageregistration_errors(tmp_path):
         imreg_shift.find_image_offset(r1, r1, metric_type="unknown_metric")
     with pytest.raises(rsgispy.RSGISPyException):
         imreg_warp.warp_with_gcps(r1, r1, str(tmp_path / "out.tif"))
+
+
+def _shifted_pair(tmp_path, size: int = 64):
+    """Reference and floating images whose content is the same, with the
+    floating image's origin 20 m east and 30 m south of the reference's."""
+    arr = _make_textured_array(size, size, seed=5)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500020.0, origin_y=5199970.0)
+    return ref_img, flt_img
+
+
+def _grid_tie_points(n: int = 5) -> pd.DataFrame:
+    """Tie points on an ``n x n`` grid for :func:`_shifted_pair`."""
+    xs = 500000.0 + np.linspace(50.0, 590.0, n)
+    ys = 5200000.0 - np.linspace(50.0, 590.0, n)
+    gx, gy = np.meshgrid(xs, ys)
+    flt_x = gx.ravel() + 20.0
+    flt_y = gy.ravel() - 30.0
+    return pd.DataFrame(
+        {
+            "ref_x": gx.ravel(),
+            "ref_y": gy.ravel(),
+            "flt_x": flt_x,
+            "flt_y": flt_y,
+            "flt_pxl_x": (flt_x - 500020.0) / 10.0,
+            "flt_pxl_y": (5199970.0 - flt_y) / 10.0,
+        }
+    )
+
+
+@pytest.mark.parametrize("match_ref_grid", [True, False])
+def test_warp_with_tie_points_checks_poly_order_first(tmp_path, monkeypatch, match_ref_grid):
+    """
+    E7: an unsupported ``poly_order`` is rejected before anything is written
+    (it was rejected only after the floating image had been copied with the
+    GCPs).
+    """
+    ref_img, flt_img = _shifted_pair(tmp_path)
+
+    def no_write(*args, **kwargs):
+        raise AssertionError("an image was written before poly_order was checked")
+
+    monkeypatch.setattr(imreg_warp, "gcp_to_gdal", no_write)
+    monkeypatch.setattr(imreg_warp, "warp_with_gcps", no_write)
+    monkeypatch.setattr("rsgispy.imageutils.warp.gdal_warp", no_write)
+    out_img = tmp_path / "out.tif"
+    with pytest.raises(rsgispy.RSGISPyException, match="poly_order"):
+        imreg_warp.warp_with_tie_points(
+            ref_img,
+            flt_img,
+            str(out_img),
+            _grid_tie_points(),
+            transform_type="polynomial",
+            poly_order=4,
+            match_ref_grid=match_ref_grid,
+        )
+    assert not out_img.exists()

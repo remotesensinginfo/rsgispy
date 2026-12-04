@@ -440,8 +440,10 @@ def warp_with_tie_points(
                            :data:`TRANSFORM_POLY2`, :data:`TRANSFORM_POLY3`,
                            :data:`TRANSFORM_TPS`, or ``'polynomial'``;
                            Default = :data:`TRANSFORM_AFFINE`).
-    :param poly_order: Polynomial order when ``transform_type='polynomial'``
-                       (Default = ``1``).
+    :param poly_order: Polynomial order ``1``, ``2`` or ``3`` when
+                       ``transform_type='polynomial'`` (Default = ``1``).
+                       Another order raises an error before anything is
+                       written.
     :param use_tps: Force thin-plate spline warping (Default = ``False``).
     :param match_ref_grid: Resample output to match ``in_ref_img`` extent and
                            dimensions (Default = ``True``). For
@@ -528,6 +530,10 @@ def warp_with_tie_points(
         )
 
     eff_tps = use_tps or t_key == TRANSFORM_TPS
+    if t_key == "polynomial" and not eff_tps and int(poly_order) not in (1, 2, 3):
+        raise rsgispy.RSGISPyException(
+            f"poly_order must be 1, 2, or 3 (got {poly_order})."
+        )
     same_crs = True
     if ref_crs is not None and flt_crs is not None:
         same_crs = pyproj.CRS.from_user_input(
