@@ -453,7 +453,11 @@ A file without a recognised header is read as image-to-map (``ref_x``,
 The two map-offset formats differ in units: rsgispy's
 ``TYPE_RSGIS_MAPOFFS`` holds map-unit offsets (``dx_map``/``dy_map``), while
 RSGISLib's map-offsets file holds shifts in floating-image pixels (read as
-``shift_pxl_x``/``shift_pxl_y``), even though its header says (E,N).
+``shift_pxl_x``/``shift_pxl_y``), even though its header says (E,N). To
+filter such a file with
+:func:`~rsgispy.imageregistration.tiepoints.filter_tie_points_outliers`, pass
+the floating image as ``flt_img``, which turns the shifts into floating
+coordinates.
 
 Step 9 — Assessing the result
 -----------------------------

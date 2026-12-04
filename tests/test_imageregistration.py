@@ -890,3 +890,45 @@ def test_generated_tie_points_carry_crs(tmp_path):
     imreg_tp.filter_tie_points_outliers(tie_df, out_gcp_file=out_file, rnd_seed=0)
     out_gdf = gpd.read_file(out_file)
     assert out_gdf.crs is not None and out_gdf.crs.to_epsg() == 32630
+
+
+def test_filter_tie_points_outliers_map_offset_table_with_flt_img(tmp_path):
+    """
+    An RSGISLib map-offset table holds reference map coordinates and
+    floating-image pixel shifts, with no floating coordinates. With flt_img
+    the filter derives them, as gcp_to_gdal does, and keeps the same points
+    as for the full table; without it the error points to flt_img.
+    """
+    rng = np.random.default_rng(11)
+    tie_df = _synthetic_tie_df(40)
+    out_idx = np.array([3, 11, 19, 27, 35])
+    tie_df.loc[out_idx, "flt_x"] += rng.uniform(50.0, 80.0, out_idx.size)
+    tie_df.loc[out_idx, "flt_y"] -= rng.uniform(50.0, 80.0, out_idx.size)
+    tie_df["flt_pxl_x"] = (tie_df["flt_x"] - 500030.0) / 10.0
+    tie_df["flt_pxl_y"] = (5199980.0 - tie_df["flt_y"]) / 10.0
+    flt_transform = rasterio.transform.from_origin(500030.0, 5199980.0, 10.0, 10.0)
+    gcp_file = _write_rsgislib_gcp_file(
+        str(tmp_path / "mapoffs.txt"), tie_df, "mapoffs", flt_transform
+    )
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(
+        flt_img, np.zeros((100, 100), dtype=np.float32),
+        origin_x=500030.0, origin_y=5199980.0,
+    )
+    kwargs = dict(model=imreg.TRANSFORM_AFFINE, residual_thres=5.0, rnd_seed=0)
+
+    with pytest.raises(rsgispy.RSGISPyException, match="flt_img"):
+        imreg_tp.filter_tie_points_outliers(gcp_file, **kwargs)
+
+    exp_df, exp_diag = imreg_tp.filter_tie_points_outliers(
+        tie_df[["ref_x", "ref_y", "flt_x", "flt_y"]], return_model=True, **kwargs
+    )
+    got_df, got_diag = imreg_tp.filter_tie_points_outliers(
+        gcp_file, return_model=True, flt_img=flt_img, **kwargs
+    )
+    keep = np.setdiff1d(np.arange(40), out_idx)
+    assert got_diag["n_inliers"] == exp_diag["n_inliers"] == keep.size
+    np.testing.assert_allclose(got_df["ref_x"], tie_df["ref_x"].to_numpy()[keep])
+    for col in ("flt_x", "flt_y", "flt_pxl_x", "flt_pxl_y"):
+        np.testing.assert_allclose(got_df[col], tie_df[col].to_numpy()[keep], atol=1e-6)
+    np.testing.assert_allclose(got_df["residual"], exp_df["residual"], atol=1e-6)
