@@ -513,7 +513,7 @@ def read_tie_points_file(in_gcp_file: Union[str, os.PathLike]) -> pd.DataFrame:
             ) from exc
         row = {
             col: (val - 1.0 if one_based and col in pxl_cols else val)
-            for col, val in zip(cols, vals[:4])
+            for col, val in zip(cols, vals[:4], strict=True)
         }
         if layout == "rsgis_mapoffs":
             row["flt_x"] = row["ref_x"] - row["dx_map"]

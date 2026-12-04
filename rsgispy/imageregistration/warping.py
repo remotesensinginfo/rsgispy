@@ -396,7 +396,9 @@ def add_vec_pts_as_gcps_to_img(
             pts_series = pts_series.to_crs(img_crs)
 
     gcps = []
-    for idx, (pt, (_, row)) in enumerate(zip(pts_series, vec_gdf.iterrows())):
+    for idx, (pt, (_, row)) in enumerate(
+        zip(pts_series, vec_gdf.iterrows(), strict=True)
+    ):
         if pt is None or pt.is_empty:
             continue
         col_f, row_f = ~img_transform @ (float(pt.x), float(pt.y))
