@@ -659,3 +659,84 @@ def test_ransac_inliers_match_final_model(seed):
         rnd_seed=seed,
     )
     pd.testing.assert_frame_equal(again, inliers)
+
+
+# ---------------------------------------------------------------------------
+# find_image_offset: offsets in the floating image's pixels and CRS
+# ---------------------------------------------------------------------------
+
+
+def test_find_image_offset_pixels_are_floating_pixels(tmp_path):
+    """Pixel offsets are in floating-image pixels, so both routes agree."""
+    arr = _make_textured_array(128, 128, seed=7)
+    ref_img = str(tmp_path / "ref_10m.tif")
+    _write_raster(ref_img, arr)
+    # The same scene at 20 m, georeferenced 40 m too far east.
+    flt_arr = arr.astype(np.float64).reshape(64, 2, 64, 2).mean(axis=(1, 3))
+    flt_img = str(tmp_path / "flt_20m.tif")
+    _write_raster(flt_img, flt_arr.astype(np.float32), origin_x=500040.0, res=20.0)
+
+    res = imreg_shift.find_image_offset(
+        ref_img, flt_img, x_search=8, y_search=8, return_details=True
+    )
+    assert res["x_offset_map"] == pytest.approx(-40.0, abs=2.5)
+    assert res["y_offset_map"] == pytest.approx(0.0, abs=2.5)
+    assert res["x_offset_pxl"] == pytest.approx(res["x_offset_map"] / 20.0)
+    assert res["y_offset_pxl"] == pytest.approx(res["y_offset_map"] / 20.0)
+    assert res["x_offset_ref_pxl"] == pytest.approx(res["x_offset_map"] / 10.0)
+    assert res["y_offset_ref_pxl"] == pytest.approx(res["y_offset_map"] / 10.0)
+    assert imreg_shift.find_image_offset(
+        ref_img, flt_img, x_search=8, y_search=8
+    ) == pytest.approx((res["x_offset_pxl"], res["y_offset_pxl"]))
+
+    map_img = str(tmp_path / "fixed_map.tif")
+    pxl_img = str(tmp_path / "fixed_pxl.tif")
+    imreg_shift.apply_offset_to_image(
+        flt_img, map_img, x_offset=res["x_offset_map"], y_offset=res["y_offset_map"],
+        calc_stats=False,
+    )
+    imreg_shift.apply_offset_to_image(
+        flt_img, pxl_img, x_offset=res["x_offset_pxl"], y_offset=res["y_offset_pxl"],
+        in_pxl_units=True, calc_stats=False,
+    )
+    with rasterio.open(map_img) as m_src, rasterio.open(pxl_img) as p_src:
+        assert p_src.transform.almost_equals(m_src.transform, precision=1e-6)
+        assert m_src.transform.c == pytest.approx(500000.0, abs=2.5)
+
+
+def test_find_image_offset_across_utm_zones(tmp_path):
+    """Map offsets are in the floating image's CRS, so applying them works."""
+    arr = _make_textured_array(160, 160, seed=11)
+    ref_img = str(tmp_path / "ref_utm30.tif")
+    # Close to the zone 30 / zone 31 boundary (0 degrees east).
+    _write_raster(ref_img, arr, origin_x=726000.0, origin_y=5210000.0)
+    true_img = str(tmp_path / "flt_utm31_true.tif")
+    rsgispy.imageutils.warp.gdal_warp(
+        ref_img, true_img, t_srs="EPSG:32631", target_res=(10.0, 10.0),
+        interp_method=rsgispy.INTERP_CUBIC, use_pbar=False,
+    )
+    # Move the zone 31 image's georeferencing 80 m east and 60 m south.
+    flt_img = str(tmp_path / "flt_utm31.tif")
+    with rasterio.open(true_img) as src:
+        profile = src.profile
+        data = src.read()
+    profile["transform"] = rasterio.Affine.translation(80.0, -60.0) @ profile["transform"]
+    with rasterio.open(flt_img, "w", **profile) as dst:
+        dst.write(data)
+
+    res = imreg_shift.find_image_offset(
+        ref_img, flt_img, x_search=15, y_search=15, sub_pxl_res=10, return_details=True
+    )
+    assert res["x_offset_map"] == pytest.approx(-80.0, abs=1.5)
+    assert res["y_offset_map"] == pytest.approx(60.0, abs=1.5)
+
+    fixed_img = str(tmp_path / "fixed.tif")
+    imreg_shift.apply_offset_to_image(
+        flt_img, fixed_img, x_offset=res["x_offset_map"], y_offset=res["y_offset_map"],
+        calc_stats=False,
+    )
+    res2 = imreg_shift.find_image_offset(
+        ref_img, fixed_img, x_search=5, y_search=5, sub_pxl_res=10, return_details=True
+    )
+    assert res2["x_offset_pxl"] == pytest.approx(0.0, abs=0.15)
+    assert res2["y_offset_pxl"] == pytest.approx(0.0, abs=0.15)

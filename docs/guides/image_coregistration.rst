@@ -167,7 +167,12 @@ mutual information (``rsgispy.METRIC_MUTUAL_INFO`` /
 (``rsgispy.METRIC_PHASE_CORR``), which does not search (``x_search`` /
 ``y_search`` are not used), so it is fast for large shifts. With
 ``return_details=True`` it returns the offset in map units and pixels, the
-metric value at the best shift and the number of pixels compared.
+metric value at the best shift and the number of pixels compared. The
+offsets are in the floating image's CRS and pixels, the units in which
+``apply_offset_to_image`` applies them (``x_offset_ref_pxl`` /
+``y_offset_ref_pxl`` give the offset in reference pixels). When the two
+images have different CRSs, the floating image is matched on the reference
+grid and the offset is converted into the floating CRS.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -181,7 +186,8 @@ Output for the tutorial pair (rounded):
 
    {'correlation': 0.829, 'norm_mutual_info': 0.150}
    {'x_offset_map': -20.0, 'y_offset_map': 20.0, 'x_offset_pxl': -1.0,
-    'y_offset_pxl': 1.0, 'metric_value': 0.846, 'metric_name': 'correlation',
+    'y_offset_pxl': 1.0, 'x_offset_ref_pxl': -1.0, 'y_offset_ref_pxl': 1.0,
+    'metric_value': 0.846, 'metric_name': 'correlation',
     'n_valid_pxls': 219376, 'at_search_limit': False}
 
 The offset is the correction to apply to the floating image: features
