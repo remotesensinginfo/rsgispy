@@ -46,7 +46,7 @@ Covers `rsgispy.imagecalibration.*`, `rsgispy.imageregistration.*`, `rsgispy.cha
 ## 2. `rsgispy.imageregistration.*`
 
 ### Constants (`rsgispy.imageregistration`)
-- GCP/Output types: `TYPE_ENVI_IMG2IMG = 1`, `TYPE_ENVI_IMG2MAP = 2`, `TYPE_RSGIS_IMG2MAP = 3`, `TYPE_RSGIS_MAPOFFS = 4`
+- GCP/Output types: `TYPE_ENVI_IMG2IMG = 1`, `TYPE_ENVI_IMG2MAP = 2`, `TYPE_RSGIS_IMG2MAP = 3`, `TYPE_RSGIS_MAPOFFS = 4`. rsgispy writes 0-based (GDAL) image coordinates. Reading a text GCP file uses its header: rsgispy's and RSGISLib/ENVI's (`# RSGISLib Image to Map GCP File`, `# RSGISLib Map offsets GCP File`, `; ENVI Image to Map GCP File`, `; ENVI Registration GCP File`, `; ENVI Image to Image GCP File`); RSGISLib/ENVI 1-based coordinates become 0-based. rsgispy MAPOFFS = map-unit `dx_map/dy_map` (`ref - flt`); RSGISLib map offsets = floating-image pixel shifts, read as `shift_pxl_x/shift_pxl_y` (flt pixel = pixel of `(ref_x, ref_y)` in the floating image − shift). No recognised header → image-to-map, 0-based, with a warning if there are comment lines; a non-numeric data line raises `RSGISPyException` with the line number.
 - Tie-point methods: `TIE_METHOD_PHASE_CORR = 'phase_correlation'`, `TIE_METHOD_TEMPLATE_MATCH = 'template_matching'`
 - Outlier filters: `OUTLIER_METHOD_RANSAC = 'ransac'`, `OUTLIER_METHOD_RESIDUAL = 'residual'`, `OUTLIER_METHOD_MAD = 'mad'`
 - Transforms: `TRANSFORM_SHIFT = 'shift'`, `TRANSFORM_SIMILARITY = 'similarity'`, `TRANSFORM_AFFINE = 'affine'`, `TRANSFORM_POLY1 = 'poly1'`, `TRANSFORM_POLY2 = 'poly2'`, `TRANSFORM_POLY3 = 'poly3'`, `TRANSFORM_TPS = 'tps'`

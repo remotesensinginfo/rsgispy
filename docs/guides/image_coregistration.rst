@@ -269,7 +269,9 @@ in map units) and ``dx_pxl``/``dy_pxl`` (pixels), and the match score
 ``metric``. Pass ``out_gcp_file`` to write the tie points to a file instead
 (CSV, Parquet, a vector layer such as GeoPackage, or the ENVI / RSGISLib GCP
 text formats selected with ``output_type``, e.g.
-``rsgispy.imageregistration.TYPE_ENVI_IMG2IMG``).
+``rsgispy.imageregistration.TYPE_ENVI_IMG2IMG``). The text files rsgispy
+writes hold 0-based (GDAL) image coordinates, which rsgispy reads back
+unchanged; RSGISLib and ENVI use 1-based image coordinates.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -436,7 +438,15 @@ there.
 
 GCPs stored in a text file (for example from ENVI or RSGISLib) or a table
 can be attached with :func:`rsgispy.imageregistration.warping.gcp_to_gdal`
-instead.
+instead. Text files are recognised by their header comment, both those rsgispy
+writes and those RSGISLib and ENVI write. The 1-based image coordinates in
+RSGISLib and ENVI files are converted to GDAL's 0-based pixel/line on reading.
+A file without a recognised header is read as image-to-map (``ref_x``,
+``ref_y``, ``flt_pxl_x``, ``flt_pxl_y``, ``metric``) with 0-based coordinates.
+The two map-offset formats differ in units: rsgispy's
+``TYPE_RSGIS_MAPOFFS`` holds map-unit offsets (``dx_map``/``dy_map``), while
+RSGISLib's map-offsets file holds shifts in floating-image pixels (read as
+``shift_pxl_x``/``shift_pxl_y``), even though its header says (E,N).
 
 Step 9 — Assessing the result
 -----------------------------

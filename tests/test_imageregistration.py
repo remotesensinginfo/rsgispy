@@ -3,6 +3,7 @@ Unit tests for rsgispy.imageregistration.
 """
 
 import importlib.util
+import warnings
 
 import geopandas as gpd
 import numpy as np
@@ -470,3 +471,220 @@ def test_imageregistration_errors(tmp_path):
         imreg_shift.find_image_offset(r1, r1, metric_type="unknown_metric")
     with pytest.raises(rsgispy.RSGISPyException):
         imreg_warp.warp_with_gcps(r1, r1, str(tmp_path / "out.tif"))
+
+
+# ---------------------------------------------------------------------------
+# Tie-point text files: RSGISLib / ENVI interoperability
+# ---------------------------------------------------------------------------
+
+# Lines from RSGISLib's python_tests/data/imageregistration/reg_gcps.txt.
+_RSGISLIB_IMG2MAP_TXT = (
+    "# RSGISLib Image to Map GCP File\n"
+    "# Reference Map (E,N), Floating Image (x,y), Metric Value\n"
+    "#\n"
+    "257964.685481742461,282414.327403539442,38.000000000000,43.000000000000,"
+    "1.000000000000\n"
+    "258464.685481742461,282414.327403539442,88.000000000000,43.000000000000,"
+    "1.000000000000\n"
+    "257964.685481742461,281914.327403539442,38.000000000000,93.000000000000,"
+    "1.000000000000\n"
+    "# End Of File\n"
+)
+
+
+def _write_rsgislib_gcp_file(path, tie_df, fmt, flt_transform):
+    """
+    Write tie points the way RSGISLib's exporters do
+    (``RSGISImageRegistration.cpp``): image coordinates are 1-based (GDAL
+    pixel/line + 1) and the map-offsets file holds floating-image pixel shifts.
+    """
+    lines = []
+    if fmt == "img2map":
+        lines += [
+            "# RSGISLib Image to Map GCP File",
+            "# Reference Map (E,N), Floating Image (x,y), Metric Value",
+            "#",
+        ]
+        for _, row in tie_df.iterrows():
+            lines.append(
+                f"{row['ref_x']:.12f},{row['ref_y']:.12f},"
+                f"{row['flt_pxl_x'] + 1:.12f},{row['flt_pxl_y'] + 1:.12f},"
+                f"{row['metric']:.12f}"
+            )
+        lines.append("# End Of File")
+    elif fmt == "mapoffs":
+        lines += [
+            "# RSGISLib Map offsets GCP File",
+            "# Eastings, Northings, Offset to correct location for floating image "
+            "(E,N), Metric Value",
+            "#",
+        ]
+        for _, row in tie_df.iterrows():
+            px, py = ~flt_transform @ (row["ref_x"], row["ref_y"])
+            lines.append(
+                f"{row['ref_x']:.12f},{row['ref_y']:.12f},"
+                f"{px - row['flt_pxl_x']:.12f},{py - row['flt_pxl_y']:.12f},"
+                f"{row['metric']:.12f}"
+            )
+        lines.append("# End Of File")
+    elif fmt == "envi_img2map":
+        lines += [
+            "; ENVI Image to Map GCP File",
+            "; projection info = ... ",
+            "; warp file: ... ",
+            "; Map (x,y), Image (x,y)",
+            ";",
+        ]
+        for _, row in tie_df.iterrows():
+            lines.append(
+                f"\t{row['ref_x']:.12f}\t{row['ref_y']:.12f}"
+                f"\t{row['flt_pxl_x'] + 1:.12f}\t{row['flt_pxl_y'] + 1:.12f}"
+            )
+    elif fmt == "envi_img2img":
+        lines += [
+            "; ENVI Image to Image GCP File",
+            "; base file: ... ",
+            "; warp file: ... ",
+            "; Base Image (x,y), Warp Image (x,y)",
+            ";",
+        ]
+        for _, row in tie_df.iterrows():
+            lines.append(
+                f"\t{row['ref_pxl_x'] + 1:.12f}\t{row['ref_pxl_y'] + 1:.12f}"
+                f"\t{row['flt_pxl_x'] + 1:.12f}\t{row['flt_pxl_y'] + 1:.12f}"
+            )
+    else:
+        raise ValueError(fmt)
+    with open(path, "w", encoding="utf-8") as fp:
+        fp.write("\n".join(lines) + "\n")
+    return path
+
+
+def _synthetic_tie_df(n_pts=6):
+    """Tie-point table with every column generate_tie_points writes."""
+    rng = np.random.default_rng(3)
+    ref_pxl_x = rng.uniform(10.0, 90.0, n_pts)
+    ref_pxl_y = rng.uniform(10.0, 90.0, n_pts)
+    ref_x = 500000.0 + 10.0 * ref_pxl_x
+    ref_y = 5200000.0 - 10.0 * ref_pxl_y
+    flt_x = ref_x + 30.0
+    flt_y = ref_y - 20.0
+    return pd.DataFrame(
+        {
+            "ref_x": ref_x,
+            "ref_y": ref_y,
+            "flt_x": flt_x,
+            "flt_y": flt_y,
+            "ref_pxl_x": ref_pxl_x,
+            "ref_pxl_y": ref_pxl_y,
+            "flt_pxl_x": (flt_x - 500030.0) / 10.0,
+            "flt_pxl_y": (5199980.0 - flt_y) / 10.0,
+            "dx_map": ref_x - flt_x,
+            "dy_map": ref_y - flt_y,
+            "dx_pxl": (ref_x - flt_x) / 10.0,
+            "dy_pxl": (ref_y - flt_y) / 10.0,
+            "metric": rng.uniform(0.5, 1.0, n_pts),
+        }
+    )
+
+
+def test_read_rsgislib_img2map_file_is_one_based(tmp_path):
+    """RSGISLib image-to-map files hold 1-based image coordinates."""
+    gcp_file = tmp_path / "reg_gcps.txt"
+    gcp_file.write_text(_RSGISLIB_IMG2MAP_TXT, encoding="utf-8")
+    df = read_tie_points_file(str(gcp_file))
+    assert list(df.columns) == ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y", "metric"]
+    # RSGISLib's gcp_to_gdal (RSGISAddGCPsGDAL) uses imgX - 1 as the GDAL pixel.
+    np.testing.assert_allclose(df["flt_pxl_x"], [37.0, 87.0, 37.0])
+    np.testing.assert_allclose(df["flt_pxl_y"], [42.0, 42.0, 92.0])
+    np.testing.assert_allclose(df["ref_x"], [257964.685481742461, 258464.685481742461,
+                                            257964.685481742461])
+    np.testing.assert_allclose(df["metric"], 1.0)
+
+
+def test_read_rsgislib_mapoffs_file_keeps_pixel_shifts(tmp_path):
+    """RSGISLib map-offset files hold floating-image pixel shifts, not pixels."""
+    tie_df = _synthetic_tie_df()
+    flt_transform = rasterio.transform.from_origin(500030.0, 5199980.0, 10.0, 10.0)
+    gcp_file = _write_rsgislib_gcp_file(
+        str(tmp_path / "mapoffs.txt"), tie_df, "mapoffs", flt_transform
+    )
+    df = read_tie_points_file(gcp_file)
+    assert list(df.columns) == ["ref_x", "ref_y", "shift_pxl_x", "shift_pxl_y", "metric"]
+    assert "flt_pxl_x" not in df.columns
+    np.testing.assert_allclose(df["ref_x"], tie_df["ref_x"])
+    # Floating pixel = floating pixel of (E, N) - shift.
+    px, py = ~flt_transform @ (tie_df["ref_x"].to_numpy(), tie_df["ref_y"].to_numpy())
+    np.testing.assert_allclose(px - df["shift_pxl_x"], tie_df["flt_pxl_x"], atol=1e-9)
+    np.testing.assert_allclose(py - df["shift_pxl_y"], tie_df["flt_pxl_y"], atol=1e-9)
+
+
+@pytest.mark.parametrize("fmt", ["envi_img2map", "envi_img2img"])
+def test_read_envi_gcp_files_are_one_based(tmp_path, fmt):
+    """ENVI (and RSGISLib's ENVI) GCP files hold 1-based image coordinates."""
+    tie_df = _synthetic_tie_df()
+    flt_transform = rasterio.transform.from_origin(500030.0, 5199980.0, 10.0, 10.0)
+    gcp_file = _write_rsgislib_gcp_file(
+        str(tmp_path / f"{fmt}.pts"), tie_df, fmt, flt_transform
+    )
+    df = read_tie_points_file(gcp_file)
+    np.testing.assert_allclose(df["flt_pxl_x"], tie_df["flt_pxl_x"], atol=1e-9)
+    np.testing.assert_allclose(df["flt_pxl_y"], tie_df["flt_pxl_y"], atol=1e-9)
+    if fmt == "envi_img2img":
+        np.testing.assert_allclose(df["ref_pxl_x"], tie_df["ref_pxl_x"], atol=1e-9)
+        np.testing.assert_allclose(df["ref_pxl_y"], tie_df["ref_pxl_y"], atol=1e-9)
+    else:
+        np.testing.assert_allclose(df["ref_x"], tie_df["ref_x"])
+
+
+@pytest.mark.parametrize(
+    "output_type",
+    [
+        imreg.TYPE_ENVI_IMG2IMG,
+        imreg.TYPE_ENVI_IMG2MAP,
+        imreg.TYPE_RSGIS_IMG2MAP,
+        imreg.TYPE_RSGIS_MAPOFFS,
+    ],
+)
+def test_tie_point_text_round_trip(tmp_path, output_type):
+    """Every text format rsgispy writes reads back with the same coordinates."""
+    from rsgispy.imageregistration._helpers import write_tie_points_file
+
+    tie_df = _synthetic_tie_df()
+    out_file = str(tmp_path / f"tp_{output_type}.txt")
+    write_tie_points_file(tie_df, out_file, output_type=output_type)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        df = read_tie_points_file(out_file)
+    if output_type == imreg.TYPE_ENVI_IMG2IMG:
+        cols = ["ref_pxl_x", "ref_pxl_y", "flt_pxl_x", "flt_pxl_y"]
+    elif output_type == imreg.TYPE_RSGIS_MAPOFFS:
+        cols = ["ref_x", "ref_y", "dx_map", "dy_map", "flt_x", "flt_y", "metric"]
+    elif output_type == imreg.TYPE_ENVI_IMG2MAP:
+        cols = ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"]
+    else:
+        cols = ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y", "metric"]
+    for col in cols:
+        np.testing.assert_allclose(df[col], tie_df[col], atol=2e-6)
+
+
+def test_read_tie_points_header_warnings_and_errors(tmp_path):
+    """Header-less files read as image-to-map; unknown headers warn; bad rows raise."""
+    rows = "500000.0 5200000.0 10.5 20.5 0.9\n500100.0 5199900.0 20.5 30.5 0.8\n"
+    plain = tmp_path / "plain.txt"
+    plain.write_text(rows, encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        df = read_tie_points_file(str(plain))
+    np.testing.assert_allclose(df["flt_pxl_x"], [10.5, 20.5])
+
+    unknown = tmp_path / "unknown.txt"
+    unknown.write_text("# my own GCP list\n" + rows, encoding="utf-8")
+    with pytest.warns(UserWarning, match="header"):
+        df = read_tie_points_file(str(unknown))
+    np.testing.assert_allclose(df["flt_pxl_x"], [10.5, 20.5])
+
+    bad = tmp_path / "bad.txt"
+    bad.write_text("#RSGIS_IMG2MAP\n" + rows + "500200.0 abc 1.0 2.0\n", encoding="utf-8")
+    with pytest.raises(rsgispy.RSGISPyException, match="line 4"):
+        read_tie_points_file(str(bad))
