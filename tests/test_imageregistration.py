@@ -1952,7 +1952,12 @@ def test_no_data_overrides_match_header_no_data(tmp_path):
     hdr_off = imreg_shift.find_image_offset(ref_hdr, flt_hdr, return_details=True)
     ovr_off = imreg_shift.find_image_offset(*plain, **overrides, return_details=True)
     assert hdr_off == ovr_off
-    no_ovr_off = imreg_shift.find_image_offset(*plain, return_details=True)
+    assert not hdr_off["at_search_limit"]
+    # Without the overrides the no-data blocks pull the match to the edge of
+    # the search window, which find_image_offset flags (B6).
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        no_ovr_off = imreg_shift.find_image_offset(*plain, return_details=True)
+    assert no_ovr_off["at_search_limit"]
     assert (no_ovr_off["x_offset_pxl"], no_ovr_off["y_offset_pxl"]) != (
         hdr_off["x_offset_pxl"], hdr_off["y_offset_pxl"])
     # The same offset as for the images without the no-data blocks.
