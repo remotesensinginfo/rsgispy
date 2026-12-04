@@ -11,11 +11,20 @@ import geopandas as gpd
 import pytest
 import rasterio
 
+from rsgispy.elevation import hydrology
+
 from hydro_scene import LC_NAMES, OUT_EPSG, make_hydro_scene
 
 pytest.importorskip("matplotlib")
 
-pytestmark = pytest.mark.slow
+# The example calls the hydrology functions without allow_pure_python=True
+# (the pure-Python fallback is very slow), so they raise without numba.
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.skipif(
+        not hydrology.HAS_NUMBA, reason="numba not installed or disabled"
+    ),
+]
 
 EXAMPLE = os.path.join(
     os.path.dirname(__file__), os.pardir, "docs", "examples", "hydrology_workflow.py"

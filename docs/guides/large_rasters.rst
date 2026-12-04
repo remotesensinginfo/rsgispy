@@ -231,6 +231,9 @@ writing a new file whenever a step only needs to *rearrange* data:
 * :func:`~rsgispy.imageutils.vrt.create_mosaic_images_vrt` — tiles or
   scenes as one mosaic (see step 7).
 
+The VRT bands keep the scale, offset and units of their source bands; a
+mosaic band keeps only those that all its images share.
+
 .. literalinclude:: ../examples/large_rasters.py
    :language: python
    :start-after: # [step-3-vrt]

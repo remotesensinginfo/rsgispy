@@ -4,6 +4,7 @@ geometric model fitting, and outlier filtering (RANSAC and iterative residual
 thresholding) for :mod:`rsgispy.imageregistration`.
 """
 
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -32,6 +33,8 @@ from rsgispy.imageregistration import (
     TYPE_RSGIS_IMG2MAP,
 )
 from rsgispy.imageregistration._helpers import (
+    complete_tie_point_coords,
+    crs_to_attr,
     find_surface_extremum,
     load_tie_points_table,
     refine_grid_subpixel,
@@ -108,6 +111,57 @@ def _use_surface_kernel(
     )
 
 
+def _full_window_surface(
+    ref_patch: np.ndarray,
+    flt_search: np.ndarray,
+    search_area: int,
+    metric_id: int,
+    hist_bins: int,
+) -> np.ndarray:
+    """
+    NumPy template-matching surface of a patch and search area without
+    nodata. It is computed one search row at a time, so the temporary arrays
+    hold at most ``(2 * search_area + 1) * win_h * win_w`` values. Index
+    ``[yi, xi]`` is the shift ``(sy, sx) = (yi - search_area, xi - search_area)``.
+    """
+    win_h, win_w = ref_patch.shape
+    n_grid = 2 * search_area + 1
+    # windows[r_idx, c_idx] has its top-left corner at (sa - sy, sa - sx).
+    windows = sliding_window_view(flt_search, (win_h, win_w))
+    surface = np.full((n_grid, n_grid), np.nan, dtype=np.float64)
+    r0 = ref_patch - float(np.mean(ref_patch))
+    r_ss = float(np.sum(r0 * r0))
+    r_flat = ref_patch.ravel()
+    for r_idx in range(n_grid):
+        row_wins = windows[r_idx]
+        if metric_id == rsgispy.METRIC_CORRELATION:
+            w0 = row_wins - np.mean(row_wins, axis=(1, 2), keepdims=True)
+            w_ss = np.sum(w0 * w0, axis=(1, 2))
+            denom = np.sqrt(r_ss * np.maximum(w_ss, 0.0))
+            num = np.sum(w0 * r0[None, :, :], axis=(1, 2))
+            surface[r_idx] = np.where(
+                denom > 1e-12, num / np.where(denom > 1e-12, denom, 1.0), 0.0
+            )
+        elif metric_id in (rsgispy.METRIC_SQDIFF, rsgispy.METRIC_EUCLIDEAN):
+            diff = row_wins - ref_patch[None, :, :]
+            surface[r_idx] = np.mean(diff * diff, axis=(1, 2))
+            if metric_id == rsgispy.METRIC_EUCLIDEAN:
+                surface[r_idx] = np.sqrt(surface[r_idx])
+        elif metric_id == rsgispy.METRIC_MANHATTAN:
+            surface[r_idx] = np.mean(
+                np.abs(row_wins - ref_patch[None, :, :]), axis=(1, 2)
+            )
+        else:
+            for c_idx in range(n_grid):
+                surface[r_idx, c_idx] = calc_similarity_metric(
+                    r_flat,
+                    row_wins[c_idx].ravel(),
+                    metric_id=metric_id,
+                    hist_bins=hist_bins,
+                )
+    return surface[::-1, ::-1]
+
+
 def _match_template_patch(
     ref_patch: np.ndarray,
     flt_search: np.ndarray,
@@ -119,39 +173,28 @@ def _match_template_patch(
     sub_pxl_res: int,
     hist_bins: int,
 ) -> Optional[Tuple[float, float, float]]:
-    """Find optimal sub-pixel shift ``(dy, dx, score)`` for a single patch."""
+    """
+    Find optimal sub-pixel shift ``(dy, dx, score)`` for a single patch.
+
+    :return: ``None`` if no shift has a finite score, or if the best integer
+             shift is on the edge of the ``search_area`` window.
+    """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     win_h, win_w = ref_patch.shape
     sa = int(search_area)
     n_grid = 2 * sa + 1
 
-    # Fast vectorised path when patch and search area have no nodata pixels
     if np.all(ref_mask) and np.all(flt_mask):
-        # sliding_window_view shape: (2*sa+1, 2*sa+1, win_h, win_w)
-        # Note: index [r_idx, c_idx] corresponds to top-left (r_idx, c_idx) = (sa - sy, sa - sx)
-        windows = sliding_window_view(flt_search, (win_h, win_w))
+        # No nodata in the patch or the search area.
         if metric_id == rsgispy.METRIC_CORRELATION:
             r0 = ref_patch - float(np.mean(ref_patch))
-            r_ss = float(np.sum(r0 * r0))
-            if r_ss <= 1e-12:
-                return None
-            w_means = np.mean(windows, axis=(2, 3), keepdims=True)
-            w0 = windows - w_means
-            w_ss = np.sum(w0 * w0, axis=(2, 3))
-            denom = np.sqrt(r_ss * np.maximum(w_ss, 0.0))
-            num = np.sum(w0 * r0[None, None, :, :], axis=(2, 3))
-            surface = np.where(denom > 1e-12, num / np.where(denom > 1e-12, denom, 1.0), 0.0)
-        elif metric_id == rsgispy.METRIC_SQDIFF:
-            diff = windows - ref_patch[None, None, :, :]
-            surface = np.mean(diff * diff, axis=(2, 3))
-        elif metric_id == rsgispy.METRIC_EUCLIDEAN:
-            diff = windows - ref_patch[None, None, :, :]
-            surface = np.sqrt(np.mean(diff * diff, axis=(2, 3)))
-        elif metric_id == rsgispy.METRIC_MANHATTAN:
-            surface = np.mean(np.abs(windows - ref_patch[None, None, :, :]), axis=(2, 3))
-        elif _use_surface_kernel(metric_id, ref_patch, flt_search, ref_mask, flt_mask):
-            # Kernel returns the surface already in [yi, xi] (sy, sx) order;
-            # pre-flip so the shared flip below restores it.
+            if float(np.sum(r0 * r0)) <= 1e-12:
+                return None  # a flat reference patch cannot be matched
+        # The kernel gives NaN for a one-pixel window, where the NumPy
+        # distances are defined.
+        if ref_patch.size > 1 and _use_surface_kernel(
+            metric_id, ref_patch, flt_search, ref_mask, flt_mask
+        ):
             surface = template_surface_kernel(
                 np.ascontiguousarray(ref_patch, dtype=np.float64),
                 np.ascontiguousarray(flt_search, dtype=np.float64),
@@ -161,20 +204,11 @@ def _match_template_patch(
                 int(metric_id),
                 0,
                 int(hist_bins),
-            )[::-1, ::-1]
+            )
         else:
-            surface = np.full((n_grid, n_grid), np.nan, dtype=np.float64)
-            r_flat = ref_patch.ravel()
-            for r_idx in range(n_grid):
-                for c_idx in range(n_grid):
-                    surface[r_idx, c_idx] = calc_similarity_metric(
-                        r_flat,
-                        windows[r_idx, c_idx].ravel(),
-                        metric_id=metric_id,
-                        hist_bins=hist_bins,
-                    )
-        # Flip axes so index [yi, xi] corresponds to sy = yi - sa, sx = xi - sa
-        surface = surface[::-1, ::-1]
+            surface = _full_window_surface(
+                ref_patch, flt_search, sa, metric_id, hist_bins
+            )
     elif _use_surface_kernel(metric_id, ref_patch, flt_search, ref_mask, flt_mask):
         surface = template_surface_kernel(
             np.ascontiguousarray(ref_patch, dtype=np.float64),
@@ -206,6 +240,10 @@ def _match_template_patch(
         return None
 
     iy, ix = find_surface_extremum(surface, maximise=maximise)
+    if sa > 0 and (iy in (0, n_grid - 1) or ix in (0, n_grid - 1)):
+        # The peak is on the edge of the search window: the true shift may lie
+        # outside it, so the match can't be trusted.
+        return None
     iy_f, ix_f, score = refine_grid_subpixel(
         surface, iy, ix, sub_pxl_res=sub_pxl_res, maximise=maximise
     )
@@ -232,6 +270,8 @@ def generate_tie_points(
     ref_no_data: Optional[float] = None,
     flt_no_data: Optional[float] = None,
     use_pbar: bool = True,
+    *,
+    min_valid_frac: float = 0.8,
 ) -> Optional[pd.DataFrame]:
     """
     Generate tie points across the overlapping region of ``in_ref_img`` and
@@ -253,11 +293,19 @@ def generate_tie_points(
                       (Default = ``50``).
     :param win_size: Matching window width/height in pixels (Default = ``64``).
     :param search_area: Search radius in pixels around each candidate point
-                        (Default = ``15``).
+                        (Default = ``15``). Template-matching points whose
+                        best shift is on the edge of the search window are
+                        dropped, as the true shift may be larger; phase
+                        correlation points with a shift larger than
+                        ``search_area`` are dropped (``0`` keeps them all).
     :param threshold: Minimum (or maximum for distance metrics) match score
-                      threshold. Defaults to ``0.15`` for
+                      threshold. ``None`` (default) uses ``0.15`` for
                       :data:`TIE_METHOD_PHASE_CORR` and ``0.4`` for
-                      :data:`TIE_METHOD_TEMPLATE_MATCH`.
+                      :data:`TIE_METHOD_TEMPLATE_MATCH` with correlation or
+                      (normalised) mutual information. Distance metrics
+                      (Euclidean, Manhattan, squared difference) are in the
+                      image's units, so ``None`` applies no threshold to them;
+                      give a maximum distance to filter matches.
     :param sd_ref_thres: Minimum reference patch standard deviation (Default = ``1.0``).
     :param sd_flt_thres: Minimum floating patch standard deviation (Default = ``1.0``).
     :param sub_pxl_res: Sub-pixel precision divisor (e.g., ``4`` -> ``0.25``
@@ -265,14 +313,36 @@ def generate_tie_points(
     :param metric_type: Similarity/distance metric for
                         :data:`TIE_METHOD_TEMPLATE_MATCH`
                         (Default = :data:`rsgispy.METRIC_CORRELATION`).
+                        :data:`rsgispy.METRIC_PHASE_CORR` is not accepted for
+                        template matching: use
+                        ``method=TIE_METHOD_PHASE_CORR`` instead.
     :param output_type: Output text format constant ``TYPE_*`` when writing a
                         plain text GCP file (Default = :data:`TYPE_RSGIS_IMG2MAP`).
     :param hist_bins: Histogram bins for mutual information metrics (Default = ``64``).
     :param ref_no_data: Optional nodata override for ``in_ref_img``.
     :param flt_no_data: Optional nodata override for ``in_float_img``.
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
+    :param min_valid_frac: Minimum fraction of valid (not no data) pixels,
+                           ``0 < min_valid_frac <= 1``, in the reference
+                           window and in the floating window (phase
+                           correlation) or search area (template matching)
+                           of a candidate; other candidates are skipped
+                           (Default = ``0.8``).
     :return: Tie-point :class:`pandas.DataFrame` if ``out_gcp_file`` is
-             ``None``, otherwise ``None``.
+             ``None``, otherwise ``None``. Its columns:
+
+             * ``ref_x``, ``ref_y``: the tie point's map coordinates in the
+               reference image (reference CRS);
+             * ``flt_x``, ``flt_y``: the map coordinates of the matching
+               location in the floating image, also in the **reference** CRS
+               (when the CRSs differ, the floating image is matched on the
+               reference grid);
+             * ``ref_pxl_x``, ``ref_pxl_y`` and ``flt_pxl_x``, ``flt_pxl_y``:
+               the same points as 0-based (GDAL) pixel/line coordinates in the
+               reference and floating images;
+             * ``dx_map``, ``dy_map``: ``ref - flt`` in map units, and
+               ``dx_pxl``, ``dy_pxl``: the same in reference pixels;
+             * ``metric``: the match score.
 
     .. code:: python
 
@@ -305,12 +375,29 @@ def generate_tie_points(
         raise rsgispy.RSGISPyException(
             "pixel_gap >= 1, win_size >= 4, search_area >= 0, and sub_pxl_res >= 1 required."
         )
+    if not 0.0 < min_valid_frac <= 1.0:
+        raise rsgispy.RSGISPyException(
+            f"min_valid_frac must be > 0 and <= 1 (got {min_valid_frac})."
+        )
 
     metric_id, _, maximise = resolve_metric_type(metric_type)
-    if threshold is None:
-        thres_val = 0.15 if method_key == TIE_METHOD_PHASE_CORR else 0.4
-    else:
+    if method_key == TIE_METHOD_TEMPLATE_MATCH and metric_id == rsgispy.METRIC_PHASE_CORR:
+        raise rsgispy.RSGISPyException(
+            "METRIC_PHASE_CORR can't be used for template matching. For phase "
+            "correlation use method=TIE_METHOD_PHASE_CORR ('phase_correlation'); "
+            "otherwise choose another METRIC_* for template matching."
+        )
+    thres_val: Optional[float]
+    if threshold is not None:
         thres_val = float(threshold)
+    elif method_key == TIE_METHOD_PHASE_CORR:
+        thres_val = 0.15
+    elif maximise:
+        thres_val = 0.4
+    else:
+        # Distance metrics (Euclidean, Manhattan, squared difference) are in
+        # the image's units, so no default suits every image pair.
+        thres_val = None
 
     with rasterio.open(ref_path, "r") as ref_src, rasterio.open(
         flt_path, "r"
@@ -376,7 +463,7 @@ def generate_tie_points(
 
         ref_p = ref_arr[r0:r1, c0:c1]
         ref_m = ref_valid[r0:r1, c0:c1]
-        if float(np.mean(ref_m)) < 0.8:
+        if float(np.mean(ref_m)) < min_valid_frac:
             continue
         if float(np.std(ref_p[ref_m])) < sd_ref_thres:
             continue
@@ -384,7 +471,7 @@ def generate_tie_points(
         if method_key == TIE_METHOD_PHASE_CORR:
             flt_p = flt_arr[r0:r1, c0:c1]
             flt_m = flt_valid[r0:r1, c0:c1]
-            if float(np.mean(flt_m)) < 0.8:
+            if float(np.mean(flt_m)) < min_valid_frac:
                 continue
             if float(np.std(flt_p[flt_m])) < sd_flt_thres:
                 continue
@@ -406,7 +493,7 @@ def generate_tie_points(
             sc1 = c1 + search_area
             flt_s = flt_arr[sr0:sr1, sc0:sc1]
             flt_sm = flt_valid[sr0:sr1, sc0:sc1]
-            if float(np.mean(flt_sm)) < 0.8:
+            if float(np.mean(flt_sm)) < min_valid_frac:
                 continue
             if float(np.std(flt_s[flt_sm])) < sd_flt_thres:
                 continue
@@ -424,10 +511,11 @@ def generate_tie_points(
             if matched is None:
                 continue
             dy, dx, score = matched
-            if maximise and score < thres_val:
-                continue
-            if not maximise and score > thres_val:
-                continue
+            if thres_val is not None:
+                if maximise and score < thres_val:
+                    continue
+                if not maximise and score > thres_val:
+                    continue
 
         ref_x, ref_y = ov_transform @ (float(c_c) + 0.5, float(r_c) + 0.5)
         ref_pxl_x, ref_pxl_y = ~ref_transform @ (ref_x, ref_y)
@@ -466,6 +554,9 @@ def generate_tie_points(
         if records
         else pd.DataFrame({c: pd.Series(dtype="float64") for c in _TIE_POINT_COLUMNS})
     )
+    crs_wkt = crs_to_attr(ref_crs)
+    if crs_wkt is not None:
+        tie_df.attrs["crs"] = crs_wkt
     if out_gcp_file is not None:
         write_tie_points_file(
             tie_df, out_gcp_file, output_type=output_type, crs=ref_crs
@@ -735,7 +826,9 @@ def _resolve_coord_columns(
             )
         raise rsgispy.RSGISPyException(
             "Map-space filtering requires 'flt_x', 'flt_y', 'ref_x', 'ref_y' "
-            "(or 'flt_pxl_x', 'flt_pxl_y', 'ref_x', 'ref_y') columns."
+            "(or 'flt_pxl_x', 'flt_pxl_y', 'ref_x', 'ref_y') columns. For a "
+            "table of floating-image pixel shifts ('shift_pxl_x', "
+            "'shift_pxl_y', e.g. an RSGISLib map-offset file), pass flt_img."
         )
     if space_key == "pixel":
         if {"flt_pxl_x", "flt_pxl_y", "ref_pxl_x", "ref_pxl_y"}.issubset(
@@ -756,11 +849,88 @@ def _resolve_coord_columns(
             )
         raise rsgispy.RSGISPyException(
             "Pixel-space filtering requires 'flt_pxl_x', 'flt_pxl_y', "
-            "'ref_pxl_x', and 'ref_pxl_y' columns."
+            "'ref_pxl_x', and 'ref_pxl_y' columns. For a table of "
+            "floating-image pixel shifts ('shift_pxl_x', 'shift_pxl_y', e.g. "
+            "an RSGISLib map-offset file), pass flt_img."
         )
     raise rsgispy.RSGISPyException(
         f"Unsupported coord_space '{coord_space}'. Use 'map' or 'pixel'."
     )
+
+
+def _ransac_trials_needed(
+    inlier_ratio: float, min_samples: int, probability: float
+) -> float:
+    """
+    The standard RANSAC trial count: the number of random samples of
+    ``min_samples`` points needed to draw, with the given probability, at
+    least one made only of inliers when a fraction ``inlier_ratio`` of the
+    points are inliers, ``log(1 - probability) / log(1 - inlier_ratio **
+    min_samples)`` (not rounded; ``inf`` when no sample can be all inliers).
+    """
+    p_clean = inlier_ratio**min_samples
+    if p_clean >= 1.0:
+        return 1.0
+    if p_clean <= 0.0:
+        return math.inf
+    return math.log1p(-probability) / math.log1p(-p_clean)
+
+
+def _mad_cut(res: np.ndarray, residual_thres: float, mad_scale: float) -> float:
+    """
+    The MAD method's residual cut: the median of ``res`` plus ``mad_scale``
+    times their median absolute deviation (scaled by 1.4826 to estimate a
+    standard deviation, and at least 1e-6), but no more than
+    ``residual_thres``.
+    """
+    med = float(np.median(res))
+    mad = float(np.median(np.abs(res - med))) * 1.4826
+    return min(residual_thres, med + mad_scale * max(mad, 1e-6))
+
+
+def _refine_consensus_set(
+    mask: np.ndarray,
+    src_x: np.ndarray,
+    src_y: np.ndarray,
+    dst_x: np.ndarray,
+    dst_y: np.ndarray,
+    model_key: str,
+    residual_thres: float,
+    min_pts: int,
+    max_iter: int = 20,
+    mad_scale: Optional[float] = None,
+) -> np.ndarray:
+    """
+    Refine a consensus set: refit the model on the set, reselect every point
+    within the cut of it, and repeat until the set stops changing (at most
+    ``max_iter`` times). The cut is ``residual_thres``, or with ``mad_scale``
+    the MAD cut of the set's residuals (:func:`_mad_cut`). A reselection that
+    would leave fewer than ``min_pts`` points, or a set that can't be fitted,
+    stops the refinement and keeps the current set.
+
+    :return: The refined inlier mask.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    mask = mask.copy()
+    for _ in range(max_iter):
+        idx = np.nonzero(mask)[0]
+        try:
+            model = fit_geometric_model(
+                src_x[idx], src_y[idx], dst_x[idx], dst_y[idx], model=model_key
+            )
+        except np.linalg.LinAlgError:
+            break
+        px, py = evaluate_geometric_model(model, src_x, src_y)
+        res = np.hypot(px - dst_x, py - dst_y)
+        if mad_scale is None:
+            cut = residual_thres
+        else:
+            cut = _mad_cut(res[idx], residual_thres, mad_scale)
+        new_mask = res <= cut
+        if int(np.count_nonzero(new_mask)) < min_pts or np.array_equal(new_mask, mask):
+            break
+        mask = new_mask
+    return mask
 
 
 def filter_tie_points_outliers(
@@ -776,10 +946,33 @@ def filter_tie_points_outliers(
     output_type: int = TYPE_RSGIS_IMG2MAP,
     rnd_seed: Optional[int] = None,
     return_model: bool = False,
+    *,
+    flt_img: Optional[Union[str, os.PathLike]] = None,
+    stop_probability: Optional[float] = None,
 ) -> Union[pd.DataFrame, Tuple[pd.DataFrame, Dict[str, Any]], None]:
     """
     Filter outlier tie points using RANSAC consensus or iterative residual
     thresholding.
+
+    RANSAC fits the model to ``max_trials`` random minimal samples and keeps
+    the largest consensus set (points within ``residual_thres``). With
+    ``stop_probability`` it can stop sooner: once, with that probability, the
+    samples drawn include one made only of inliers, the inlier ratio being
+    judged from the largest set found so far. It then
+    refits the model on that set and reselects every point within
+    ``residual_thres`` of the refit model, repeating until the set stops
+    changing (at most 20 times, and never below the model's minimum number of
+    points). The kept points are therefore those within ``residual_thres`` of
+    the returned model.
+
+    The residual and MAD methods fit the model to all the points and drop the
+    point with the largest residual, refitting each time, until every
+    remaining point is within the cut: ``residual_thres``, or for MAD the
+    median of the residuals plus ``mad_scale`` times their median absolute
+    deviation (times 1.4826), if that is smaller. They then reselect the
+    points in the same way as RANSAC, with the MAD cut recomputed from the
+    reselected points' residuals, so a point dropped while the outliers still
+    pulled the model is kept if it is within the cut of the returned model.
 
     :param tie_points: Input tie-point :class:`pandas.DataFrame`,
                        :class:`geopandas.GeoDataFrame`, or file path.
@@ -795,15 +988,46 @@ def filter_tie_points_outliers(
                            to accept a tie point as an inlier (Default = ``2.0``).
     :param coord_space: Coordinate space for fitting and residuals: ``'map'``
                         (default) or ``'pixel'``.
-    :param max_trials: Maximum RANSAC sampling iterations (Default = ``1000``).
+    :param max_trials: Maximum RANSAC sampling iterations: the number drawn
+                       unless ``stop_probability`` stops sampling sooner
+                       (Default = ``1000``).
     :param min_samples: Optional override for RANSAC sample size per trial.
-    :param mad_scale: MAD multiplier when ``method=OUTLIER_METHOD_MAD``
+    :param mad_scale: MAD multiplier when ``method=OUTLIER_METHOD_MAD``: the
+                      cut is the median residual plus ``mad_scale`` times
+                      1.4826 times the median absolute deviation of the
+                      residuals, at most ``residual_thres``
                       (Default = ``3.0``).
     :param output_type: Output format constant ``TYPE_*`` when writing a plain
                         text GCP file (Default = :data:`TYPE_RSGIS_IMG2MAP`).
     :param rnd_seed: Optional RNG seed for reproducible RANSAC sampling.
     :param return_model: If ``True`` and ``out_gcp_file`` is ``None``, return
-                         ``(filtered_df, diagnostics_dict)``.
+                         ``(filtered_df, diagnostics_dict)``, with the keys
+                         ``model``, ``n_input``, ``n_inliers``,
+                         ``n_outliers``, ``rmse``, ``max_residual`` and
+                         ``n_trials`` (RANSAC samples drawn; 0 for the
+                         residual and MAD methods).
+    :param flt_img: Optional floating image, for a table without floating
+                    coordinates, such as an RSGISLib map-offset file
+                    (``ref_x``, ``ref_y``, ``shift_pxl_x``, ``shift_pxl_y``).
+                    Its geotransform turns the pixel shifts into
+                    ``flt_pxl_x``/``flt_pxl_y`` and ``flt_x``/``flt_y``, as in
+                    :func:`~rsgispy.imageregistration.warping.gcp_to_gdal`,
+                    and these columns are added to the output. The map
+                    coordinates are taken to be in the table's CRS, or in the
+                    image's when the table has none (Default = ``None``).
+    :param stop_probability: Optional RANSAC early stop, greater than 0 and
+                             less than 1 (typically ``0.99``). Each time a
+                             larger consensus set is found, with a fraction
+                             ``w`` of the points, the number of trials becomes
+                             ``ceil(log(1 - stop_probability) /
+                             log(1 - w ** n))``, ``n`` being the sample size
+                             (at most ``max_trials``): the standard number of
+                             samples needed to draw, with this probability,
+                             one made only of inliers. The samples are those
+                             of a full run with the same ``rnd_seed``, so the
+                             result is that of ``max_trials=n_trials``, but it
+                             can differ from the full run's by a few points.
+                             ``None`` (default) draws ``max_trials`` samples.
     :return: Filtered :class:`pandas.DataFrame` (or tuple when
              ``return_model=True``), or ``None`` if ``out_gcp_file`` is set.
 
@@ -821,13 +1045,22 @@ def filter_tie_points_outliers(
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches
-    src_crs = getattr(tie_points, "crs", None)
     tie_df = load_tie_points_table(tie_points)
-    if src_crs is None:
-        src_crs = getattr(tie_df, "crs", None)
+    src_crs = tie_df.attrs.get("crs")
 
     if len(tie_df) == 0:
         raise rsgispy.RSGISPyException("Input tie_points table is empty.")
+    if flt_img is not None:
+        flt_path = os.fspath(flt_img)
+        ensure_file_exists(flt_path, label="Floating image")
+        with rasterio.open(flt_path) as flt_src:
+            flt_transform, flt_crs = flt_src.transform, flt_src.crs
+        complete_tie_point_coords(
+            tie_df,
+            flt_transform,
+            flt_crs=flt_crs,
+            map_crs=src_crs if src_crs is not None else flt_crs,
+        )
 
     method_key = method.strip().lower()
     if method_key not in (
@@ -847,6 +1080,10 @@ def filter_tie_points_outliers(
         )
     if residual_thres <= 0:
         raise rsgispy.RSGISPyException("residual_thres must be > 0.")
+    if stop_probability is not None and not 0.0 < stop_probability < 1.0:
+        raise rsgispy.RSGISPyException(
+            f"stop_probability ({stop_probability}) must be > 0 and < 1, or None."
+        )
 
     src_x, src_y, dst_x, dst_y = _resolve_coord_columns(tie_df, coord_space)
     n_pts = src_x.size
@@ -865,6 +1102,7 @@ def filter_tie_points_outliers(
         )
 
     inlier_mask = np.ones(n_pts, dtype=bool)
+    n_trials = 0
     if method_key == OUTLIER_METHOD_RANSAC:
         rng = np.random.default_rng(rnd_seed)
         best_count = -1
@@ -874,7 +1112,10 @@ def filter_tie_points_outliers(
         if n_pts == req_samples:
             best_mask = np.ones(n_pts, dtype=bool)
         else:
-            for _ in range(max(1, int(max_trials))):
+            trial_cap = max(1, int(max_trials))
+            trials_needed = math.inf
+            while n_trials < min(trial_cap, trials_needed):
+                n_trials += 1
                 idx = rng.choice(n_pts, size=req_samples, replace=False)
                 try:
                     cand_model = fit_geometric_model(
@@ -890,6 +1131,10 @@ def filter_tie_points_outliers(
                     continue
                 rmse = float(np.sqrt(np.mean(res[cand_mask] ** 2)))
                 if cnt > best_count or (cnt == best_count and rmse < best_rmse):
+                    if stop_probability is not None and cnt > best_count:
+                        trials_needed = _ransac_trials_needed(
+                            cnt / n_pts, req_samples, stop_probability
+                        )
                     best_count = cnt
                     best_rmse = rmse
                     best_mask = cand_mask
@@ -898,7 +1143,16 @@ def filter_tie_points_outliers(
             raise rsgispy.RSGISPyException(
                 "RANSAC failed to find a consensus set meeting residual_thres."
             )
-        inlier_mask = best_mask
+        inlier_mask = _refine_consensus_set(
+            best_mask,
+            src_x,
+            src_y,
+            dst_x,
+            dst_y,
+            model_key,
+            residual_thres,
+            req_samples,
+        )
     else:
         while int(np.count_nonzero(inlier_mask)) > req_samples:
             cur_idx = np.nonzero(inlier_mask)[0]
@@ -912,15 +1166,26 @@ def filter_tie_points_outliers(
             px, py = evaluate_geometric_model(cur_model, src_x[cur_idx], src_y[cur_idx])
             res = np.hypot(px - dst_x[cur_idx], py - dst_y[cur_idx])
             if method_key == OUTLIER_METHOD_MAD:
-                med = float(np.median(res))
-                mad = float(np.median(np.abs(res - med))) * 1.4826
-                cut = min(residual_thres, med + mad_scale * max(mad, 1e-6))
+                cut = _mad_cut(res, residual_thres, mad_scale)
             else:
                 cut = residual_thres
             worst_pos = int(np.argmax(res))
             if res[worst_pos] <= cut:
                 break
             inlier_mask[cur_idx[worst_pos]] = False
+        # Points dropped while the outliers still pulled the model may be
+        # within the cut of the final one: reselect, as for RANSAC.
+        inlier_mask = _refine_consensus_set(
+            inlier_mask,
+            src_x,
+            src_y,
+            dst_x,
+            dst_y,
+            model_key,
+            residual_thres,
+            req_samples,
+            mad_scale=mad_scale if method_key == OUTLIER_METHOD_MAD else None,
+        )
 
     final_model = fit_geometric_model(
         src_x[inlier_mask],
@@ -944,6 +1209,7 @@ def filter_tie_points_outliers(
         "n_outliers": int(n_pts - np.count_nonzero(inlier_mask)),
         "rmse": float(np.sqrt(np.mean(inlier_res**2))) if inlier_res.size else 0.0,
         "max_residual": float(np.max(inlier_res)) if inlier_res.size else 0.0,
+        "n_trials": int(n_trials),
     }
 
     if out_gcp_file is not None:

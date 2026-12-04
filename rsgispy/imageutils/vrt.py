@@ -107,6 +107,9 @@ class _VrtSrcInfo:
     descriptions: Tuple[Optional[str], ...]
     colorinterp: Tuple[ColorInterp, ...]
     colormaps: Mapping[int, Mapping[int, Tuple[int, ...]]]
+    scales: Tuple[float, ...]
+    offsets: Tuple[float, ...]
+    units: Tuple[Optional[str], ...]
 
     @property
     def georeferenced(self) -> bool:
@@ -171,6 +174,9 @@ def _read_vrt_src_info(img_path: Union[str, "os.PathLike[str]"]) -> _VrtSrcInfo:
                 descriptions=tuple(ds.descriptions),
                 colorinterp=colorinterp,
                 colormaps=colormaps,
+                scales=tuple(ds.scales),
+                offsets=tuple(ds.offsets),
+                units=tuple(ds.units),
             )
     except RasterioIOError as err:
         raise rsgispy.RSGISPyException(
@@ -570,6 +576,31 @@ def _append_band_colour(
             )
 
 
+def _append_band_scaling(
+    band_elem: ET.Element, sources: Sequence[Tuple[_VrtSrcInfo, int]]
+) -> None:
+    """
+    Copy the units, offset and scale of the source bands ``sources`` (pairs
+    of an image and a 1-based band number) to a VRT band, as GDAL writes
+    them: no empty unit, offset of 0 or scale of 1. The unit is written only
+    if every source has it, and the offset and scale only if every source
+    has the same pair, so that they hold for every pixel of the band.
+    """
+    units = {src.units[b_idx - 1] or None for src, b_idx in sources}
+    scalings = {
+        (float(src.offsets[b_idx - 1]), float(src.scales[b_idx - 1]))
+        for src, b_idx in sources
+    }
+    unit = units.pop() if len(units) == 1 else None
+    offset, scale = scalings.pop() if len(scalings) == 1 else (0.0, 1.0)
+    if unit:
+        ET.SubElement(band_elem, "UnitType").text = str(unit)
+    if offset != 0.0:
+        ET.SubElement(band_elem, "Offset").text = repr(offset)
+    if scale != 1.0:
+        ET.SubElement(band_elem, "Scale").text = repr(scale)
+
+
 def _write_vrt_xml(vrt_root: ET.Element, out_vrt_file: str) -> None:
     """
     Indent and write a ``<VRTDataset>`` XML tree to ``out_vrt_file``, creating
@@ -607,6 +638,8 @@ def create_stack_images_vrt(
 
     The images must be north-up and georeferenced (as for ``gdalbuildvrt``), or
     all ungeoreferenced and the same size. A band with a colour table keeps it.
+    Each band keeps its scale, offset and units (``gdalbuildvrt -separate``
+    keeps the scale and offset).
 
     :param input_imgs: Sequence of input image paths: local files, GDAL virtual
                        file system paths (e.g., ``/vsis3/bucket/key.tif``) or
@@ -696,6 +729,7 @@ def create_stack_images_vrt(
                 nodata=eff_vrt_nd,
                 hide_nodata=hide_nodata,
             )
+            _append_band_scaling(band_elem, [(src, b_idx)])
             _append_band_colour(band_elem, src, b_idx, palette_only=True)
             _append_complex_source(
                 band_elem=band_elem,
@@ -742,7 +776,11 @@ def create_mosaic_images_vrt(
     ``pixel_function`` combines them). Each output band has the smallest data
     type that holds that band of every image (e.g., ``uint8`` and ``float32``
     give ``float32``), and the colour interpretation and any colour table of
-    the first image.
+    the first image. It has the images' scale and offset if they all have the
+    same pair, as with ``gdalbuildvrt``, and their unit if they all have the
+    same. If the scales or offsets differ, it has neither, and every image is
+    still drawn (``gdalbuildvrt`` leaves out the images that differ from the
+    first).
 
     :param input_imgs: Sequence of input image paths: local files, GDAL virtual
                        file system paths (e.g., ``/vsis3/bucket/key.tif``) or
@@ -843,6 +881,7 @@ def create_mosaic_images_vrt(
             hide_nodata=hide_nodata,
             derived=bool(pixel_function),
         )
+        _append_band_scaling(band_elem, [(src, src_b_idx) for src in srcs])
         _append_band_colour(band_elem, ref_src, src_b_idx)
 
         for src, (src_path, rel_attr) in zip(srcs, src_paths):
@@ -916,6 +955,9 @@ def create_vrt_band_subset(
     Unless ``vrt_extent``, ``vrt_out_res_x``/``vrt_out_res_y`` or
     ``align_out_pxls`` is given, the VRT keeps the image's own grid, so rotated
     and ungeoreferenced images can be subset too.
+
+    Each VRT band keeps the scale, offset and units of its source band, as
+    ``gdal_translate -of VRT`` does.
 
     :param input_img: Path to the input image: a local file, a GDAL virtual
                       file system path (e.g., ``/vsis3/bucket/key.tif``) or a
@@ -1013,6 +1055,7 @@ def create_vrt_band_subset(
             nodata=vrt_nodata if vrt_nodata is not None else eff_src_nd,
             hide_nodata=hide_nodata,
         )
+        _append_band_scaling(band_elem, [(src, src_b_idx)])
         _append_band_colour(band_elem, src, src_b_idx)
         _append_complex_source(
             band_elem=band_elem,

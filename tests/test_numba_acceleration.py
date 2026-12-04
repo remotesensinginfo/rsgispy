@@ -7,6 +7,7 @@ Compiled-vs-fallback comparisons are skipped when ``numba`` is not installed;
 the infrastructure and no-numba import tests always run.
 """
 
+import contextlib
 import math
 import os
 import subprocess
@@ -527,6 +528,38 @@ def test_search_shift_surface_matches_numpy(metric_id):
 
 
 @needs_numba
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_search_shift_surface_nodata_blocks_match_numpy(metric_id):
+    """
+    The numba and NumPy shift searches agree when both images have blocks of
+    no data, including the shifts whose valid pixels do not overlap (or
+    overlap by fewer than ``min_valid_pxls``), which are NaN with count 0.
+    """
+    from rsgispy.imageregistration._helpers import search_shift_surface
+
+    rng = np.random.default_rng(40 + metric_id)
+    n_bands, h, w = 2, 30, 26
+    img = rng.normal(size=(n_bands, h + 6, w + 6)).cumsum(2)
+    ref = img[:, 3: 3 + h, 3: 3 + w]
+    flt = img[:, 2: 2 + h, 5: 5 + w]
+    ref_v = np.ones((h, w), dtype=bool)
+    ref_v[:, :8] = False
+    ref_v[22:, :] = False
+    ref_v[rng.random((h, w)) < 0.05] = False
+    flt_v = np.ones((h, w), dtype=bool)
+    flt_v[:, 18:] = False
+    flt_v[:4, :] = False
+    args = (ref, flt, ref_v, flt_v, metric_id, metric_id in (4, 5, 6), 12, 4, 16, 16)
+    surf_jit, cnt_jit = search_shift_surface(*args)
+    with disable_numba():
+        surf_py, cnt_py = search_shift_surface(*args)
+    assert np.isnan(surf_py).any() and np.isfinite(surf_py).any()
+    assert (cnt_py == 0).any()
+    np.testing.assert_array_equal(cnt_jit, cnt_py)
+    np.testing.assert_allclose(surf_jit, surf_py, rtol=1e-10, atol=1e-12, equal_nan=True)
+
+
+@needs_numba
 def test_non_finite_inputs_use_numpy_path():
     from rsgispy.imageregistration.tiepoints import _match_template_patch
 
@@ -541,6 +574,253 @@ def test_non_finite_inputs_use_numpy_path():
     with disable_numba():
         res_py = _match_template_patch(ref, flt, ref_m, flt_m, 2, 2, False, 1, 32)
     assert res_jit == res_py
+
+
+def _whole_overlap_shift_surface(ref, flt, ref_v, flt_v, metric_id, x_search, y_search, hist_bins):
+    """
+    The NumPy shift search before the row blocks: the metric of all the valid
+    pixels of each shift at once, averaged over the bands.
+    """
+    from rsgispy.tools.stats import calc_similarity_metric
+
+    h, w = ref_v.shape
+    surface = np.full((2 * y_search + 1, 2 * x_search + 1), np.nan)
+    counts = np.zeros(surface.shape, dtype=np.int64)
+    for yi in range(surface.shape[0]):
+        sy = yi - y_search
+        r0, r1 = max(0, sy), min(h, h + sy)
+        for xi in range(surface.shape[1]):
+            sx = xi - x_search
+            c0, c1 = max(0, sx), min(w, w + sx)
+            mask = ref_v[r0:r1, c0:c1] & flt_v[r0 - sy:r1 - sy, c0 - sx:c1 - sx]
+            if int(mask.sum()) < 16:
+                continue
+            scores = []
+            for b in range(ref.shape[0]):
+                val = calc_similarity_metric(
+                    ref[b, r0:r1, c0:c1][mask],
+                    flt[b, r0 - sy:r1 - sy, c0 - sx:c1 - sx][mask],
+                    metric_id=metric_id,
+                    hist_bins=hist_bins,
+                )
+                if np.isfinite(val):
+                    scores.append(val)
+            if scores:
+                surface[yi, xi] = np.mean(scores)
+                counts[yi, xi] = int(mask.sum())
+    return surface, counts
+
+
+def _shift_search_images(seed, h=40, w=46):
+    """Two-band shifted images with nodata, including rows with no valid pixel."""
+    rng = np.random.default_rng(seed)
+    img = rng.normal(size=(2, h + 6, w + 6)).cumsum(1).cumsum(2)
+    ref = img[:, 3:3 + h, 3:3 + w]
+    flt = img[:, 2:2 + h, 4:4 + w] + rng.normal(0, 0.05, (2, h, w))
+    ref_v = rng.random((h, w)) > 0.1
+    flt_v = rng.random((h, w)) > 0.1
+    ref_v[10:14] = False
+    flt_v[:, 30:33] = False
+    return ref, flt, ref_v, flt_v
+
+
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("nodata", [False, True])
+def test_search_shift_surface_numpy_blocks_match_whole_overlap(
+    monkeypatch, metric_id, nodata
+):
+    """
+    P1: the NumPy shift search, which works through the overlap a few rows
+    at a time, gives the surface of the search over the whole overlap at
+    once, including blocks with no valid pixel.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    ref, flt, ref_v, flt_v = _shift_search_images(40 + metric_id)
+    if not nodata:
+        ref_v[:] = True
+        flt_v[:] = True
+    monkeypatch.setattr(imreg_helpers, "_SHIFT_BLOCK_PXLS", 97)
+    with disable_numba():
+        surf, cnt = imreg_helpers.search_shift_surface(
+            ref, flt, ref_v, flt_v, metric_id, metric_id in (4, 5, 6), 3, 2, 24, 16
+        )
+    exp_surf, exp_cnt = _whole_overlap_shift_surface(
+        ref, flt, ref_v, flt_v, metric_id, 3, 2, 24
+    )
+    np.testing.assert_array_equal(cnt, exp_cnt)
+    np.testing.assert_allclose(surf, exp_surf, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_search_shift_surface_numpy_blocks_non_finite(monkeypatch):
+    """
+    P1: non-finite values keep their effect in the row-blocked NumPy search:
+    a band with NaN is left out of the average, and mutual information raises
+    numpy's ValueError as before.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    ref, flt, ref_v, flt_v = _shift_search_images(70)
+    ref = ref.copy()
+    ref[0, 20, 20] = np.nan
+    ref_v[20, 20] = True
+    monkeypatch.setattr(imreg_helpers, "_SHIFT_BLOCK_PXLS", 97)
+    with disable_numba():
+        surf, cnt = imreg_helpers.search_shift_surface(
+            ref, flt, ref_v, flt_v, 4, True, 2, 2, 24, 16
+        )
+        with pytest.raises(ValueError):
+            imreg_helpers.search_shift_surface(ref, flt, ref_v, flt_v, 5, True, 2, 2, 24, 16)
+    exp_surf, exp_cnt = _whole_overlap_shift_surface(ref, flt, ref_v, flt_v, 4, 2, 2, 24)
+    np.testing.assert_array_equal(cnt, exp_cnt)
+    np.testing.assert_allclose(surf, exp_surf, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+@needs_numba
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_shift_surface_kernel_equals_gathered_metric(metric_id):
+    """
+    P1: the shift kernel, which computes each metric straight from the
+    arrays, gives exactly (bit for bit) the compiled metric of the gathered
+    valid pixels, which is what the kernel computed with its buffers.
+    """
+    from rsgispy.imageregistration._kernels import _similarity_1d, shift_surface_kernel
+
+    ref, flt, ref_v, flt_v = (
+        np.ascontiguousarray(arr) for arr in _shift_search_images(60 + metric_id)
+    )
+    y_search, x_search, bins = 2, 3, 24
+    surf, cnt = shift_surface_kernel(
+        ref, flt, ref_v, flt_v, y_search, x_search, metric_id, bins, 16
+    )
+    h, w = ref_v.shape
+    exp = np.full(surf.shape, np.nan)
+    for yi in range(surf.shape[0]):
+        sy = yi - y_search
+        r0, r1 = max(0, sy), min(h, h + sy)
+        for xi in range(surf.shape[1]):
+            sx = xi - x_search
+            c0, c1 = max(0, sx), min(w, w + sx)
+            mask = ref_v[r0:r1, c0:c1] & flt_v[r0 - sy:r1 - sy, c0 - sx:c1 - sx]
+            n_val = int(mask.sum())
+            assert cnt[yi, xi] == (n_val if n_val >= 16 else 0)
+            score_sum, n_scores = 0.0, 0
+            for b in range(ref.shape[0]):
+                val = _similarity_1d(
+                    np.ascontiguousarray(ref[b, r0:r1, c0:c1][mask]),
+                    np.ascontiguousarray(flt[b, r0 - sy:r1 - sy, c0 - sx:c1 - sx][mask]),
+                    n_val,
+                    metric_id,
+                    bins,
+                )
+                if np.isfinite(val):
+                    score_sum += val
+                    n_scores += 1
+            if n_val >= 16 and n_scores:
+                exp[yi, xi] = score_sum / n_scores
+    np.testing.assert_array_equal(surf, exp)
+
+
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_search_shift_surface_window_is_part_of_full_surface(metric_id):
+    """
+    P1 (coarse-to-fine search): a window of shifts around a centre other than
+    (0, 0) gives exactly (bit for bit) the matching part of the surface and
+    counts of the search around (0, 0), with numba and with NumPy, and the
+    two agree.
+    """
+    from rsgispy.imageregistration._helpers import search_shift_surface
+
+    ref, flt, ref_v, flt_v = _shift_search_images(80 + metric_id)
+    maximise = metric_id in (4, 5, 6)
+    windows = []
+    for use_numba in (True, False):
+        with contextlib.nullcontext() if use_numba else disable_numba():
+            full, full_cnt = search_shift_surface(
+                ref, flt, ref_v, flt_v, metric_id, maximise, 6, 5, 24, 16
+            )
+            # Shifts sy in [-5, 1] and sx in [1, 5]: rows 0-6, columns 7-11.
+            win, win_cnt = search_shift_surface(
+                ref, flt, ref_v, flt_v, metric_id, maximise, 2, 3, 24, 16,
+                x_centre=3, y_centre=-2,
+            )
+        assert win.shape == (7, 5)
+        np.testing.assert_array_equal(win, full[0:7, 7:12])
+        np.testing.assert_array_equal(win_cnt, full_cnt[0:7, 7:12])
+        windows.append(win)
+    np.testing.assert_allclose(windows[0], windows[1], rtol=1e-10, atol=1e-12, equal_nan=True)
+
+
+def _all_positions_template_surface(ref_patch, flt_search, metric_id, hist_bins):
+    """
+    The template surface of a patch without nodata over every search position
+    at once (the code before P2); index ``[yi, xi]`` is the shift
+    ``(yi - sa, xi - sa)``.
+    """
+    from rsgispy.tools.stats import calc_similarity_metric
+
+    windows = sliding_window_view(flt_search, ref_patch.shape)
+    if metric_id == 4:
+        r0 = ref_patch - float(np.mean(ref_patch))
+        w0 = windows - np.mean(windows, axis=(2, 3), keepdims=True)
+        denom = np.sqrt(float(np.sum(r0 * r0)) * np.maximum(np.sum(w0 * w0, axis=(2, 3)), 0.0))
+        num = np.sum(w0 * r0[None, None], axis=(2, 3))
+        surface = np.where(denom > 1e-12, num / np.where(denom > 1e-12, denom, 1.0), 0.0)
+    elif metric_id in (1, 2):
+        diff = windows - ref_patch[None, None]
+        surface = np.mean(diff * diff, axis=(2, 3))
+        if metric_id == 1:
+            surface = np.sqrt(surface)
+    elif metric_id == 3:
+        surface = np.mean(np.abs(windows - ref_patch[None, None]), axis=(2, 3))
+    else:
+        surface = np.array(
+            [
+                [
+                    calc_similarity_metric(
+                        ref_patch.ravel(), win.ravel(), metric_id=metric_id, hist_bins=hist_bins
+                    )
+                    for win in row
+                ]
+                for row in windows
+            ]
+        )
+    return surface[::-1, ::-1]
+
+
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_full_window_template_surface_matches_all_positions(metric_id):
+    """
+    P2: for a patch without nodata, the NumPy surface computed one search row
+    at a time and the compiled template kernel (which the no-nodata path now
+    uses when numba is available) both give the surface of the search over
+    every position at once.
+    """
+    from rsgispy.imageregistration._kernels import template_surface_kernel
+    from rsgispy.imageregistration.tiepoints import _full_window_surface
+
+    rng = np.random.default_rng(80 + metric_id)
+    for _ in range(4):
+        win_h, win_w = (int(v) for v in rng.integers(6, 14, 2))
+        sa = int(rng.integers(1, 5))
+        base = rng.normal(size=(win_h + 2 * sa + 4, win_w + 2 * sa + 4)).cumsum(0)
+        flt = base[: win_h + 2 * sa, : win_w + 2 * sa]
+        ref = base[sa + 1: sa + 1 + win_h, sa: sa + win_w] + rng.normal(0, 0.1, (win_h, win_w))
+        exp = _all_positions_template_surface(ref, flt, metric_id, 32)
+        np.testing.assert_allclose(
+            _full_window_surface(ref, flt, sa, metric_id, 32), exp, rtol=1e-12, atol=1e-12
+        )
+        surf = template_surface_kernel(
+            np.ascontiguousarray(ref),
+            np.ascontiguousarray(flt),
+            np.ones(ref.shape, dtype=bool),
+            np.ones(flt.shape, dtype=bool),
+            sa,
+            metric_id,
+            0,
+            32,
+        )
+        np.testing.assert_allclose(surf, exp, rtol=1e-12, atol=1e-12)
 
 
 @needs_numba

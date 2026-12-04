@@ -167,7 +167,14 @@ mutual information (``rsgispy.METRIC_MUTUAL_INFO`` /
 (``rsgispy.METRIC_PHASE_CORR``), which does not search (``x_search`` /
 ``y_search`` are not used), so it is fast for large shifts. With
 ``return_details=True`` it returns the offset in map units and pixels, the
-metric value at the best shift and the number of pixels compared.
+metric value at the best shift and the number of pixels compared. The
+offsets are in the floating image's CRS and pixels, the units in which
+``apply_offset_to_image`` applies them (``x_offset_ref_pxl`` /
+``y_offset_ref_pxl`` give the offset in reference pixels). When the two
+images have different CRSs, the floating image is matched on the reference
+grid and the offset is converted into the floating CRS. For large images or
+search windows, ``pyramid_levels`` makes the search coarse-to-fine (see
+`Performance and large datasets`_).
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -181,8 +188,9 @@ Output for the tutorial pair (rounded):
 
    {'correlation': 0.829, 'norm_mutual_info': 0.150}
    {'x_offset_map': -20.0, 'y_offset_map': 20.0, 'x_offset_pxl': -1.0,
-    'y_offset_pxl': 1.0, 'metric_value': 0.846, 'metric_name': 'correlation',
-    'n_valid_pxls': 219376}
+    'y_offset_pxl': 1.0, 'x_offset_ref_pxl': -1.0, 'y_offset_ref_pxl': 1.0,
+    'metric_value': 0.846, 'metric_name': 'correlation',
+    'n_valid_pxls': 219376, 'at_search_limit': False}
 
 The offset is the correction to apply to the floating image: features
 are about 20 m too far east and 20 m too far south, so the image must move
@@ -192,15 +200,23 @@ differed in Y); the estimate is limited to 0.25 pixels (5 m) and affected by
 the rotation. The correlation is well below 1 even after the shift
 (``metric_value``): the land changed between the dates. If the best
 shift is at the edge of the search window (±``search_area`` pixels in the
-example), the true offset
-may be larger: increase ``x_search`` / ``y_search``.
+example), the true offset may be larger: ``find_image_offset`` then issues a
+``RuntimeWarning`` and sets ``at_search_limit`` to ``True`` in the details.
+Increase ``x_search`` / ``y_search``.
 
 Step 2 — Applying a whole-image shift
 -------------------------------------
 
 :func:`rsgispy.imageregistration.shift.apply_offset_to_image` adds the offset
 to the image origin in the file header; the pixel values are not resampled,
-so the operation is instant and lossless. The shifted image is then no longer
+so the operation is instant and lossless. The output keeps the band names,
+scale and offset, units, colour tables and metadata of the input. (The
+resampling functions below, which warp with
+:func:`rsgispy.imageutils.warp.gdal_warp`, keep the scale, offset and units
+too.) Passing the same path as input and output updates the header of the
+existing file in place (a COG is rebuilt, as it can't be edited in place); if
+``datatype`` or ``gdalformat`` changes the file, the new file is written next
+to it and replaces it once complete. The shifted image is then no longer
 on the reference pixel grid (unless the shift is a whole number of pixels);
 resample it with :func:`rsgispy.imageutils.warp.resample_img_to_match` if the
 grids must match.
@@ -222,15 +238,18 @@ Step 3 — Generating tie points
 :func:`rsgispy.imageregistration.tiepoints.generate_tie_points` places
 candidate points on a grid every ``pixel_gap`` pixels and, for each, finds the
 location in the floating image that best matches a ``win_size`` × ``win_size``
-window of the reference image. Candidates are skipped where more than 20 % of
-the window is no data, where the window has too little texture (standard
-deviation below ``sd_ref_thres`` / ``sd_flt_thres``), or where the best match
-scores below ``threshold``. Two matching methods:
+window of the reference image. Candidates are skipped where less than
+``min_valid_frac`` (default 0.8) of the window, or of the floating image's
+window or search area, is valid (not no data), where the window has too little
+texture (standard deviation below ``sd_ref_thres`` / ``sd_flt_thres``), or
+where the best match scores below ``threshold``. Two matching methods:
 
 * ``TIE_METHOD_TEMPLATE_MATCH`` slides the window over a search area of
   ±``search_area`` pixels and computes ``metric_type`` (correlation by
   default; mutual information for different sensors) at every position, then
-  refines the peak to ``1 / sub_pxl_res`` of a pixel. It is robust and
+  refines the peak to ``1 / sub_pxl_res`` of a pixel. A point whose best
+  shift is on the edge of the search area is dropped, as the true shift may
+  be larger. It is robust and
   accurate; its cost grows with ``search_area²``, so keep the search area
   close to the largest expected shift (e.g. twice the offset from step 1).
 * ``TIE_METHOD_PHASE_CORR`` uses FFT phase correlation of the two windows,
@@ -257,19 +276,31 @@ Choosing the parameters:
 * ``pixel_gap`` — sets the number of tie points. Aim for tens to hundreds of
   points spread over the whole image; more are only useful for polynomial or
   thin-plate spline models.
-* ``threshold`` — the minimum correlation of an accepted match (default 0.4
-  for template matching). Raise it (e.g. 0.6–0.8) to reject poor matches early
-  when the images are similar; lower it for images from different sensors.
+* ``threshold`` — the minimum score of an accepted match: by default 0.4 for
+  template matching with correlation or (normalised) mutual information, and
+  0.15 for phase correlation. Raise it (e.g. 0.6–0.8) to reject poor matches
+  early when the images are similar; lower it for images from different
+  sensors. Distance metrics (``METRIC_EUCLIDEAN``, ``METRIC_MANHATTAN``,
+  ``METRIC_SQDIFF``) are minimised and in the image's units, so by default no
+  threshold is applied to them; give a maximum distance to filter matches.
+  ``METRIC_PHASE_CORR`` is not a template-matching metric: use
+  ``TIE_METHOD_PHASE_CORR`` instead.
 
 The result is a pandas ``DataFrame`` with one row per tie point: the
 map coordinates in the reference (``ref_x``, ``ref_y``) and floating
-(``flt_x``, ``flt_y``) images, the same in pixel coordinates
-(``ref_pxl_x`` …), the offset ``dx_map``/``dy_map`` (reference minus floating,
+(``flt_x``, ``flt_y``) images, both in the reference CRS even when the
+floating image has another CRS, the same as 0-based pixel coordinates in each
+image (``ref_pxl_x`` …), the offset ``dx_map``/``dy_map`` (reference minus floating,
 in map units) and ``dx_pxl``/``dy_pxl`` (pixels), and the match score
 ``metric``. Pass ``out_gcp_file`` to write the tie points to a file instead
 (CSV, Parquet, a vector layer such as GeoPackage, or the ENVI / RSGISLib GCP
 text formats selected with ``output_type``, e.g.
-``rsgispy.imageregistration.TYPE_ENVI_IMG2IMG``).
+``rsgispy.imageregistration.TYPE_ENVI_IMG2IMG``). A vector layer gets the
+reference image's CRS. Tie points read from a vector or GeoParquet file keep
+that file's CRS (in ``DataFrame.attrs["crs"]``), so filtering them into a
+vector layer keeps it too. The text files rsgispy writes hold 0-based (GDAL)
+image coordinates, which rsgispy reads back unchanged; RSGISLib and ENVI use
+1-based image coordinates.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -294,20 +325,35 @@ agree with it:
 
 * ``OUTLIER_METHOD_RANSAC`` (recommended) repeatedly fits the model to random
   minimal subsets of the points and keeps the largest set that agrees within
-  ``residual_thres`` (map units). It copes with a large proportion of
-  outliers. Set ``rnd_seed`` for reproducible results.
+  ``residual_thres`` (map units). It then refits the model to that set and
+  reselects the points within ``residual_thres`` of it until the set stops
+  changing, so the inliers are exactly the points that agree with the final
+  model. It copes with a large proportion of outliers. Set ``rnd_seed`` for
+  reproducible results. It draws ``max_trials`` samples (default 1000);
+  ``stop_probability=0.99`` stops it once, with that probability, one of the
+  samples is made only of inliers (the standard RANSAC count, from the
+  largest set found so far), usually after a few tens of samples. The
+  diagnostics give the number drawn (``n_trials``).
 * ``OUTLIER_METHOD_RESIDUAL`` fits all the points and removes the worst point
-  until every residual is below ``residual_thres``.
+  until every residual is below ``residual_thres``. It then reselects the
+  points within ``residual_thres`` of the final model, as RANSAC does, so a
+  good point removed while the outliers still pulled the model comes back.
 * ``OUTLIER_METHOD_MAD`` is like the residual method but with a threshold
   based on the median absolute deviation of the residuals, which adapts to
-  the data.
+  the data: the median plus ``mad_scale`` (default 3) times the MAD (scaled
+  by 1.4826), at most ``residual_thres``. The threshold is recomputed from
+  the reselected points, so the reselection can also remove points.
 
 Choose ``residual_thres`` from the accuracy you need and the pixel size: one
 pixel is a good start; lower it when the tie points are precise (the
-tutorial pair uses 10 m, half of its 20 m pixels).
+tutorial pair uses 10 m, half of its 20 m pixels). It is in the map units of
+the reference CRS: degrees for a geographic CRS such as EPSG:4326, where the
+default of 2.0 keeps almost every point. With ``coord_space='pixel'`` the
+model is fitted to the pixel coordinates and ``residual_thres`` is in
+reference pixels.
 With ``return_model=True`` the function also returns diagnostics: the number
-of input points, inliers and outliers, and the RMSE and maximum residual of
-the inliers (map units). The inliers have an extra ``residual`` column. They
+of input points, inliers and outliers, the RMSE and maximum residual of the
+inliers (map units), and the number of RANSAC samples drawn. The inliers have an extra ``residual`` column. They
 are saved here as a CSV file, which can be passed (like the data frame) to the
 warping functions.
 
@@ -320,7 +366,7 @@ warping functions.
 .. code-block:: text
 
    {'n_input': 26, 'n_inliers': 25, 'n_outliers': 1, 'rmse': 4.26,
-    'max_residual': 6.90}
+    'max_residual': 6.90, 'n_trials': 1000}
 
 One tie point disagrees with the affine model by more than 10 m and is
 removed; the other 25 fit it with an RMSE of 4.3 m (about a fifth of a
@@ -384,8 +430,11 @@ the two can be compared pixel by pixel; pixels outside the floating image are
 set to ``no_data_val``. ``interp_method`` controls the resampling:
 ``rsgispy.INTERP_NEAREST_NEIGHBOUR`` for classified or other categorical
 images, ``INTERP_BILINEAR`` or ``INTERP_CUBIC`` (sharper) for continuous
-data. The function returns the transform type, the number of GCPs and the fit
-RMSE.
+data. The function returns the transform type (``'affine'``, ``'poly2'``,
+``'tps'`` …), the number of GCPs, and the RMSE of the tie points (map units)
+about the model named by ``rmse_model``, fitted to them by least squares: the
+requested model, or an affine model for a thin-plate spline, which passes
+through every tie point.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -398,10 +447,18 @@ Step 7 — The one-call workflow
 
 :func:`rsgispy.imageregistration.warping.coregister_images` runs steps 3, 4
 and 6 in one call with the same parameters, and returns the tie point
-diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, ``rmse``,
-``max_residual``). Use it in batch processing once you have chosen the
-parameters with the step-by-step functions; ``out_gcp_file`` saves the inlier
-tie points for checking.
+diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, the number of
+RANSAC samples ``n_trials``, and the ``rmse`` and ``max_residual`` of the
+inliers about the outlier filter's model, ``rmse_model``) with the warp's
+``transform_type`` and ``output_img``. Use it in batch processing once you
+have chosen the parameters with the step-by-step functions; ``out_gcp_file``
+saves the inlier tie points for checking. The parameters of the steps are
+keyword arguments: ``ref_no_data`` / ``flt_no_data``, ``hist_bins`` and
+``min_valid_frac`` for the tie points, ``coord_space``, ``max_trials`` and
+``stop_probability`` for the outlier filter, ``refine_gcps`` and
+``use_multi_threaded`` for the warp, and ``gcp_output_type`` for the format of
+a text ``out_gcp_file``. A warning is issued when ``residual_thres`` is more
+than 10 reference pixels (e.g. the default 2.0 with a geographic CRS).
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -436,7 +493,22 @@ there.
 
 GCPs stored in a text file (for example from ENVI or RSGISLib) or a table
 can be attached with :func:`rsgispy.imageregistration.warping.gcp_to_gdal`
-instead.
+instead. It accepts every layout listed here and derives the floating-image
+pixel coordinates it needs from map coordinates or from RSGISLib's pixel
+shifts. Image-to-image points (an ENVI image-to-image file) also need the
+reference image, passed as ``ref_img``, to give them map coordinates. Text files are recognised by their header comment, both those rsgispy
+writes and those RSGISLib and ENVI write. The 1-based image coordinates in
+RSGISLib and ENVI files are converted to GDAL's 0-based pixel/line on reading.
+A file without a recognised header is read as image-to-map (``ref_x``,
+``ref_y``, ``flt_pxl_x``, ``flt_pxl_y``, ``metric``) with 0-based coordinates.
+The two map-offset formats differ in units: rsgispy's
+``TYPE_RSGIS_MAPOFFS`` holds map-unit offsets (``dx_map``/``dy_map``), while
+RSGISLib's map-offsets file holds shifts in floating-image pixels (read as
+``shift_pxl_x``/``shift_pxl_y``), even though its header says (E,N). To
+filter such a file with
+:func:`~rsgispy.imageregistration.tiepoints.filter_tie_points_outliers`, pass
+the floating image as ``flt_img``, which turns the shifts into floating
+coordinates.
 
 Step 9 — Assessing the result
 -----------------------------
@@ -484,27 +556,50 @@ Performance and large datasets
 
 * **Whole-image offset** —
   :func:`~rsgispy.imageregistration.shift.find_image_offset` reads the whole
-  overlap into memory and evaluates every shift in the search window, so for
-  large images use a subset or a coarser copy of both images (e.g. a 4×
-  average-resampled VRT) to find the approximate offset, then refine it with
-  tie points.
+  overlap of the selected bands into memory as 64-bit floats (8 bytes per
+  pixel and band, for each image) and evaluates every shift in the search
+  window, so the time grows with the overlap area times the number of shifts,
+  ``(2 × x_search + 1) × (2 × y_search + 1)``. The search itself needs little
+  more memory: the ``numba`` kernel computes each metric directly from the
+  arrays, and without ``numba`` the overlap is processed a few rows at a
+  time. ``numba`` makes the search much faster, above all for mutual
+  information. For large images or search windows, set ``pyramid_levels``
+  (e.g. ``3``) for a coarse-to-fine search: each level halves the
+  resolution (2 × 2 block means, while the image keeps at least 32 pixels on
+  each side), the whole window is searched only on the coarsest level, and
+  its five best peaks are followed down the levels, each finer level
+  evaluating the shifts within 2 pixels of twice a peak's best shift on the
+  level above, so few shifts are evaluated at full resolution. Several
+  peaks are followed because, where a pattern repeats, the finer detail that
+  tells two peaks apart is averaged out at the coarse levels, which can then
+  score the wrong one higher. The result is that of the full search when
+  one of the five peaks leads to the right shift; with little texture at the
+  coarse scales, or a pattern that repeats more often, it can be missed, so
+  check ``metric_value`` or compare with a full search on a subset. The
+  coarser levels add about a third to the memory held for the overlap. For images too large to read
+  whole, use a subset or a coarser copy of both images (e.g. a 4×
+  average-resampled VRT) to find the approximate offset, then refine it
+  with tie points.
 * **Tie points** — the cost is proportional to the number of candidates
   (image area / ``pixel_gap²``) times the window and search area. A few
   hundred to a few thousand candidates are enough for most models: increase
   ``pixel_gap`` for large images. Template matching uses a compiled kernel
-  when ``numba`` is installed (for mutual information and for windows that
-  contain no data; correlation on complete windows is vectorised with numpy
-  either way). The tie points are calculated on a single band
-  read into memory over the overlap; for very large images, generate the tie
-  points on a reduced resolution copy. The warping functions use the tie
-  points' floating image *pixel* coordinates (``flt_pxl_x``, ``flt_pxl_y``),
-  so before warping the full resolution image, recalculate them from the map
-  coordinates (``flt_x``, ``flt_y``) with the full image's transform (e.g.
-  ``~src.transform * (flt_x, flt_y)`` with rasterio).
+  for every metric when ``numba`` is installed; without it, numpy evaluates
+  one row of search positions at a time (one position at a time for mutual
+  information and for windows that contain no data). The tie points are
+  calculated on a single band read into memory over the overlap; for very
+  large images, generate the tie points on a reduced resolution copy. The
+  warping functions use the tie points' floating image *pixel* coordinates
+  (``flt_pxl_x``, ``flt_pxl_y``), so before warping the full resolution
+  image, recalculate them from the map coordinates (``flt_x``, ``flt_y``)
+  with the full image's transform (e.g. ``~src.transform * (flt_x, flt_y)``
+  with rasterio).
 * **Warping** — the warps use GDAL, multi-threaded by default
   (``use_multi_threaded=True``), and write compressed outputs according to
-  :mod:`rsgispy.imageutils.envopts`. Set ``calc_stats=False`` for
-  intermediate files.
+  :mod:`rsgispy.imageutils.envopts`. The floating image is read through a
+  temporary VRT that carries the shift or the GCPs, so it is not copied
+  first (unless ``datatype`` changes its pixel type). Set
+  ``calc_stats=False`` for intermediate files.
 * **Batches** — choose the parameters on one or two image pairs with the
   step-by-step functions, then use
   :func:`~rsgispy.imageregistration.warping.coregister_images` for the rest,
@@ -517,7 +612,8 @@ Common problems
   offset (measure it first with ``find_image_offset``), ``threshold`` is too
   high for the images, the windows are mostly no data or cloud, or the band
   has little texture (water, snow, uniform fields). Increase ``search_area``,
-  lower ``threshold``, use a larger ``win_size`` or a different band.
+  lower ``threshold`` (or ``min_valid_frac``, for images with scattered no
+  data), use a larger ``win_size`` or a different band.
 * **"RANSAC failed to find a consensus set"** or most points are outliers —
   ``residual_thres`` is too small, the model is too simple for the distortion,
   or the matches are dominated by a repeated pattern. Look at the tie points
