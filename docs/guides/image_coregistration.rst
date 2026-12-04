@@ -484,10 +484,16 @@ Performance and large datasets
 
 * **Whole-image offset** —
   :func:`~rsgispy.imageregistration.shift.find_image_offset` reads the whole
-  overlap into memory and evaluates every shift in the search window, so for
-  large images use a subset or a coarser copy of both images (e.g. a 4×
-  average-resampled VRT) to find the approximate offset, then refine it with
-  tie points.
+  overlap of the selected bands into memory as 64-bit floats (8 bytes per
+  pixel and band, for each image) and evaluates every shift in the search
+  window, so the time grows with the overlap area times the number of shifts,
+  ``(2 × x_search + 1) × (2 × y_search + 1)``. The search itself needs little
+  more memory: the ``numba`` kernel computes each metric directly from the
+  arrays, and without ``numba`` the overlap is processed a few rows at a
+  time. ``numba`` makes the search much faster, above all for mutual
+  information. For large images, use a subset or a coarser copy of both
+  images (e.g. a 4× average-resampled VRT) to find the approximate offset,
+  then refine it with tie points.
 * **Tie points** — the cost is proportional to the number of candidates
   (image area / ``pixel_gap²``) times the window and search area. A few
   hundred to a few thousand candidates are enough for most models: increase

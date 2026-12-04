@@ -470,3 +470,37 @@ def test_imageregistration_errors(tmp_path):
         imreg_shift.find_image_offset(r1, r1, metric_type="unknown_metric")
     with pytest.raises(rsgispy.RSGISPyException):
         imreg_warp.warp_with_gcps(r1, r1, str(tmp_path / "out.tif"))
+
+
+def test_numpy_shift_search_temporaries_stay_small(monkeypatch):
+    """
+    P1: the NumPy shift search builds the combined mask once per shift and
+    works through the overlap a few rows at a time, so its temporary arrays
+    stay far smaller than the image (the search of the whole overlap at once
+    held several image-sized copies per shift).
+    """
+    import tracemalloc
+
+    import rsgispy.imageregistration._helpers as imreg_helpers
+    from rsgispy._numba import disable_numba
+
+    rng = np.random.default_rng(3)
+    ref = rng.normal(size=(1, 600, 600)).cumsum(2)
+    flt = np.roll(ref, 1, axis=2) + rng.normal(0.0, 0.01, ref.shape)
+    ref_v = np.ones((600, 600), dtype=bool)
+    ref_v[::7, ::5] = False
+    flt_v = np.ones((600, 600), dtype=bool)
+    monkeypatch.setattr(imreg_helpers, "_SHIFT_BLOCK_PXLS", 4096)
+    for metric_id in (rsgispy.METRIC_CORRELATION, rsgispy.METRIC_MUTUAL_INFO):
+        with disable_numba():
+            tracemalloc.start()
+            try:
+                surface, _ = imreg_helpers.search_shift_surface(
+                    ref, flt, ref_v, flt_v, metric_id, True, 1, 1
+                )
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        assert np.unravel_index(np.nanargmax(surface), surface.shape) == (1, 0)
+        assert peak < ref.nbytes / 2
+

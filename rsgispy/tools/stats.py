@@ -559,6 +559,17 @@ def _mutual_information(
     if np.ptp(a_vals) == 0.0 or np.ptp(b_vals) == 0.0:
         return 0.0
     c_xy, _, _ = np.histogram2d(a_vals, b_vals, bins=hist_bins)
+    return _mutual_information_from_counts(c_xy, normalised=normalised)
+
+
+def _mutual_information_from_counts(
+    c_xy: np.ndarray,
+    normalised: bool = False,
+) -> float:
+    """
+    Mutual Information (or Normalised Mutual Information) from the joint
+    histogram ``c_xy`` of two samples (as returned by :func:`numpy.histogram2d`).
+    """
     total = float(c_xy.sum())
     if total <= 0.0:
         return 0.0

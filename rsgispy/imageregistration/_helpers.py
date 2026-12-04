@@ -4,7 +4,7 @@ and tie-point I/O helpers for :mod:`rsgispy.imageregistration`.
 """
 
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import geopandas as gpd
 import numpy as np
@@ -33,7 +33,7 @@ from rsgispy.imageregistration._kernels import (
     masked_values_finite,
     shift_surface_kernel,
 )
-from rsgispy.tools.stats import calc_similarity_metric
+from rsgispy.tools.stats import _mutual_information_from_counts, calc_similarity_metric
 from rsgispy.tools.tables import _TABLE_EXTS, write_dataframe_table
 from rsgispy.vectorprocess import _VECTOR_EXTS, is_geoparquet_file, write_vec_gdf
 
@@ -104,6 +104,122 @@ def refine_grid_subpixel(
     return float(iy) + sy_off, float(ix) + sx_off, val
 
 
+#: Pixels in each row block of the NumPy shift search: it bounds the size of
+#: the temporary arrays (the compiled kernel needs none).
+_SHIFT_BLOCK_PXLS = 1 << 18
+
+
+def _overlap_blocks(
+    ref_b: np.ndarray,
+    flt_b: np.ndarray,
+    mask: Optional[np.ndarray],
+) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
+    """
+    Yield the matched ``(ref, flt)`` values of the overlap views ``ref_b`` and
+    ``flt_b`` one block of rows at a time: views of the block when ``mask`` is
+    ``None`` (every pixel valid), otherwise copies of its valid pixels (a
+    block with none is skipped).
+    """
+    n_rows, n_cols = ref_b.shape
+    step = max(1, _SHIFT_BLOCK_PXLS // max(1, n_cols))
+    for r_0 in range(0, n_rows, step):
+        r_1 = min(n_rows, r_0 + step)
+        if mask is None:
+            yield ref_b[r_0:r_1], flt_b[r_0:r_1]
+            continue
+        blk_mask = mask[r_0:r_1]
+        r_vals = ref_b[r_0:r_1][blk_mask]
+        if r_vals.size:
+            yield r_vals, flt_b[r_0:r_1][blk_mask]
+
+
+def _overlap_similarity(
+    ref_b: np.ndarray,
+    flt_b: np.ndarray,
+    mask: Optional[np.ndarray],
+    n_val: int,
+    metric_id: int,
+    hist_bins: int,
+) -> float:
+    """
+    :func:`rsgispy.tools.stats.calc_similarity_metric` of the ``n_val`` valid
+    pixel pairs of the float64 overlap views ``ref_b`` and ``flt_b`` (``mask``
+    selects them; ``None`` when all are valid), computed one block of rows at
+    a time (:func:`_overlap_blocks`) so the temporary arrays stay small.
+    Correlation takes two passes (means, then deviations); mutual information
+    takes two passes (minimum/maximum, then binning with the bin edges of the
+    whole overlap, so the summed histogram is exactly that of the whole
+    overlap).
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    # pylint: disable=too-many-return-statements
+    if n_val < 2:
+        return float("nan")
+    if metric_id == rsgispy.METRIC_CORRELATION:
+        r_sum = 0.0
+        f_sum = 0.0
+        for r_blk, f_blk in _overlap_blocks(ref_b, flt_b, mask):
+            r_sum += float(np.sum(r_blk))
+            f_sum += float(np.sum(f_blk))
+        r_mean = r_sum / n_val
+        f_mean = f_sum / n_val
+        r_ss = 0.0
+        f_ss = 0.0
+        rf_s = 0.0
+        for r_blk, f_blk in _overlap_blocks(ref_b, flt_b, mask):
+            r_0 = r_blk - r_mean
+            f_0 = f_blk - f_mean
+            r_ss += float(np.sum(r_0 * r_0))
+            f_ss += float(np.sum(f_0 * f_0))
+            rf_s += float(np.sum(r_0 * f_0))
+        denom = float(np.sqrt(r_ss * f_ss))
+        if denom <= 1e-12:
+            return 0.0
+        return float(rf_s / denom)
+    if metric_id in (
+        rsgispy.METRIC_EUCLIDEAN,
+        rsgispy.METRIC_SQDIFF,
+        rsgispy.METRIC_MANHATTAN,
+    ):
+        acc = 0.0
+        for r_blk, f_blk in _overlap_blocks(ref_b, flt_b, mask):
+            diff = r_blk - f_blk
+            if metric_id == rsgispy.METRIC_MANHATTAN:
+                np.abs(diff, out=diff)
+            else:
+                np.multiply(diff, diff, out=diff)
+            acc += float(np.sum(diff))
+        mean = acc / n_val
+        return float(np.sqrt(mean)) if metric_id == rsgispy.METRIC_EUCLIDEAN else mean
+    if metric_id in (rsgispy.METRIC_MUTUAL_INFO, rsgispy.METRIC_NORM_MUTUAL_INFO):
+        # np.minimum/np.maximum propagate NaN as np.min/np.max do, so the
+        # histogram raises the same ValueError for non-finite values.
+        lims = None
+        for r_blk, f_blk in _overlap_blocks(ref_b, flt_b, mask):
+            blk = (np.min(r_blk), np.max(r_blk), np.min(f_blk), np.max(f_blk))
+            lims = blk if lims is None else (
+                np.minimum(lims[0], blk[0]),
+                np.maximum(lims[1], blk[1]),
+                np.minimum(lims[2], blk[2]),
+                np.maximum(lims[3], blk[3]),
+            )
+        a_min, a_max, b_min, b_max = lims
+        if a_max - a_min == 0.0 or b_max - b_min == 0.0:
+            return 0.0
+        hist_range = [[a_min, a_max], [b_min, b_max]]
+        c_xy = np.zeros((hist_bins, hist_bins), dtype=np.float64)
+        for r_blk, f_blk in _overlap_blocks(ref_b, flt_b, mask):
+            c_xy += np.histogram2d(
+                r_blk.ravel(), f_blk.ravel(), bins=hist_bins, range=hist_range
+            )[0]
+        return _mutual_information_from_counts(
+            c_xy, normalised=metric_id == rsgispy.METRIC_NORM_MUTUAL_INFO
+        )
+    r_sub = ref_b.ravel() if mask is None else ref_b[mask]
+    f_sub = flt_b.ravel() if mask is None else flt_b[mask]
+    return calc_similarity_metric(r_sub, f_sub, metric_id=metric_id, hist_bins=hist_bins)
+
+
 def search_shift_surface(
     ref_bands_arr: np.ndarray,
     flt_bands_arr: np.ndarray,
@@ -120,6 +236,11 @@ def search_shift_surface(
     Evaluate a similarity/distance surface over integer pixel shifts
     ``sy in [-y_search, y_search]``, ``sx in [-x_search, x_search]`` where
     ``flt`` shifted by ``(-sy, -sx)`` aligns with ``ref``.
+
+    The compiled kernel computes each metric directly from the arrays; the
+    NumPy fallback builds the combined valid mask once per shift and works
+    through the overlap in blocks of rows (:func:`_overlap_similarity`), so
+    neither allocates temporary arrays the size of the image per shift.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     if (
@@ -149,6 +270,8 @@ def search_shift_surface(
             )
         return surface, counts
 
+    ref_bands_arr = np.asarray(ref_bands_arr, dtype=np.float64)
+    flt_bands_arr = np.asarray(flt_bands_arr, dtype=np.float64)
     sy_vals = np.arange(-int(y_search), int(y_search) + 1)
     sx_vals = np.arange(-int(x_search), int(x_search) + 1)
     h, w = ref_valid.shape
@@ -173,6 +296,7 @@ def search_shift_surface(
             if c_ref_1 <= c_ref_0:
                 continue
 
+            # The combined mask is built once per shift and shared by the bands.
             mask = (
                 ref_valid[r_ref_0:r_ref_1, c_ref_0:c_ref_1]
                 & flt_valid[r_flt_0:r_flt_1, c_flt_0:c_flt_1]
@@ -180,13 +304,17 @@ def search_shift_surface(
             n_val = int(np.count_nonzero(mask))
             if n_val < min_valid_pxls:
                 continue
+            blk_mask = None if n_val == mask.size else mask
 
             band_scores: List[float] = []
             for b in range(n_bands):
-                r_sub = ref_bands_arr[b, r_ref_0:r_ref_1, c_ref_0:c_ref_1][mask]
-                f_sub = flt_bands_arr[b, r_flt_0:r_flt_1, c_flt_0:c_flt_1][mask]
-                val = calc_similarity_metric(
-                    r_sub, f_sub, metric_id=metric_id, hist_bins=hist_bins
+                val = _overlap_similarity(
+                    ref_bands_arr[b, r_ref_0:r_ref_1, c_ref_0:c_ref_1],
+                    flt_bands_arr[b, r_flt_0:r_flt_1, c_flt_0:c_flt_1],
+                    blk_mask,
+                    n_val,
+                    int(metric_id),
+                    hist_bins,
                 )
                 if np.isfinite(val):
                     band_scores.append(val)

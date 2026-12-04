@@ -543,6 +543,151 @@ def test_non_finite_inputs_use_numpy_path():
     assert res_jit == res_py
 
 
+def _whole_overlap_shift_surface(ref, flt, ref_v, flt_v, metric_id, x_search, y_search, hist_bins):
+    """
+    The NumPy shift search before the row blocks: the metric of all the valid
+    pixels of each shift at once, averaged over the bands.
+    """
+    from rsgispy.tools.stats import calc_similarity_metric
+
+    h, w = ref_v.shape
+    surface = np.full((2 * y_search + 1, 2 * x_search + 1), np.nan)
+    counts = np.zeros(surface.shape, dtype=np.int64)
+    for yi in range(surface.shape[0]):
+        sy = yi - y_search
+        r0, r1 = max(0, sy), min(h, h + sy)
+        for xi in range(surface.shape[1]):
+            sx = xi - x_search
+            c0, c1 = max(0, sx), min(w, w + sx)
+            mask = ref_v[r0:r1, c0:c1] & flt_v[r0 - sy:r1 - sy, c0 - sx:c1 - sx]
+            if int(mask.sum()) < 16:
+                continue
+            scores = []
+            for b in range(ref.shape[0]):
+                val = calc_similarity_metric(
+                    ref[b, r0:r1, c0:c1][mask],
+                    flt[b, r0 - sy:r1 - sy, c0 - sx:c1 - sx][mask],
+                    metric_id=metric_id,
+                    hist_bins=hist_bins,
+                )
+                if np.isfinite(val):
+                    scores.append(val)
+            if scores:
+                surface[yi, xi] = np.mean(scores)
+                counts[yi, xi] = int(mask.sum())
+    return surface, counts
+
+
+def _shift_search_images(seed, h=40, w=46):
+    """Two-band shifted images with nodata, including rows with no valid pixel."""
+    rng = np.random.default_rng(seed)
+    img = rng.normal(size=(2, h + 6, w + 6)).cumsum(1).cumsum(2)
+    ref = img[:, 3:3 + h, 3:3 + w]
+    flt = img[:, 2:2 + h, 4:4 + w] + rng.normal(0, 0.05, (2, h, w))
+    ref_v = rng.random((h, w)) > 0.1
+    flt_v = rng.random((h, w)) > 0.1
+    ref_v[10:14] = False
+    flt_v[:, 30:33] = False
+    return ref, flt, ref_v, flt_v
+
+
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("nodata", [False, True])
+def test_search_shift_surface_numpy_blocks_match_whole_overlap(
+    monkeypatch, metric_id, nodata
+):
+    """
+    P1: the NumPy shift search, which works through the overlap a few rows
+    at a time, gives the surface of the search over the whole overlap at
+    once, including blocks with no valid pixel.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    ref, flt, ref_v, flt_v = _shift_search_images(40 + metric_id)
+    if not nodata:
+        ref_v[:] = True
+        flt_v[:] = True
+    monkeypatch.setattr(imreg_helpers, "_SHIFT_BLOCK_PXLS", 97)
+    with disable_numba():
+        surf, cnt = imreg_helpers.search_shift_surface(
+            ref, flt, ref_v, flt_v, metric_id, metric_id in (4, 5, 6), 3, 2, 24, 16
+        )
+    exp_surf, exp_cnt = _whole_overlap_shift_surface(
+        ref, flt, ref_v, flt_v, metric_id, 3, 2, 24
+    )
+    np.testing.assert_array_equal(cnt, exp_cnt)
+    np.testing.assert_allclose(surf, exp_surf, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_search_shift_surface_numpy_blocks_non_finite(monkeypatch):
+    """
+    P1: non-finite values keep their effect in the row-blocked NumPy search:
+    a band with NaN is left out of the average, and mutual information raises
+    numpy's ValueError as before.
+    """
+    import rsgispy.imageregistration._helpers as imreg_helpers
+
+    ref, flt, ref_v, flt_v = _shift_search_images(70)
+    ref = ref.copy()
+    ref[0, 20, 20] = np.nan
+    ref_v[20, 20] = True
+    monkeypatch.setattr(imreg_helpers, "_SHIFT_BLOCK_PXLS", 97)
+    with disable_numba():
+        surf, cnt = imreg_helpers.search_shift_surface(
+            ref, flt, ref_v, flt_v, 4, True, 2, 2, 24, 16
+        )
+        with pytest.raises(ValueError):
+            imreg_helpers.search_shift_surface(ref, flt, ref_v, flt_v, 5, True, 2, 2, 24, 16)
+    exp_surf, exp_cnt = _whole_overlap_shift_surface(ref, flt, ref_v, flt_v, 4, 2, 2, 24)
+    np.testing.assert_array_equal(cnt, exp_cnt)
+    np.testing.assert_allclose(surf, exp_surf, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+@needs_numba
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_shift_surface_kernel_equals_gathered_metric(metric_id):
+    """
+    P1: the shift kernel, which computes each metric straight from the
+    arrays, gives exactly (bit for bit) the compiled metric of the gathered
+    valid pixels, which is what the kernel computed with its buffers.
+    """
+    from rsgispy.imageregistration._kernels import _similarity_1d, shift_surface_kernel
+
+    ref, flt, ref_v, flt_v = (
+        np.ascontiguousarray(arr) for arr in _shift_search_images(60 + metric_id)
+    )
+    y_search, x_search, bins = 2, 3, 24
+    surf, cnt = shift_surface_kernel(
+        ref, flt, ref_v, flt_v, y_search, x_search, metric_id, bins, 16
+    )
+    h, w = ref_v.shape
+    exp = np.full(surf.shape, np.nan)
+    for yi in range(surf.shape[0]):
+        sy = yi - y_search
+        r0, r1 = max(0, sy), min(h, h + sy)
+        for xi in range(surf.shape[1]):
+            sx = xi - x_search
+            c0, c1 = max(0, sx), min(w, w + sx)
+            mask = ref_v[r0:r1, c0:c1] & flt_v[r0 - sy:r1 - sy, c0 - sx:c1 - sx]
+            n_val = int(mask.sum())
+            assert cnt[yi, xi] == (n_val if n_val >= 16 else 0)
+            score_sum, n_scores = 0.0, 0
+            for b in range(ref.shape[0]):
+                val = _similarity_1d(
+                    np.ascontiguousarray(ref[b, r0:r1, c0:c1][mask]),
+                    np.ascontiguousarray(flt[b, r0 - sy:r1 - sy, c0 - sx:c1 - sx][mask]),
+                    n_val,
+                    metric_id,
+                    bins,
+                )
+                if np.isfinite(val):
+                    score_sum += val
+                    n_scores += 1
+            if n_val >= 16 and n_scores:
+                exp[yi, xi] = score_sum / n_scores
+    np.testing.assert_array_equal(surf, exp)
+
+
 @needs_numba
 def test_stat_mode_kernel_matches_numpy():
     from rsgispy.imagefilter._helpers import _stat_mode_numpy, stat_mode
