@@ -847,3 +847,46 @@ def test_tie_point_coords_cross_crs(tmp_path):
         assert summary["rmse"] == pytest.approx(full["rmse"], abs=1e-6)
         with rasterio.open(out_img) as src:
             np.testing.assert_allclose(src.read(1), full_arr, atol=1e-3)
+
+
+@pytest.mark.parametrize("in_ext", [".gpkg", ".parquet"])
+def test_filter_tie_points_keeps_vector_crs(tmp_path, in_ext):
+    """The CRS of a vector or GeoParquet tie-point file reaches a vector output."""
+    import pyproj
+
+    tie_df = _synthetic_tie_df(12)
+    gdf = gpd.GeoDataFrame(
+        tie_df,
+        geometry=gpd.points_from_xy(tie_df["flt_x"], tie_df["flt_y"]),
+        crs="EPSG:32630",
+    )
+    in_file = str(tmp_path / f"tie_points{in_ext}")
+    if in_ext == ".parquet":
+        gdf.to_parquet(in_file)
+    else:
+        gdf.to_file(in_file)
+
+    read_df = read_tie_points_file(in_file)
+    assert "geometry" not in read_df.columns
+    assert pyproj.CRS.from_user_input(read_df.attrs["crs"]).to_epsg() == 32630
+
+    out_file = str(tmp_path / "filtered.gpkg")
+    imreg_tp.filter_tie_points_outliers(in_file, out_gcp_file=out_file, rnd_seed=0)
+    out_gdf = gpd.read_file(out_file)
+    assert len(out_gdf) == len(tie_df)
+    assert out_gdf.crs is not None and out_gdf.crs.to_epsg() == 32630
+
+    # A plain Parquet table keeps the CRS in its pandas metadata.
+    pq_file = str(tmp_path / "filtered_table.parquet")
+    imreg_tp.filter_tie_points_outliers(in_file, out_gcp_file=pq_file, rnd_seed=0)
+    pq_df = read_tie_points_file(pq_file)
+    assert pyproj.CRS.from_user_input(pq_df.attrs["crs"]).to_epsg() == 32630
+
+
+def test_generated_tie_points_carry_crs(tmp_path):
+    """Tie points from generate_tie_points are written to vector files with a CRS."""
+    _, _, tie_df = _make_offset_pair(tmp_path)
+    out_file = str(tmp_path / "filtered.gpkg")
+    imreg_tp.filter_tie_points_outliers(tie_df, out_gcp_file=out_file, rnd_seed=0)
+    out_gdf = gpd.read_file(out_file)
+    assert out_gdf.crs is not None and out_gdf.crs.to_epsg() == 32630

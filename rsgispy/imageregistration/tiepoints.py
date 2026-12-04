@@ -32,6 +32,7 @@ from rsgispy.imageregistration import (
     TYPE_RSGIS_IMG2MAP,
 )
 from rsgispy.imageregistration._helpers import (
+    crs_to_attr,
     find_surface_extremum,
     load_tie_points_table,
     refine_grid_subpixel,
@@ -479,6 +480,9 @@ def generate_tie_points(
         if records
         else pd.DataFrame({c: pd.Series(dtype="float64") for c in _TIE_POINT_COLUMNS})
     )
+    crs_wkt = crs_to_attr(ref_crs)
+    if crs_wkt is not None:
+        tie_df.attrs["crs"] = crs_wkt
     if out_gcp_file is not None:
         write_tie_points_file(
             tie_df, out_gcp_file, output_type=output_type, crs=ref_crs
@@ -834,10 +838,8 @@ def filter_tie_points_outliers(
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches
-    src_crs = getattr(tie_points, "crs", None)
     tie_df = load_tie_points_table(tie_points)
-    if src_crs is None:
-        src_crs = getattr(tie_df, "crs", None)
+    src_crs = tie_df.attrs.get("crs")
 
     if len(tie_df) == 0:
         raise rsgispy.RSGISPyException("Input tie_points table is empty.")

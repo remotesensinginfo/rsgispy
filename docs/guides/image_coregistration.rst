@@ -270,9 +270,12 @@ in map units) and ``dx_pxl``/``dy_pxl`` (pixels), and the match score
 ``metric``. Pass ``out_gcp_file`` to write the tie points to a file instead
 (CSV, Parquet, a vector layer such as GeoPackage, or the ENVI / RSGISLib GCP
 text formats selected with ``output_type``, e.g.
-``rsgispy.imageregistration.TYPE_ENVI_IMG2IMG``). The text files rsgispy
-writes hold 0-based (GDAL) image coordinates, which rsgispy reads back
-unchanged; RSGISLib and ENVI use 1-based image coordinates.
+``rsgispy.imageregistration.TYPE_ENVI_IMG2IMG``). A vector layer gets the
+reference image's CRS. Tie points read from a vector or GeoParquet file keep
+that file's CRS (in ``DataFrame.attrs["crs"]``), so filtering them into a
+vector layer keeps it too. The text files rsgispy writes hold 0-based (GDAL)
+image coordinates, which rsgispy reads back unchanged; RSGISLib and ENVI use
+1-based image coordinates.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python

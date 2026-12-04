@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pyproj
 import rasterio
 from rasterio.control import GroundControlPoint
@@ -204,17 +205,38 @@ def search_shift_surface(
     return surface, counts
 
 
+def crs_to_attr(crs: Any) -> Optional[str]:
+    """
+    Return ``crs`` as a WKT string for ``DataFrame.attrs["crs"]`` (``None``
+    if it is ``None``). A string, unlike a CRS object, survives pandas'
+    Parquet metadata.
+    """
+    if crs is None:
+        return None
+    return pyproj.CRS.from_user_input(crs).to_wkt()
+
+
+def _gdf_to_tie_df(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
+    """Drop the geometry of a tie-point GeoDataFrame, keeping its CRS in attrs."""
+    tie_df = pd.DataFrame(gdf.drop(columns=[gdf.geometry.name], errors="ignore"))
+    crs_wkt = crs_to_attr(gdf.crs)
+    if crs_wkt is not None:
+        tie_df.attrs["crs"] = crs_wkt
+    return tie_df
+
+
 def load_tie_points_table(
     tie_points: Union[pd.DataFrame, gpd.GeoDataFrame, str, os.PathLike],
 ) -> pd.DataFrame:
     """
     Normalise a tie-point DataFrame, GeoDataFrame, or file path into a
-    non-empty :class:`pandas.DataFrame` copy.
+    non-empty :class:`pandas.DataFrame` copy. The CRS of a GeoDataFrame or of
+    a vector or GeoParquet file is kept as WKT in ``attrs["crs"]``.
     """
     if isinstance(tie_points, (str, os.PathLike)):
         tie_df = read_tie_points_file(tie_points)
     elif isinstance(tie_points, gpd.GeoDataFrame):
-        tie_df = pd.DataFrame(tie_points.drop(columns=["geometry"], errors="ignore"))
+        tie_df = _gdf_to_tie_df(tie_points)
     else:
         tie_df = tie_points.copy()
 
@@ -283,7 +305,9 @@ def read_tie_points_file(in_gcp_file: Union[str, os.PathLike]) -> pd.DataFrame:
     Read tie points from a CSV, Parquet, vector point file, or RSGIS/ENVI GCP
     text file into a standardised :class:`pandas.DataFrame`.
 
-    Text files are identified by their header comment:
+    The geometry of a vector or GeoParquet file is dropped and its CRS kept as
+    WKT in ``DataFrame.attrs["crs"]``; :func:`write_tie_points_file` uses it
+    when no CRS is given. Text files are identified by their header comment:
 
     * ``#RSGIS_IMG2MAP`` (rsgispy), ``# RSGISLib Image to Map GCP File``,
       ``; ENVI Image to Map GCP File`` and ``; ENVI Registration GCP File``
@@ -312,14 +336,15 @@ def read_tie_points_file(in_gcp_file: Union[str, os.PathLike]) -> pd.DataFrame:
     lower_path = path_str.lower().strip()
 
     if is_geoparquet_file(path_str):
+        if b"geo" in (pq.read_schema(path_str).metadata or {}):
+            return _gdf_to_tie_df(gpd.read_parquet(path_str))
         return pd.read_parquet(path_str)
     if lower_path.endswith(".csv"):
         return pd.read_csv(path_str)
     if lower_path.endswith(".tsv"):
         return pd.read_csv(path_str, sep="\t")
     if lower_path.endswith(_VECTOR_EXTS):
-        gdf = gpd.read_file(path_str)
-        return pd.DataFrame(gdf.drop(columns=["geometry"], errors="ignore"))
+        return _gdf_to_tie_df(gpd.read_file(path_str))
 
     comment_lines: List[str] = []
     data_lines: List[Tuple[int, str]] = []
@@ -381,10 +406,13 @@ def write_tie_points_file(
 ) -> None:
     """
     Write a tie-point :class:`pandas.DataFrame` to a tabular file (CSV, Parquet,
-    etc.), vector point file, or RSGIS/ENVI GCP text file.
+    etc.), vector point file, or RSGIS/ENVI GCP text file. A vector file takes
+    its CRS from ``crs``, or else from ``tie_df.attrs["crs"]``.
     """
     path_str = os.fspath(out_gcp_file)
     lower_path = path_str.lower().strip()
+    if crs is None:
+        crs = tie_df.attrs.get("crs")
 
     if is_geoparquet_file(path_str) or lower_path.endswith(_TABLE_EXTS):
         write_dataframe_table(tie_df, path_str)
