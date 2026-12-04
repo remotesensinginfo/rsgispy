@@ -797,6 +797,44 @@ def _resolve_coord_columns(
     )
 
 
+def _refine_consensus_set(
+    mask: np.ndarray,
+    src_x: np.ndarray,
+    src_y: np.ndarray,
+    dst_x: np.ndarray,
+    dst_y: np.ndarray,
+    model_key: str,
+    residual_thres: float,
+    min_pts: int,
+    max_iter: int = 20,
+) -> np.ndarray:
+    """
+    Refine a RANSAC consensus set: refit the model on the set, reselect every
+    point within ``residual_thres`` of it, and repeat until the set stops
+    changing (at most ``max_iter`` times). A reselection that would leave fewer
+    than ``min_pts`` points, or a set that can't be fitted, stops the
+    refinement and keeps the current set.
+
+    :return: The refined inlier mask.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    mask = mask.copy()
+    for _ in range(max_iter):
+        idx = np.nonzero(mask)[0]
+        try:
+            model = fit_geometric_model(
+                src_x[idx], src_y[idx], dst_x[idx], dst_y[idx], model=model_key
+            )
+        except np.linalg.LinAlgError:
+            break
+        px, py = evaluate_geometric_model(model, src_x, src_y)
+        new_mask = np.hypot(px - dst_x, py - dst_y) <= residual_thres
+        if int(np.count_nonzero(new_mask)) < min_pts or np.array_equal(new_mask, mask):
+            break
+        mask = new_mask
+    return mask
+
+
 def filter_tie_points_outliers(
     tie_points: Union[pd.DataFrame, gpd.GeoDataFrame, str, os.PathLike],
     out_gcp_file: Optional[Union[str, os.PathLike]] = None,
@@ -814,6 +852,14 @@ def filter_tie_points_outliers(
     """
     Filter outlier tie points using RANSAC consensus or iterative residual
     thresholding.
+
+    RANSAC fits the model to ``max_trials`` random minimal samples and keeps
+    the largest consensus set (points within ``residual_thres``). It then
+    refits the model on that set and reselects every point within
+    ``residual_thres`` of the refit model, repeating until the set stops
+    changing (at most 20 times, and never below the model's minimum number of
+    points). The kept points are therefore those within ``residual_thres`` of
+    the returned model.
 
     :param tie_points: Input tie-point :class:`pandas.DataFrame`,
                        :class:`geopandas.GeoDataFrame`, or file path.
@@ -932,7 +978,16 @@ def filter_tie_points_outliers(
             raise rsgispy.RSGISPyException(
                 "RANSAC failed to find a consensus set meeting residual_thres."
             )
-        inlier_mask = best_mask
+        inlier_mask = _refine_consensus_set(
+            best_mask,
+            src_x,
+            src_y,
+            dst_x,
+            dst_y,
+            model_key,
+            residual_thres,
+            req_samples,
+        )
     else:
         while int(np.count_nonzero(inlier_mask)) > req_samples:
             cur_idx = np.nonzero(inlier_mask)[0]

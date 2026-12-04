@@ -613,3 +613,49 @@ def test_template_matching_drops_points_at_search_limit(tmp_path):
     tie_df = imreg_tp.generate_tie_points(ref_img, flt_img, search_area=10, **kwargs)
     assert len(tie_df) >= 4
     np.testing.assert_allclose(tie_df["dx_map"], -80.0, atol=2.5)
+
+
+def _noisy_affine_tie_points(seed, n_pts=200, n_outliers=30):
+    rng = np.random.default_rng(seed)
+    fx = rng.uniform(0.0, 1000.0, n_pts)
+    fy = rng.uniform(0.0, 1000.0, n_pts)
+    rx = 1.001 * fx + 0.002 * fy + 5.0 + rng.normal(0.0, 0.6, n_pts)
+    ry = -0.002 * fx + 0.999 * fy - 3.0 + rng.normal(0.0, 0.6, n_pts)
+    out_idx = rng.choice(n_pts, n_outliers, replace=False)
+    rx[out_idx] += rng.uniform(-50.0, 50.0, n_outliers)
+    return pd.DataFrame({"ref_x": rx, "ref_y": ry, "flt_x": fx, "flt_y": fy})
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_ransac_inliers_match_final_model(seed):
+    """RANSAC keeps exactly the points within residual_thres of the final model."""
+    tie_df = _noisy_affine_tie_points(seed)
+    inliers, diag = imreg_tp.filter_tie_points_outliers(
+        tie_df,
+        method=imreg.OUTLIER_METHOD_RANSAC,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        max_trials=200,
+        rnd_seed=seed,
+        return_model=True,
+    )
+    assert (inliers["residual"] <= 1.5).all()
+    px, py = imreg_tp.evaluate_geometric_model(
+        diag["model"], tie_df["flt_x"].to_numpy(), tie_df["flt_y"].to_numpy()
+    )
+    res_all = np.hypot(px - tie_df["ref_x"].to_numpy(), py - tie_df["ref_y"].to_numpy())
+    # No excluded point is within residual_thres of the final model.
+    assert int(np.count_nonzero(res_all <= 1.5)) == diag["n_inliers"]
+    np.testing.assert_allclose(
+        np.sort(res_all[res_all <= 1.5]), np.sort(inliers["residual"].to_numpy())
+    )
+
+    again = imreg_tp.filter_tie_points_outliers(
+        tie_df,
+        method=imreg.OUTLIER_METHOD_RANSAC,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        max_trials=200,
+        rnd_seed=seed,
+    )
+    pd.testing.assert_frame_equal(again, inliers)

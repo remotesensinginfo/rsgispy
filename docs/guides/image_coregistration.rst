@@ -303,8 +303,11 @@ agree with it:
 
 * ``OUTLIER_METHOD_RANSAC`` (recommended) repeatedly fits the model to random
   minimal subsets of the points and keeps the largest set that agrees within
-  ``residual_thres`` (map units). It copes with a large proportion of
-  outliers. Set ``rnd_seed`` for reproducible results.
+  ``residual_thres`` (map units). It then refits the model to that set and
+  reselects the points within ``residual_thres`` of it until the set stops
+  changing, so the inliers are exactly the points that agree with the final
+  model. It copes with a large proportion of outliers. Set ``rnd_seed`` for
+  reproducible results.
 * ``OUTLIER_METHOD_RESIDUAL`` fits all the points and removes the worst point
   until every residual is below ``residual_thres``.
 * ``OUTLIER_METHOD_MAD`` is like the residual method but with a threshold
