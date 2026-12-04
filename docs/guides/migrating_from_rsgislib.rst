@@ -311,10 +311,37 @@ file once (``gain`` divides the values, e.g. to rescale reflectance):
 
 The unmixing functions are in :mod:`rsgispy.imagespectral.unmixing` and
 accept the DataFrame or the converted file. Morphology operator files
-(``.gmtxt``, :func:`rsgispy.imagemorphology.create_circular_op`) and the
-RSGISLib GCP text formats
-(:data:`rsgispy.imageregistration.TYPE_RSGIS_IMG2MAP`,
-:data:`rsgispy.imageregistration.TYPE_RSGIS_MAPOFFS`) are still supported.
+(``.gmtxt``, :func:`rsgispy.imagemorphology.create_circular_op`) are still
+supported.
+
+GCP text files
+--------------
+
+The GCP files RSGISLib's image registration writes (image-to-map, map
+offsets, and its ENVI image-to-map and image-to-image files) can be passed
+wherever rsgispy takes tie points, e.g.
+:func:`rsgispy.imageregistration.warping.gcp_to_gdal` and
+:func:`rsgispy.imageregistration.warping.warp_with_tie_points`. Each file is
+recognised by its header. Two differences matter:
+
+* **Pixel coordinates.** RSGISLib and ENVI files hold 1-based image
+  coordinates. rsgispy uses GDAL's 0-based pixel/line and subtracts 1 when
+  reading them. The text files rsgispy writes
+  (``output_type`` = :data:`rsgispy.imageregistration.TYPE_RSGIS_IMG2MAP`,
+  :data:`~rsgispy.imageregistration.TYPE_RSGIS_MAPOFFS`,
+  :data:`~rsgispy.imageregistration.TYPE_ENVI_IMG2MAP` or
+  :data:`~rsgispy.imageregistration.TYPE_ENVI_IMG2IMG`) hold 0-based
+  coordinates, so RSGISLib and ENVI read them 1 pixel out.
+* **Map-offset units.** RSGISLib's map-offsets file holds, for each point,
+  the shift of the floating image in **floating-image pixels** (despite its
+  "(E,N)" header). rsgispy's ``TYPE_RSGIS_MAPOFFS`` holds offsets in **map
+  units** (``dx_map = ref_x - flt_x``). An RSGISLib file is read into
+  ``shift_pxl_x``/``shift_pxl_y`` columns, which the warping functions
+  convert using the floating image.
+
+RSGISLib's ENVI image-to-image files give no map coordinates for the
+reference points, so ``gcp_to_gdal`` also needs the reference image
+(``ref_img=``) to convert them.
 
 What is not ported
 ------------------

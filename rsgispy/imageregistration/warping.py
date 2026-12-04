@@ -28,6 +28,7 @@ from rsgispy.imageregistration import (
     TRANSFORM_TPS,
 )
 from rsgispy.imageregistration._helpers import (
+    complete_tie_point_coords,
     copy_raster_with_updates,
     df_to_gcps,
     load_tie_points_table,
@@ -81,6 +82,7 @@ def gcp_to_gdal(
     gcp_epsg: Optional[int] = None,
     *,
     gcp_crs: Optional[Any] = None,
+    ref_img: Optional[Union[str, os.PathLike]] = None,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
     no_data_val: Optional[float] = None,
@@ -91,15 +93,33 @@ def gcp_to_gdal(
     Attach tie points from a GCP file or :class:`pandas.DataFrame` as raster
     Ground Control Points (GCPs) in ``output_img``.
 
+    Each GCP joins a pixel/line in ``input_img`` (the floating image) to a map
+    coordinate (``ref_x``, ``ref_y``) in the GCP CRS. Every tie-point layout
+    :func:`~rsgispy.imageregistration.tiepoints.generate_tie_points` and
+    RSGISLib write is accepted; missing columns are derived:
+
+    * ``flt_pxl_x/flt_pxl_y`` from ``flt_x/flt_y`` (map coordinates in the GCP
+      CRS, as in a ``TYPE_RSGIS_MAPOFFS`` file), using ``input_img``;
+    * ``flt_pxl_x/flt_pxl_y`` from the floating-image pixel shifts of an
+      RSGISLib map-offsets file (``shift_pxl_x/shift_pxl_y``): the pixel of
+      ``(ref_x, ref_y)`` in ``input_img`` minus the shift;
+    * ``ref_x/ref_y`` from reference-image pixel coordinates
+      (``ref_pxl_x/ref_pxl_y``, an ENVI image-to-image file), which needs
+      ``ref_img``.
+
     :param input_img: Path to the input raster image.
     :param output_img: Path to the output image containing embedded GCPs.
     :param in_gcp_file: Tie-point file path (RSGIS/ENVI GCP text, CSV, Parquet,
                         or vector file) or a :class:`pandas.DataFrame`.
-    :param gcp_epsg: Optional EPSG code for GCP coordinates (defaults to
-                     ``input_img`` CRS).
+    :param gcp_epsg: Optional EPSG code for GCP coordinates (defaults to the
+                     CRS of ``ref_img`` if given, else of ``input_img``).
     :param gcp_crs: Optional full CRS (``rasterio.crs.CRS``, ``pyproj.CRS``,
                     WKT, or PROJ string) for GCP coordinates; takes precedence
                     over ``gcp_epsg`` when provided.
+    :param ref_img: Optional reference image, used to convert reference-image
+                    pixel coordinates (``ref_pxl_x``, ``ref_pxl_y``) into map
+                    coordinates when the tie points have no ``ref_x``/``ref_y``
+                    (Default = ``None``).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
     :param datatype: Optional ``rsgispy.TYPE_*`` output data type (``None``
                      preserves input pixel dtype).
@@ -126,15 +146,45 @@ def gcp_to_gdal(
     ensure_file_exists(in_path, label="Input image")
 
     tie_df = load_tie_points_table(in_gcp_file)
-    gcps = df_to_gcps(tie_df)
+
+    ref_transform = None
+    ref_crs = None
+    if ref_img is not None:
+        ref_path = os.fspath(ref_img)
+        ensure_file_exists(ref_path, label="Reference image")
+        with rasterio.open(ref_path, "r") as ref_src:
+            ref_transform = ref_src.transform
+            ref_crs = ref_src.crs
 
     with rasterio.open(in_path, "r") as src:
         if gcp_crs is not None:
             eff_gcp_crs = rasterio.crs.CRS.from_user_input(gcp_crs)
         elif gcp_epsg is not None:
             eff_gcp_crs = rasterio.crs.CRS.from_epsg(gcp_epsg)
+        elif ref_crs is not None:
+            eff_gcp_crs = ref_crs
         else:
             eff_gcp_crs = src.crs
+        complete_tie_point_coords(
+            tie_df,
+            src.transform,
+            flt_crs=src.crs,
+            map_crs=eff_gcp_crs,
+            ref_transform=ref_transform,
+            ref_crs=ref_crs,
+        )
+
+    if not {"ref_x", "ref_y"}.issubset(tie_df.columns) and {
+        "ref_pxl_x",
+        "ref_pxl_y",
+    }.issubset(tie_df.columns):
+        raise rsgispy.RSGISPyException(
+            "The tie points have reference-image pixel coordinates "
+            "('ref_pxl_x', 'ref_pxl_y', e.g. from an ENVI image-to-image file) "
+            "but no map coordinates ('ref_x', 'ref_y'). Pass ref_img (the "
+            "reference image) to convert them."
+        )
+    gcps = df_to_gcps(tie_df)
 
     nd_val = _copy_raster_with_gcps(
         in_path,
@@ -490,26 +540,25 @@ def warp_with_tie_points(
         b = ref_src.bounds
         ref_extent = (float(b.left), float(b.bottom), float(b.right), float(b.top))
         ref_size = (ref_src.width, ref_src.height)
-        if not {"ref_x", "ref_y"}.issubset(tie_df.columns) and {
-            "ref_pxl_x",
-            "ref_pxl_y",
-        }.issubset(tie_df.columns):
-            rx, ry = ref_src.transform @ (
-                tie_df["ref_pxl_x"].to_numpy(dtype=np.float64),
-                tie_df["ref_pxl_y"].to_numpy(dtype=np.float64),
+        # Map coordinates (ref_x/ref_y, flt_x/flt_y) are in the reference CRS.
+        complete_tie_point_coords(
+            tie_df,
+            flt_src.transform,
+            flt_crs=flt_crs,
+            map_crs=ref_crs,
+            ref_transform=ref_src.transform,
+        )
+        missing = [
+            col
+            for col in ("ref_x", "ref_y", "flt_x", "flt_y")
+            if col not in tie_df.columns
+        ]
+        if missing:
+            raise rsgispy.RSGISPyException(
+                f"Tie points are missing {', '.join(missing)} and they cannot be "
+                "derived from the other columns "
+                f"({', '.join(map(str, tie_df.columns))})."
             )
-            tie_df["ref_x"] = rx
-            tie_df["ref_y"] = ry
-        if not {"flt_x", "flt_y"}.issubset(tie_df.columns) and {
-            "flt_pxl_x",
-            "flt_pxl_y",
-        }.issubset(tie_df.columns):
-            fx, fy = flt_src.transform @ (
-                tie_df["flt_pxl_x"].to_numpy(dtype=np.float64),
-                tie_df["flt_pxl_y"].to_numpy(dtype=np.float64),
-            )
-            tie_df["flt_x"] = fx
-            tie_df["flt_y"] = fy
 
     t_key = transform_type.strip().lower()
     if t_key not in (

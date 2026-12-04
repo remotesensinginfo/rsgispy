@@ -3,6 +3,7 @@ Unit tests for rsgispy.imageregistration.
 """
 
 import importlib.util
+import warnings
 
 import geopandas as gpd
 import numpy as np
@@ -470,3 +471,422 @@ def test_imageregistration_errors(tmp_path):
         imreg_shift.find_image_offset(r1, r1, metric_type="unknown_metric")
     with pytest.raises(rsgispy.RSGISPyException):
         imreg_warp.warp_with_gcps(r1, r1, str(tmp_path / "out.tif"))
+
+
+# ---------------------------------------------------------------------------
+# Tie-point text files: RSGISLib / ENVI interoperability
+# ---------------------------------------------------------------------------
+
+# Lines from RSGISLib's python_tests/data/imageregistration/reg_gcps.txt.
+_RSGISLIB_IMG2MAP_TXT = (
+    "# RSGISLib Image to Map GCP File\n"
+    "# Reference Map (E,N), Floating Image (x,y), Metric Value\n"
+    "#\n"
+    "257964.685481742461,282414.327403539442,38.000000000000,43.000000000000,"
+    "1.000000000000\n"
+    "258464.685481742461,282414.327403539442,88.000000000000,43.000000000000,"
+    "1.000000000000\n"
+    "257964.685481742461,281914.327403539442,38.000000000000,93.000000000000,"
+    "1.000000000000\n"
+    "# End Of File\n"
+)
+
+
+def _write_rsgislib_gcp_file(path, tie_df, fmt, flt_transform):
+    """
+    Write tie points the way RSGISLib's exporters do
+    (``RSGISImageRegistration.cpp``): image coordinates are 1-based (GDAL
+    pixel/line + 1) and the map-offsets file holds floating-image pixel shifts.
+    """
+    lines = []
+    if fmt == "img2map":
+        lines += [
+            "# RSGISLib Image to Map GCP File",
+            "# Reference Map (E,N), Floating Image (x,y), Metric Value",
+            "#",
+        ]
+        for _, row in tie_df.iterrows():
+            lines.append(
+                f"{row['ref_x']:.12f},{row['ref_y']:.12f},"
+                f"{row['flt_pxl_x'] + 1:.12f},{row['flt_pxl_y'] + 1:.12f},"
+                f"{row['metric']:.12f}"
+            )
+        lines.append("# End Of File")
+    elif fmt == "mapoffs":
+        lines += [
+            "# RSGISLib Map offsets GCP File",
+            "# Eastings, Northings, Offset to correct location for floating image "
+            "(E,N), Metric Value",
+            "#",
+        ]
+        for _, row in tie_df.iterrows():
+            px, py = ~flt_transform @ (row["ref_x"], row["ref_y"])
+            lines.append(
+                f"{row['ref_x']:.12f},{row['ref_y']:.12f},"
+                f"{px - row['flt_pxl_x']:.12f},{py - row['flt_pxl_y']:.12f},"
+                f"{row['metric']:.12f}"
+            )
+        lines.append("# End Of File")
+    elif fmt == "envi_img2map":
+        lines += [
+            "; ENVI Image to Map GCP File",
+            "; projection info = ... ",
+            "; warp file: ... ",
+            "; Map (x,y), Image (x,y)",
+            ";",
+        ]
+        for _, row in tie_df.iterrows():
+            lines.append(
+                f"\t{row['ref_x']:.12f}\t{row['ref_y']:.12f}"
+                f"\t{row['flt_pxl_x'] + 1:.12f}\t{row['flt_pxl_y'] + 1:.12f}"
+            )
+    elif fmt == "envi_img2img":
+        lines += [
+            "; ENVI Image to Image GCP File",
+            "; base file: ... ",
+            "; warp file: ... ",
+            "; Base Image (x,y), Warp Image (x,y)",
+            ";",
+        ]
+        for _, row in tie_df.iterrows():
+            lines.append(
+                f"\t{row['ref_pxl_x'] + 1:.12f}\t{row['ref_pxl_y'] + 1:.12f}"
+                f"\t{row['flt_pxl_x'] + 1:.12f}\t{row['flt_pxl_y'] + 1:.12f}"
+            )
+    else:
+        raise ValueError(fmt)
+    with open(path, "w", encoding="utf-8") as fp:
+        fp.write("\n".join(lines) + "\n")
+    return path
+
+
+def _synthetic_tie_df(n_pts=6):
+    """Tie-point table with every column generate_tie_points writes."""
+    rng = np.random.default_rng(3)
+    ref_pxl_x = rng.uniform(10.0, 90.0, n_pts)
+    ref_pxl_y = rng.uniform(10.0, 90.0, n_pts)
+    ref_x = 500000.0 + 10.0 * ref_pxl_x
+    ref_y = 5200000.0 - 10.0 * ref_pxl_y
+    flt_x = ref_x + 30.0
+    flt_y = ref_y - 20.0
+    return pd.DataFrame(
+        {
+            "ref_x": ref_x,
+            "ref_y": ref_y,
+            "flt_x": flt_x,
+            "flt_y": flt_y,
+            "ref_pxl_x": ref_pxl_x,
+            "ref_pxl_y": ref_pxl_y,
+            "flt_pxl_x": (flt_x - 500030.0) / 10.0,
+            "flt_pxl_y": (5199980.0 - flt_y) / 10.0,
+            "dx_map": ref_x - flt_x,
+            "dy_map": ref_y - flt_y,
+            "dx_pxl": (ref_x - flt_x) / 10.0,
+            "dy_pxl": (ref_y - flt_y) / 10.0,
+            "metric": rng.uniform(0.5, 1.0, n_pts),
+        }
+    )
+
+
+def test_read_rsgislib_img2map_file_is_one_based(tmp_path):
+    """RSGISLib image-to-map files hold 1-based image coordinates."""
+    gcp_file = tmp_path / "reg_gcps.txt"
+    gcp_file.write_text(_RSGISLIB_IMG2MAP_TXT, encoding="utf-8")
+    df = read_tie_points_file(str(gcp_file))
+    assert list(df.columns) == ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y", "metric"]
+    # RSGISLib's gcp_to_gdal (RSGISAddGCPsGDAL) uses imgX - 1 as the GDAL pixel.
+    np.testing.assert_allclose(df["flt_pxl_x"], [37.0, 87.0, 37.0])
+    np.testing.assert_allclose(df["flt_pxl_y"], [42.0, 42.0, 92.0])
+    np.testing.assert_allclose(df["ref_x"], [257964.685481742461, 258464.685481742461,
+                                            257964.685481742461])
+    np.testing.assert_allclose(df["metric"], 1.0)
+
+
+def test_read_rsgislib_mapoffs_file_keeps_pixel_shifts(tmp_path):
+    """RSGISLib map-offset files hold floating-image pixel shifts, not pixels."""
+    tie_df = _synthetic_tie_df()
+    flt_transform = rasterio.transform.from_origin(500030.0, 5199980.0, 10.0, 10.0)
+    gcp_file = _write_rsgislib_gcp_file(
+        str(tmp_path / "mapoffs.txt"), tie_df, "mapoffs", flt_transform
+    )
+    df = read_tie_points_file(gcp_file)
+    assert list(df.columns) == ["ref_x", "ref_y", "shift_pxl_x", "shift_pxl_y", "metric"]
+    assert "flt_pxl_x" not in df.columns
+    np.testing.assert_allclose(df["ref_x"], tie_df["ref_x"])
+    # Floating pixel = floating pixel of (E, N) - shift.
+    px, py = ~flt_transform @ (tie_df["ref_x"].to_numpy(), tie_df["ref_y"].to_numpy())
+    np.testing.assert_allclose(px - df["shift_pxl_x"], tie_df["flt_pxl_x"], atol=1e-9)
+    np.testing.assert_allclose(py - df["shift_pxl_y"], tie_df["flt_pxl_y"], atol=1e-9)
+
+
+@pytest.mark.parametrize("fmt", ["envi_img2map", "envi_img2img"])
+def test_read_envi_gcp_files_are_one_based(tmp_path, fmt):
+    """ENVI (and RSGISLib's ENVI) GCP files hold 1-based image coordinates."""
+    tie_df = _synthetic_tie_df()
+    flt_transform = rasterio.transform.from_origin(500030.0, 5199980.0, 10.0, 10.0)
+    gcp_file = _write_rsgislib_gcp_file(
+        str(tmp_path / f"{fmt}.pts"), tie_df, fmt, flt_transform
+    )
+    df = read_tie_points_file(gcp_file)
+    np.testing.assert_allclose(df["flt_pxl_x"], tie_df["flt_pxl_x"], atol=1e-9)
+    np.testing.assert_allclose(df["flt_pxl_y"], tie_df["flt_pxl_y"], atol=1e-9)
+    if fmt == "envi_img2img":
+        np.testing.assert_allclose(df["ref_pxl_x"], tie_df["ref_pxl_x"], atol=1e-9)
+        np.testing.assert_allclose(df["ref_pxl_y"], tie_df["ref_pxl_y"], atol=1e-9)
+    else:
+        np.testing.assert_allclose(df["ref_x"], tie_df["ref_x"])
+
+
+@pytest.mark.parametrize(
+    "output_type",
+    [
+        imreg.TYPE_ENVI_IMG2IMG,
+        imreg.TYPE_ENVI_IMG2MAP,
+        imreg.TYPE_RSGIS_IMG2MAP,
+        imreg.TYPE_RSGIS_MAPOFFS,
+    ],
+)
+def test_tie_point_text_round_trip(tmp_path, output_type):
+    """Every text format rsgispy writes reads back with the same coordinates."""
+    from rsgispy.imageregistration._helpers import write_tie_points_file
+
+    tie_df = _synthetic_tie_df()
+    out_file = str(tmp_path / f"tp_{output_type}.txt")
+    write_tie_points_file(tie_df, out_file, output_type=output_type)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        df = read_tie_points_file(out_file)
+    if output_type == imreg.TYPE_ENVI_IMG2IMG:
+        cols = ["ref_pxl_x", "ref_pxl_y", "flt_pxl_x", "flt_pxl_y"]
+    elif output_type == imreg.TYPE_RSGIS_MAPOFFS:
+        cols = ["ref_x", "ref_y", "dx_map", "dy_map", "flt_x", "flt_y", "metric"]
+    elif output_type == imreg.TYPE_ENVI_IMG2MAP:
+        cols = ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"]
+    else:
+        cols = ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y", "metric"]
+    for col in cols:
+        np.testing.assert_allclose(df[col], tie_df[col], atol=2e-6)
+
+
+def test_read_tie_points_header_warnings_and_errors(tmp_path):
+    """Header-less files read as image-to-map; unknown headers warn; bad rows raise."""
+    rows = "500000.0 5200000.0 10.5 20.5 0.9\n500100.0 5199900.0 20.5 30.5 0.8\n"
+    plain = tmp_path / "plain.txt"
+    plain.write_text(rows, encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        df = read_tie_points_file(str(plain))
+    np.testing.assert_allclose(df["flt_pxl_x"], [10.5, 20.5])
+
+    unknown = tmp_path / "unknown.txt"
+    unknown.write_text("# my own GCP list\n" + rows, encoding="utf-8")
+    with pytest.warns(UserWarning, match="header"):
+        df = read_tie_points_file(str(unknown))
+    np.testing.assert_allclose(df["flt_pxl_x"], [10.5, 20.5])
+
+    bad = tmp_path / "bad.txt"
+    bad.write_text("#RSGIS_IMG2MAP\n" + rows + "500200.0 abc 1.0 2.0\n", encoding="utf-8")
+    with pytest.raises(rsgispy.RSGISPyException, match="line 4"):
+        read_tie_points_file(str(bad))
+
+
+# ---------------------------------------------------------------------------
+# GCPs from every tie-point layout (gcp_to_gdal / warp_with_tie_points)
+# ---------------------------------------------------------------------------
+
+_GCP_FILE_FORMATS = [
+    ("rsgispy", imreg.TYPE_RSGIS_IMG2MAP),
+    ("rsgispy", imreg.TYPE_RSGIS_MAPOFFS),
+    ("rsgispy", imreg.TYPE_ENVI_IMG2MAP),
+    ("rsgispy", imreg.TYPE_ENVI_IMG2IMG),
+    ("rsgislib", "img2map"),
+    ("rsgislib", "mapoffs"),
+    ("rsgislib", "envi_img2map"),
+    ("rsgislib", "envi_img2img"),
+]
+
+
+def _make_offset_pair(tmp_path):
+    """Reference and floating images 2 px west / 3 px south apart, plus tie points."""
+    arr = _make_textured_array(128, 128, seed=7)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(ref_img, arr, origin_x=500000.0, origin_y=5200000.0, res=10.0)
+    _write_raster(flt_img, arr, origin_x=500020.0, origin_y=5199970.0, res=10.0)
+    tie_df = imreg_tp.generate_tie_points(
+        ref_img, flt_img, pixel_gap=24, win_size=32, search_area=6, use_pbar=False
+    )
+    assert len(tie_df) >= 9
+    return ref_img, flt_img, tie_df
+
+
+def _write_gcp_file_in_format(tmp_path, tie_df, writer, fmt, flt_img):
+    from rsgispy.imageregistration._helpers import write_tie_points_file
+
+    out_file = str(tmp_path / f"gcps_{writer}_{fmt}.txt")
+    if writer == "rsgispy":
+        write_tie_points_file(tie_df, out_file, output_type=fmt)
+    else:
+        with rasterio.open(flt_img) as src:
+            flt_transform = src.transform
+        _write_rsgislib_gcp_file(out_file, tie_df, fmt, flt_transform)
+    return out_file
+
+
+def _read_gcps(img_path):
+    with rasterio.open(img_path) as src:
+        gcps, gcp_crs = src.gcps
+    return np.array([[g.col, g.row, g.x, g.y] for g in gcps]), gcp_crs
+
+
+@pytest.mark.parametrize("writer,fmt", _GCP_FILE_FORMATS)
+def test_gcp_to_gdal_reads_every_format(tmp_path, writer, fmt):
+    """Every GCP file format gives the same GCPs and warp as the DataFrame."""
+    ref_img, flt_img, tie_df = _make_offset_pair(tmp_path)
+    gcp_file = _write_gcp_file_in_format(tmp_path, tie_df, writer, fmt, flt_img)
+
+    df_gcp_img = str(tmp_path / "df_gcps.tif")
+    imreg_warp.gcp_to_gdal(flt_img, df_gcp_img, tie_df, calc_stats=False)
+    file_gcp_img = str(tmp_path / "file_gcps.tif")
+    imreg_warp.gcp_to_gdal(
+        flt_img, file_gcp_img, gcp_file, ref_img=ref_img, calc_stats=False
+    )
+    df_gcps, df_crs = _read_gcps(df_gcp_img)
+    file_gcps, file_crs = _read_gcps(file_gcp_img)
+    assert file_crs == df_crs
+    np.testing.assert_allclose(file_gcps, df_gcps, atol=1e-5)
+
+    df_out = str(tmp_path / "df_warp.tif")
+    file_out = str(tmp_path / "file_warp.tif")
+    for gcp_img, out_img in ((df_gcp_img, df_out), (file_gcp_img, file_out)):
+        imreg_warp.warp_with_gcps(
+            ref_img, gcp_img, out_img, poly_order=1, calc_stats=False, use_pbar=False
+        )
+    with rasterio.open(df_out) as d_src, rasterio.open(file_out) as f_src:
+        np.testing.assert_allclose(f_src.read(1), d_src.read(1), atol=1e-3)
+
+
+def test_gcp_to_gdal_image_to_image_needs_ref_img(tmp_path):
+    """ENVI image-to-image points need the reference image for map coordinates."""
+    ref_img, flt_img, tie_df = _make_offset_pair(tmp_path)
+    gcp_file = _write_gcp_file_in_format(
+        tmp_path, tie_df, "rsgispy", imreg.TYPE_ENVI_IMG2IMG, flt_img
+    )
+    with pytest.raises(rsgispy.RSGISPyException, match="ref_img"):
+        imreg_warp.gcp_to_gdal(
+            flt_img, str(tmp_path / "out.tif"), gcp_file, calc_stats=False
+        )
+
+
+@pytest.mark.parametrize("transform_type", [imreg.TRANSFORM_SHIFT, imreg.TRANSFORM_AFFINE])
+@pytest.mark.parametrize("writer,fmt", _GCP_FILE_FORMATS)
+def test_warp_with_tie_points_reads_every_format(tmp_path, writer, fmt, transform_type):
+    """warp_with_tie_points gives the same output from every GCP file format."""
+    ref_img, flt_img, tie_df = _make_offset_pair(tmp_path)
+    gcp_file = _write_gcp_file_in_format(tmp_path, tie_df, writer, fmt, flt_img)
+
+    df_out = str(tmp_path / "df_warp.tif")
+    file_out = str(tmp_path / "file_warp.tif")
+    df_summary = imreg_warp.warp_with_tie_points(
+        ref_img, flt_img, df_out, tie_df, transform_type=transform_type,
+        calc_stats=False, use_pbar=False,
+    )
+    file_summary = imreg_warp.warp_with_tie_points(
+        ref_img, flt_img, file_out, gcp_file, transform_type=transform_type,
+        calc_stats=False, use_pbar=False,
+    )
+    assert file_summary["transform_type"] == df_summary["transform_type"]
+    assert file_summary["rmse"] == pytest.approx(df_summary["rmse"], abs=1e-4)
+    with rasterio.open(df_out) as d_src, rasterio.open(file_out) as f_src:
+        assert f_src.transform.almost_equals(d_src.transform, precision=1e-6)
+        np.testing.assert_allclose(f_src.read(1), d_src.read(1), atol=1e-3)
+
+
+def test_tie_point_coords_cross_crs(tmp_path):
+    """flt_x/flt_y are in the reference CRS; flt_pxl_* in the floating image."""
+    from rsgispy.imageregistration._helpers import complete_tie_point_coords
+
+    arr = _make_textured_array(128, 128, seed=5)
+    ref_img = str(tmp_path / "ref.tif")
+    _write_raster(ref_img, arr, origin_x=799000.0, origin_y=5200000.0, res=10.0)
+    flt_img = str(tmp_path / "flt_utm31.tif")
+    rsgispy.imageutils.warp.gdal_warp(
+        ref_img, flt_img, t_srs="EPSG:32631", target_res=(10.0, 10.0),
+        interp_method=rsgispy.INTERP_CUBIC, use_pbar=False,
+    )
+    tie_df = imreg_tp.generate_tie_points(
+        ref_img, flt_img, pixel_gap=24, win_size=32, search_area=6, use_pbar=False
+    )
+    assert len(tie_df) >= 6
+    with rasterio.open(ref_img) as r_src, rasterio.open(flt_img) as f_src:
+        ref_crs, flt_crs, flt_transform = r_src.crs, f_src.crs, f_src.transform
+
+    no_pxl = complete_tie_point_coords(
+        tie_df.drop(columns=["flt_pxl_x", "flt_pxl_y"]), flt_transform, flt_crs, ref_crs
+    )
+    np.testing.assert_allclose(no_pxl["flt_pxl_x"], tie_df["flt_pxl_x"], atol=1e-6)
+    np.testing.assert_allclose(no_pxl["flt_pxl_y"], tie_df["flt_pxl_y"], atol=1e-6)
+    no_map = complete_tie_point_coords(
+        tie_df.drop(columns=["flt_x", "flt_y"]), flt_transform, flt_crs, ref_crs
+    )
+    np.testing.assert_allclose(no_map["flt_x"], tie_df["flt_x"], atol=1e-6)
+    np.testing.assert_allclose(no_map["flt_y"], tie_df["flt_y"], atol=1e-6)
+
+    full_out = str(tmp_path / "full.tif")
+    full = imreg_warp.warp_with_tie_points(
+        ref_img, flt_img, full_out, tie_df, calc_stats=False, use_pbar=False
+    )
+    with rasterio.open(full_out) as src:
+        full_arr = src.read(1)
+    for drop_cols in (["flt_pxl_x", "flt_pxl_y"], ["flt_x", "flt_y"]):
+        out_img = str(tmp_path / f"drop_{drop_cols[0]}.tif")
+        summary = imreg_warp.warp_with_tie_points(
+            ref_img, flt_img, out_img, tie_df.drop(columns=drop_cols),
+            calc_stats=False, use_pbar=False,
+        )
+        assert summary["rmse"] == pytest.approx(full["rmse"], abs=1e-6)
+        with rasterio.open(out_img) as src:
+            np.testing.assert_allclose(src.read(1), full_arr, atol=1e-3)
+
+
+@pytest.mark.parametrize("in_ext", [".gpkg", ".parquet"])
+def test_filter_tie_points_keeps_vector_crs(tmp_path, in_ext):
+    """The CRS of a vector or GeoParquet tie-point file reaches a vector output."""
+    import pyproj
+
+    tie_df = _synthetic_tie_df(12)
+    gdf = gpd.GeoDataFrame(
+        tie_df,
+        geometry=gpd.points_from_xy(tie_df["flt_x"], tie_df["flt_y"]),
+        crs="EPSG:32630",
+    )
+    in_file = str(tmp_path / f"tie_points{in_ext}")
+    if in_ext == ".parquet":
+        gdf.to_parquet(in_file)
+    else:
+        gdf.to_file(in_file)
+
+    read_df = read_tie_points_file(in_file)
+    assert "geometry" not in read_df.columns
+    assert pyproj.CRS.from_user_input(read_df.attrs["crs"]).to_epsg() == 32630
+
+    out_file = str(tmp_path / "filtered.gpkg")
+    imreg_tp.filter_tie_points_outliers(in_file, out_gcp_file=out_file, rnd_seed=0)
+    out_gdf = gpd.read_file(out_file)
+    assert len(out_gdf) == len(tie_df)
+    assert out_gdf.crs is not None and out_gdf.crs.to_epsg() == 32630
+
+    # A plain Parquet table keeps the CRS in its pandas metadata.
+    pq_file = str(tmp_path / "filtered_table.parquet")
+    imreg_tp.filter_tie_points_outliers(in_file, out_gcp_file=pq_file, rnd_seed=0)
+    pq_df = read_tie_points_file(pq_file)
+    assert pyproj.CRS.from_user_input(pq_df.attrs["crs"]).to_epsg() == 32630
+
+
+def test_generated_tie_points_carry_crs(tmp_path):
+    """Tie points from generate_tie_points are written to vector files with a CRS."""
+    _, _, tie_df = _make_offset_pair(tmp_path)
+    out_file = str(tmp_path / "filtered.gpkg")
+    imreg_tp.filter_tie_points_outliers(tie_df, out_gcp_file=out_file, rnd_seed=0)
+    out_gdf = gpd.read_file(out_file)
+    assert out_gdf.crs is not None and out_gdf.crs.to_epsg() == 32630

@@ -32,6 +32,7 @@ from rsgispy.imageregistration import (
     TYPE_RSGIS_IMG2MAP,
 )
 from rsgispy.imageregistration._helpers import (
+    crs_to_attr,
     find_surface_extremum,
     load_tie_points_table,
     refine_grid_subpixel,
@@ -272,7 +273,20 @@ def generate_tie_points(
     :param flt_no_data: Optional nodata override for ``in_float_img``.
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
     :return: Tie-point :class:`pandas.DataFrame` if ``out_gcp_file`` is
-             ``None``, otherwise ``None``.
+             ``None``, otherwise ``None``. Its columns:
+
+             * ``ref_x``, ``ref_y``: the tie point's map coordinates in the
+               reference image (reference CRS);
+             * ``flt_x``, ``flt_y``: the map coordinates of the matching
+               location in the floating image, also in the **reference** CRS
+               (when the CRSs differ, the floating image is matched on the
+               reference grid);
+             * ``ref_pxl_x``, ``ref_pxl_y`` and ``flt_pxl_x``, ``flt_pxl_y``:
+               the same points as 0-based (GDAL) pixel/line coordinates in the
+               reference and floating images;
+             * ``dx_map``, ``dy_map``: ``ref - flt`` in map units, and
+               ``dx_pxl``, ``dy_pxl``: the same in reference pixels;
+             * ``metric``: the match score.
 
     .. code:: python
 
@@ -466,6 +480,9 @@ def generate_tie_points(
         if records
         else pd.DataFrame({c: pd.Series(dtype="float64") for c in _TIE_POINT_COLUMNS})
     )
+    crs_wkt = crs_to_attr(ref_crs)
+    if crs_wkt is not None:
+        tie_df.attrs["crs"] = crs_wkt
     if out_gcp_file is not None:
         write_tie_points_file(
             tie_df, out_gcp_file, output_type=output_type, crs=ref_crs
@@ -821,10 +838,8 @@ def filter_tie_points_outliers(
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-locals,too-many-branches
-    src_crs = getattr(tie_points, "crs", None)
     tie_df = load_tie_points_table(tie_points)
-    if src_crs is None:
-        src_crs = getattr(tie_df, "crs", None)
+    src_crs = tie_df.attrs.get("crs")
 
     if len(tie_df) == 0:
         raise rsgispy.RSGISPyException("Input tie_points table is empty.")

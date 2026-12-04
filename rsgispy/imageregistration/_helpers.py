@@ -4,11 +4,14 @@ and tie-point I/O helpers for :mod:`rsgispy.imageregistration`.
 """
 
 import os
+import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
+import pyproj
 import rasterio
 from rasterio.control import GroundControlPoint
 from rasterio.transform import Affine
@@ -202,17 +205,38 @@ def search_shift_surface(
     return surface, counts
 
 
+def crs_to_attr(crs: Any) -> Optional[str]:
+    """
+    Return ``crs`` as a WKT string for ``DataFrame.attrs["crs"]`` (``None``
+    if it is ``None``). A string, unlike a CRS object, survives pandas'
+    Parquet metadata.
+    """
+    if crs is None:
+        return None
+    return pyproj.CRS.from_user_input(crs).to_wkt()
+
+
+def _gdf_to_tie_df(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
+    """Drop the geometry of a tie-point GeoDataFrame, keeping its CRS in attrs."""
+    tie_df = pd.DataFrame(gdf.drop(columns=[gdf.geometry.name], errors="ignore"))
+    crs_wkt = crs_to_attr(gdf.crs)
+    if crs_wkt is not None:
+        tie_df.attrs["crs"] = crs_wkt
+    return tie_df
+
+
 def load_tie_points_table(
     tie_points: Union[pd.DataFrame, gpd.GeoDataFrame, str, os.PathLike],
 ) -> pd.DataFrame:
     """
     Normalise a tie-point DataFrame, GeoDataFrame, or file path into a
-    non-empty :class:`pandas.DataFrame` copy.
+    non-empty :class:`pandas.DataFrame` copy. The CRS of a GeoDataFrame or of
+    a vector or GeoParquet file is kept as WKT in ``attrs["crs"]``.
     """
     if isinstance(tie_points, (str, os.PathLike)):
         tie_df = read_tie_points_file(tie_points)
     elif isinstance(tie_points, gpd.GeoDataFrame):
-        tie_df = pd.DataFrame(tie_points.drop(columns=["geometry"], errors="ignore"))
+        tie_df = _gdf_to_tie_df(tie_points)
     else:
         tie_df = tie_points.copy()
 
@@ -221,80 +245,152 @@ def load_tie_points_table(
     return tie_df
 
 
+# Text GCP file headers, matched case-insensitively against comment lines.
+# Each maps to (layout, one_based). RSGISLib and ENVI write 1-based image
+# coordinates (RSGISLib's gcp_to_gdal uses imgX - 1 as the GDAL pixel); the
+# files rsgispy writes are 0-based, and are recognised by their column line.
+_GCP_TEXT_HEADERS = (
+    ("rsgislib image to map gcp file", ("img2map", True)),
+    ("rsgislib map offsets gcp file", ("rsgislib_mapoffs", False)),
+    ("rsgis_img2map", ("img2map", False)),
+    ("rsgis_mapoffs", ("rsgis_mapoffs", False)),
+    ("envi image to image gcp file", ("img2img", True)),
+    ("envi image to map gcp file", ("img2map", True)),
+    ("envi registration gcp file", ("img2map", True)),
+)
+
+# Column lines rsgispy writes under its ENVI headers: these files are 0-based.
+_RSGISPY_ENVI_COLUMN_LINES = (
+    "base x, base y, warp x, warp y",
+    "map x, map y, image x, image y",
+)
+
+# Columns produced for each text layout.
+_GCP_TEXT_COLUMNS = {
+    "img2map": ("ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"),
+    "img2img": ("ref_pxl_x", "ref_pxl_y", "flt_pxl_x", "flt_pxl_y"),
+    "rsgis_mapoffs": ("ref_x", "ref_y", "dx_map", "dy_map"),
+    "rsgislib_mapoffs": ("ref_x", "ref_y", "shift_pxl_x", "shift_pxl_y"),
+}
+
+
+def _detect_gcp_text_layout(comment_lines: List[str]) -> Tuple[str, bool, bool]:
+    """
+    Work out the layout of a GCP text file from its comment lines.
+
+    :return: ``(layout, one_based, recognised)``. A file with no recognised
+             header is read as 0-based image-to-map.
+    """
+    layout = None
+    one_based = False
+    rsgispy_columns = False
+    for line in comment_lines:
+        low = line.lstrip("#;").strip().lower()
+        if any(low == col_line for col_line in _RSGISPY_ENVI_COLUMN_LINES):
+            rsgispy_columns = True
+        if layout is None:
+            for header, (hdr_layout, hdr_one_based) in _GCP_TEXT_HEADERS:
+                if header in low:
+                    layout, one_based = hdr_layout, hdr_one_based
+                    break
+    if layout is None:
+        return "img2map", False, False
+    if rsgispy_columns and layout in ("img2map", "img2img"):
+        one_based = False
+    return layout, one_based, True
+
+
 def read_tie_points_file(in_gcp_file: Union[str, os.PathLike]) -> pd.DataFrame:
     """
     Read tie points from a CSV, Parquet, vector point file, or RSGIS/ENVI GCP
     text file into a standardised :class:`pandas.DataFrame`.
+
+    The geometry of a vector or GeoParquet file is dropped and its CRS kept as
+    WKT in ``DataFrame.attrs["crs"]``; :func:`write_tie_points_file` uses it
+    when no CRS is given. Text files are identified by their header comment:
+
+    * ``#RSGIS_IMG2MAP`` (rsgispy), ``# RSGISLib Image to Map GCP File``,
+      ``; ENVI Image to Map GCP File`` and ``; ENVI Registration GCP File``
+      give ``ref_x, ref_y, flt_pxl_x, flt_pxl_y, metric``;
+    * ``; ENVI Image to Image GCP File`` gives ``ref_pxl_x, ref_pxl_y,
+      flt_pxl_x, flt_pxl_y, metric``;
+    * ``#RSGIS_MAPOFFS`` (rsgispy) gives ``ref_x, ref_y, dx_map, dy_map,
+      flt_x, flt_y, metric``, where ``dx_map = ref_x - flt_x`` in map units;
+    * ``# RSGISLib Map offsets GCP File`` gives ``ref_x, ref_y, shift_pxl_x,
+      shift_pxl_y, metric``. The shifts are in floating-image pixels (as in
+      RSGISLib, despite its "(E,N)" header): the floating-image pixel is the
+      pixel of ``(ref_x, ref_y)`` in the floating image minus the shift.
+
+    Image coordinates are returned as GDAL 0-based pixel/line values. RSGISLib
+    and ENVI files hold 1-based values, so 1 is subtracted from them; files
+    written by rsgispy are already 0-based. A file with no recognised header is
+    read as 0-based image-to-map, with a warning if it has comment lines.
+    Columns are separated by commas, tabs or spaces; a missing metric is 1.0.
+
+    :raises rsgispy.RSGISPyException: if a data line is not numeric or has fewer
+                                      than four values, or there are no points.
     """
-    # pylint: disable=too-many-locals,too-many-branches
+    # pylint: disable=too-many-locals
     path_str = os.fspath(in_gcp_file)
     ensure_file_exists(path_str, label="Tie-point file")
     lower_path = path_str.lower().strip()
 
     if is_geoparquet_file(path_str):
+        if b"geo" in (pq.read_schema(path_str).metadata or {}):
+            return _gdf_to_tie_df(gpd.read_parquet(path_str))
         return pd.read_parquet(path_str)
     if lower_path.endswith(".csv"):
         return pd.read_csv(path_str)
     if lower_path.endswith(".tsv"):
         return pd.read_csv(path_str, sep="\t")
     if lower_path.endswith(_VECTOR_EXTS):
-        gdf = gpd.read_file(path_str)
-        return pd.DataFrame(gdf.drop(columns=["geometry"], errors="ignore"))
+        return _gdf_to_tie_df(gpd.read_file(path_str))
 
-    rows: List[Dict[str, float]] = []
-    file_mode: Optional[str] = None
+    comment_lines: List[str] = []
+    data_lines: List[Tuple[int, str]] = []
     with open(path_str, "r", encoding="utf-8") as fp:
-        for raw_line in fp:
+        for line_num, raw_line in enumerate(fp, start=1):
             line = raw_line.strip()
             if not line:
                 continue
             if line.startswith("#") or line.startswith(";"):
-                low = line.lower()
-                if "envi image to image" in low:
-                    file_mode = "envi_img2img"
-                elif "envi registration" in low:
-                    file_mode = "envi_img2map"
-                elif "rsgis_mapoffs" in low:
-                    file_mode = "rsgis_mapoffs"
-                elif "rsgis_img2map" in low:
-                    file_mode = "rsgis_img2map"
-                continue
-            parts = line.replace(",", " ").split()
-            if len(parts) < 4:
-                continue
-            vals = [float(p) for p in parts[:5]]
-            if file_mode == "envi_img2img":
-                rows.append(
-                    {
-                        "ref_pxl_x": vals[0],
-                        "ref_pxl_y": vals[1],
-                        "flt_pxl_x": vals[2],
-                        "flt_pxl_y": vals[3],
-                        "metric": vals[4] if len(vals) > 4 else 1.0,
-                    }
-                )
-            elif file_mode == "rsgis_mapoffs":
-                rows.append(
-                    {
-                        "ref_x": vals[0],
-                        "ref_y": vals[1],
-                        "dx_map": vals[2],
-                        "dy_map": vals[3],
-                        "flt_x": vals[0] - vals[2],
-                        "flt_y": vals[1] - vals[3],
-                        "metric": vals[4] if len(vals) > 4 else 1.0,
-                    }
-                )
+                comment_lines.append(line)
             else:
-                rows.append(
-                    {
-                        "ref_x": vals[0],
-                        "ref_y": vals[1],
-                        "flt_pxl_x": vals[2],
-                        "flt_pxl_y": vals[3],
-                        "metric": vals[4] if len(vals) > 4 else 1.0,
-                    }
-                )
+                data_lines.append((line_num, line))
+
+    layout, one_based, recognised = _detect_gcp_text_layout(comment_lines)
+    if not recognised and comment_lines:
+        warnings.warn(
+            f"No recognised GCP header in '{path_str}'; reading it as an "
+            "image-to-map file (ref_x, ref_y, flt_pxl_x, flt_pxl_y, metric) "
+            "with 0-based image coordinates.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    cols = _GCP_TEXT_COLUMNS[layout]
+    pxl_cols = {col for col in cols if "_pxl_" in col and not col.startswith("shift")}
+    rows: List[Dict[str, float]] = []
+    for line_num, line in data_lines:
+        parts = line.replace(",", " ").split()
+        try:
+            if len(parts) < 4:
+                raise ValueError("fewer than four values")
+            vals = [float(p) for p in parts[:5]]
+        except ValueError as exc:
+            raise rsgispy.RSGISPyException(
+                f"Could not read tie point on line {line_num} of '{path_str}' "
+                f"({exc}): '{line}'"
+            ) from exc
+        row = {
+            col: (val - 1.0 if one_based and col in pxl_cols else val)
+            for col, val in zip(cols, vals[:4])
+        }
+        if layout == "rsgis_mapoffs":
+            row["flt_x"] = row["ref_x"] - row["dx_map"]
+            row["flt_y"] = row["ref_y"] - row["dy_map"]
+        row["metric"] = vals[4] if len(vals) > 4 else 1.0
+        rows.append(row)
     if not rows:
         raise rsgispy.RSGISPyException(
             f"No tie points found in '{path_str}'."
@@ -310,10 +406,13 @@ def write_tie_points_file(
 ) -> None:
     """
     Write a tie-point :class:`pandas.DataFrame` to a tabular file (CSV, Parquet,
-    etc.), vector point file, or RSGIS/ENVI GCP text file.
+    etc.), vector point file, or RSGIS/ENVI GCP text file. A vector file takes
+    its CRS from ``crs``, or else from ``tie_df.attrs["crs"]``.
     """
     path_str = os.fspath(out_gcp_file)
     lower_path = path_str.lower().strip()
+    if crs is None:
+        crs = tie_df.attrs.get("crs")
 
     if is_geoparquet_file(path_str) or lower_path.endswith(_TABLE_EXTS):
         write_dataframe_table(tie_df, path_str)
@@ -371,11 +470,112 @@ def write_tie_points_file(
                 )
 
 
+def _crs_transformer(src_crs: Any, dst_crs: Any) -> Optional[pyproj.Transformer]:
+    """
+    Return an ``always_xy`` transformer from ``src_crs`` to ``dst_crs``, or
+    ``None`` when either is unknown or they are the same CRS.
+    """
+    if src_crs is None or dst_crs is None:
+        return None
+    src = pyproj.CRS.from_user_input(src_crs)
+    dst = pyproj.CRS.from_user_input(dst_crs)
+    if src == dst:
+        return None
+    return pyproj.Transformer.from_crs(src, dst, always_xy=True)
+
+
+def _has_cols(tie_df: pd.DataFrame, *cols: str) -> bool:
+    return set(cols).issubset(tie_df.columns)
+
+
+def _xy(tie_df: pd.DataFrame, x_col: str, y_col: str) -> Tuple[np.ndarray, np.ndarray]:
+    return (
+        tie_df[x_col].to_numpy(dtype=np.float64),
+        tie_df[y_col].to_numpy(dtype=np.float64),
+    )
+
+
+def complete_tie_point_coords(
+    tie_df: pd.DataFrame,
+    flt_transform: Affine,
+    flt_crs: Any = None,
+    map_crs: Any = None,
+    ref_transform: Optional[Affine] = None,
+    ref_crs: Any = None,
+) -> pd.DataFrame:
+    """
+    Fill in the coordinate columns a tie-point table is missing (in place).
+
+    ``ref_x/ref_y`` and ``flt_x/flt_y`` are map coordinates in ``map_crs`` (the
+    reference or GCP CRS); ``flt_pxl_x/flt_pxl_y`` are 0-based pixel/line
+    coordinates in the floating image (``flt_transform``, ``flt_crs``). Map
+    coordinates are transformed between ``map_crs`` and ``flt_crs`` when they
+    differ. In order:
+
+    * ``ref_x/ref_y`` from ``ref_pxl_x/ref_pxl_y`` with ``ref_transform``
+      (in ``ref_crs``, default ``map_crs``);
+    * ``flt_pxl_x/flt_pxl_y`` from ``flt_x/flt_y``;
+    * ``flt_pxl_x/flt_pxl_y`` from RSGISLib pixel shifts
+      (``shift_pxl_x/shift_pxl_y``): the floating-image pixel of
+      ``(ref_x, ref_y)`` minus the shift;
+    * ``flt_x/flt_y`` from ``flt_pxl_x/flt_pxl_y``.
+
+    :return: ``tie_df``, with the derived columns added.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    if ref_crs is None:
+        ref_crs = map_crs
+    if (
+        ref_transform is not None
+        and not _has_cols(tie_df, "ref_x", "ref_y")
+        and _has_cols(tie_df, "ref_pxl_x", "ref_pxl_y")
+    ):
+        rx, ry = ref_transform @ _xy(tie_df, "ref_pxl_x", "ref_pxl_y")
+        to_map = _crs_transformer(ref_crs, map_crs)
+        if to_map is not None:
+            rx, ry = to_map.transform(rx, ry)
+        tie_df["ref_x"] = np.asarray(rx, dtype=np.float64)
+        tie_df["ref_y"] = np.asarray(ry, dtype=np.float64)
+
+    to_flt = _crs_transformer(map_crs, flt_crs)
+    inv_flt = ~flt_transform
+    if not _has_cols(tie_df, "flt_pxl_x", "flt_pxl_y"):
+        if _has_cols(tie_df, "flt_x", "flt_y"):
+            fx, fy = _xy(tie_df, "flt_x", "flt_y")
+            if to_flt is not None:
+                fx, fy = to_flt.transform(fx, fy)
+            px, py = inv_flt @ (np.asarray(fx), np.asarray(fy))
+            tie_df["flt_pxl_x"] = np.asarray(px, dtype=np.float64)
+            tie_df["flt_pxl_y"] = np.asarray(py, dtype=np.float64)
+        elif _has_cols(tie_df, "shift_pxl_x", "shift_pxl_y", "ref_x", "ref_y"):
+            rx, ry = _xy(tie_df, "ref_x", "ref_y")
+            if to_flt is not None:
+                rx, ry = to_flt.transform(rx, ry)
+            px, py = inv_flt @ (np.asarray(rx), np.asarray(ry))
+            sx, sy = _xy(tie_df, "shift_pxl_x", "shift_pxl_y")
+            tie_df["flt_pxl_x"] = np.asarray(px, dtype=np.float64) - sx
+            tie_df["flt_pxl_y"] = np.asarray(py, dtype=np.float64) - sy
+
+    if not _has_cols(tie_df, "flt_x", "flt_y") and _has_cols(
+        tie_df, "flt_pxl_x", "flt_pxl_y"
+    ):
+        fx, fy = flt_transform @ _xy(tie_df, "flt_pxl_x", "flt_pxl_y")
+        if to_flt is not None:
+            fx, fy = _crs_transformer(flt_crs, map_crs).transform(fx, fy)
+        tie_df["flt_x"] = np.asarray(fx, dtype=np.float64)
+        tie_df["flt_y"] = np.asarray(fy, dtype=np.float64)
+    return tie_df
+
+
 def df_to_gcps(tie_df: pd.DataFrame) -> List[GroundControlPoint]:
     """Convert tie-point DataFrame rows into ``rasterio`` ``GroundControlPoint`` objects."""
-    if not {"ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"}.issubset(tie_df.columns):
+    required = ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"]
+    missing = [col for col in required if col not in tie_df.columns]
+    if missing:
         raise rsgispy.RSGISPyException(
-            "Tie-point table must contain 'ref_x', 'ref_y', 'flt_pxl_x', and 'flt_pxl_y'."
+            "Tie-point table must contain 'ref_x', 'ref_y', 'flt_pxl_x', and "
+            f"'flt_pxl_y' (missing: {', '.join(missing)}; columns: "
+            f"{', '.join(map(str, tie_df.columns))})."
         )
     gcps: List[GroundControlPoint] = []
     has_z = "ref_z" in tie_df.columns

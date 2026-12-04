@@ -46,7 +46,7 @@ Covers `rsgispy.imagecalibration.*`, `rsgispy.imageregistration.*`, `rsgispy.cha
 ## 2. `rsgispy.imageregistration.*`
 
 ### Constants (`rsgispy.imageregistration`)
-- GCP/Output types: `TYPE_ENVI_IMG2IMG = 1`, `TYPE_ENVI_IMG2MAP = 2`, `TYPE_RSGIS_IMG2MAP = 3`, `TYPE_RSGIS_MAPOFFS = 4`
+- GCP/Output types: `TYPE_ENVI_IMG2IMG = 1`, `TYPE_ENVI_IMG2MAP = 2`, `TYPE_RSGIS_IMG2MAP = 3`, `TYPE_RSGIS_MAPOFFS = 4`. rsgispy writes 0-based (GDAL) image coordinates. Reading a text GCP file uses its header: rsgispy's and RSGISLib/ENVI's (`# RSGISLib Image to Map GCP File`, `# RSGISLib Map offsets GCP File`, `; ENVI Image to Map GCP File`, `; ENVI Registration GCP File`, `; ENVI Image to Image GCP File`); RSGISLib/ENVI 1-based coordinates become 0-based. rsgispy MAPOFFS = map-unit `dx_map/dy_map` (`ref - flt`); RSGISLib map offsets = floating-image pixel shifts, read as `shift_pxl_x/shift_pxl_y` (flt pixel = pixel of `(ref_x, ref_y)` in the floating image − shift). No recognised header → image-to-map, 0-based, with a warning if there are comment lines; a non-numeric data line raises `RSGISPyException` with the line number.
 - Tie-point methods: `TIE_METHOD_PHASE_CORR = 'phase_correlation'`, `TIE_METHOD_TEMPLATE_MATCH = 'template_matching'`
 - Outlier filters: `OUTLIER_METHOD_RANSAC = 'ransac'`, `OUTLIER_METHOD_RESIDUAL = 'residual'`, `OUTLIER_METHOD_MAD = 'mad'`
 - Transforms: `TRANSFORM_SHIFT = 'shift'`, `TRANSFORM_SIMILARITY = 'similarity'`, `TRANSFORM_AFFINE = 'affine'`, `TRANSFORM_POLY1 = 'poly1'`, `TRANSFORM_POLY2 = 'poly2'`, `TRANSFORM_POLY3 = 'poly3'`, `TRANSFORM_TPS = 'tps'`
@@ -58,11 +58,11 @@ Covers `rsgispy.imagecalibration.*`, `rsgispy.imageregistration.*`, `rsgispy.cha
 - **`tiepoints`**:
   - `generate_tie_points(in_ref_img, in_float_img, out_gcp_file=None, method='phase_correlation', ref_band=1, flt_band=1, pixel_gap=50, win_size=64, search_area=15, threshold=None, sd_ref_thres=1.0, sd_flt_thres=1.0, sub_pxl_res=4, metric_type=4, output_type=3, hist_bins=64, ref_no_data=None, flt_no_data=None, use_pbar=True) -> pd.DataFrame | None`
   - `basic_registration(in_ref_img, in_float_img, out_gcp_file, pixel_gap, threshold, win_size, search_area, sd_ref_thres, sd_flt_thres, sub_pxl_res, metric_type=4, output_type=3, ref_band=1, flt_band=1, use_pbar=True)`
-  - `filter_tie_points_outliers(tie_points, out_gcp_file=None, method='ransac', model='affine', residual_thres=2.0, coord_space='map', max_trials=1000, min_samples=None, mad_scale=3.0, output_type=3, rnd_seed=None, return_model=False)`
+  - `filter_tie_points_outliers(tie_points, out_gcp_file=None, method='ransac', model='affine', residual_thres=2.0, coord_space='map', max_trials=1000, min_samples=None, mad_scale=3.0, output_type=3, rnd_seed=None, return_model=False)` (the CRS of a GeoDataFrame, vector or GeoParquet input, or of `generate_tie_points` output, is kept as WKT in `df.attrs['crs']` and used for vector outputs)
   - `fit_geometric_model(src_x, src_y, dst_x, dst_y, model='affine') -> Dict[str, Any]`
   - `evaluate_geometric_model(model_dict, src_x, src_y) -> (x_pred, y_pred)`
 - **`warping`**:
-  - `gcp_to_gdal(input_img, output_img, in_gcp_file, gcp_epsg=None, *, gcp_crs=None, ...)`
+  - `gcp_to_gdal(input_img, output_img, in_gcp_file, gcp_epsg=None, *, gcp_crs=None, ref_img=None, ...)` (any tie-point layout: `flt_pxl_*` derived from `flt_x/flt_y` (GCP CRS) or RSGISLib `shift_pxl_*`; image-to-image `ref_pxl_*` need `ref_img`; GCP CRS: `gcp_crs` > `gcp_epsg` > `ref_img` CRS > `input_img` CRS)
   - `add_vec_pts_as_gcps_to_img(input_img, output_img, vec_file, vec_lyr=None, gcp_x_col='x_match', gcp_y_col='y_match', gcp_z_col=None, gcp_epsg=None, *, ...)`
   - `warp_with_gcps(in_ref_img, in_process_img, output_img, interp_method=1, use_tps=False, use_poly=True, poly_order=3, use_multi_threaded=True, refine_gcps=None, *, ...)`
   - `warp_with_tie_points(in_ref_img, in_float_img, output_img, tie_points, interp_method=1, transform_type='affine', poly_order=1, use_tps=False, match_ref_grid=True, refine_gcps=None, use_multi_threaded=True, *, ...) -> Dict[str, Any]`
