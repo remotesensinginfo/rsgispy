@@ -4,6 +4,7 @@ Whole-image shift estimation and linear geotransform offset utilities for
 """
 
 import os
+import warnings
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -74,9 +75,11 @@ def find_image_offset(
     :param metric_type: Similarity/distance metric constant ``rsgispy.METRIC_*``
                         or name string (Default = :data:`rsgispy.METRIC_CORRELATION`).
     :param x_search: Maximum search shift in pixels along X for spatial metrics
-                     (Default = ``15``).
+                     (Default = ``15``). Not used with
+                     :data:`rsgispy.METRIC_PHASE_CORR`, which does not search.
     :param y_search: Maximum search shift in pixels along Y for spatial metrics
-                     (Default = ``15``).
+                     (Default = ``15``). Not used with
+                     :data:`rsgispy.METRIC_PHASE_CORR`.
     :param sub_pxl_res: Sub-pixel refinement factor (e.g., ``4`` estimates shifts
                         to ``0.25`` pixels; Default = ``4``).
     :param hist_bins: Histogram bin count for mutual information metrics
@@ -89,9 +92,13 @@ def find_image_offset(
     :param return_details: If ``True``, return a dictionary with
                            ``x_offset_map``, ``y_offset_map``, ``x_offset_pxl``,
                            ``y_offset_pxl``, ``metric_value``, ``metric_name``,
-                           and ``n_valid_pxls`` (Default = ``False``).
+                           ``n_valid_pxls`` and ``at_search_limit``
+                           (Default = ``False``).
     :return: ``(x_offset, y_offset)`` tuple when ``return_details=False``, or a
-             diagnostics dictionary when ``return_details=True``.
+             diagnostics dictionary when ``return_details=True``. If the best
+             shift is on the edge of the search window, the true offset may be
+             larger: a :class:`RuntimeWarning` is issued and
+             ``at_search_limit`` is ``True``.
 
     .. code:: python
 
@@ -168,6 +175,7 @@ def find_image_offset(
         row_shift = float(np.mean(row_shifts))
         col_shift = float(np.mean(col_shifts))
         metric_val = float(np.mean(peaks))
+        at_search_limit = False
     else:
         surface, counts = search_shift_surface(
             ov["ref_arr"],
@@ -187,6 +195,18 @@ def find_image_offset(
         row_shift = iy_f - float(y_search)
         col_shift = ix_f - float(x_search)
         n_valid = int(counts[iy, ix])
+        at_search_limit = (x_search > 0 and ix in (0, surface.shape[1] - 1)) or (
+            y_search > 0 and iy in (0, surface.shape[0] - 1)
+        )
+        if at_search_limit:
+            warnings.warn(
+                f"The best shift ({col_shift:g}, {row_shift:g} pixels) is at the "
+                f"edge of the search window (x_search={x_search}, "
+                f"y_search={y_search}), so the true offset may be larger. "
+                "Increase x_search / y_search.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     flt_win_transform = ov["flt_win_transform"]
     x_offset_map = float(
@@ -207,6 +227,7 @@ def find_image_offset(
             "metric_value": float(metric_val),
             "metric_name": metric_name,
             "n_valid_pxls": n_valid,
+            "at_search_limit": bool(at_search_limit),
         }
     if out_map_units:
         return x_offset_map, y_offset_map

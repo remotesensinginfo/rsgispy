@@ -119,7 +119,12 @@ def _match_template_patch(
     sub_pxl_res: int,
     hist_bins: int,
 ) -> Optional[Tuple[float, float, float]]:
-    """Find optimal sub-pixel shift ``(dy, dx, score)`` for a single patch."""
+    """
+    Find optimal sub-pixel shift ``(dy, dx, score)`` for a single patch.
+
+    :return: ``None`` if no shift has a finite score, or if the best integer
+             shift is on the edge of the ``search_area`` window.
+    """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     win_h, win_w = ref_patch.shape
     sa = int(search_area)
@@ -206,6 +211,10 @@ def _match_template_patch(
         return None
 
     iy, ix = find_surface_extremum(surface, maximise=maximise)
+    if sa > 0 and (iy in (0, n_grid - 1) or ix in (0, n_grid - 1)):
+        # The peak is on the edge of the search window: the true shift may lie
+        # outside it, so the match can't be trusted.
+        return None
     iy_f, ix_f, score = refine_grid_subpixel(
         surface, iy, ix, sub_pxl_res=sub_pxl_res, maximise=maximise
     )
@@ -253,7 +262,11 @@ def generate_tie_points(
                       (Default = ``50``).
     :param win_size: Matching window width/height in pixels (Default = ``64``).
     :param search_area: Search radius in pixels around each candidate point
-                        (Default = ``15``).
+                        (Default = ``15``). Template-matching points whose
+                        best shift is on the edge of the search window are
+                        dropped, as the true shift may be larger; phase
+                        correlation points with a shift larger than
+                        ``search_area`` are dropped (``0`` keeps them all).
     :param threshold: Minimum (or maximum for distance metrics) match score
                       threshold. ``None`` (default) uses ``0.15`` for
                       :data:`TIE_METHOD_PHASE_CORR` and ``0.4`` for

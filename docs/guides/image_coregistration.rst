@@ -182,7 +182,7 @@ Output for the tutorial pair (rounded):
    {'correlation': 0.829, 'norm_mutual_info': 0.150}
    {'x_offset_map': -20.0, 'y_offset_map': 20.0, 'x_offset_pxl': -1.0,
     'y_offset_pxl': 1.0, 'metric_value': 0.846, 'metric_name': 'correlation',
-    'n_valid_pxls': 219376}
+    'n_valid_pxls': 219376, 'at_search_limit': False}
 
 The offset is the correction to apply to the floating image: features
 are about 20 m too far east and 20 m too far south, so the image must move
@@ -192,8 +192,9 @@ differed in Y); the estimate is limited to 0.25 pixels (5 m) and affected by
 the rotation. The correlation is well below 1 even after the shift
 (``metric_value``): the land changed between the dates. If the best
 shift is at the edge of the search window (±``search_area`` pixels in the
-example), the true offset
-may be larger: increase ``x_search`` / ``y_search``.
+example), the true offset may be larger: ``find_image_offset`` then issues a
+``RuntimeWarning`` and sets ``at_search_limit`` to ``True`` in the details.
+Increase ``x_search`` / ``y_search``.
 
 Step 2 — Applying a whole-image shift
 -------------------------------------
@@ -230,7 +231,9 @@ scores below ``threshold``. Two matching methods:
 * ``TIE_METHOD_TEMPLATE_MATCH`` slides the window over a search area of
   ±``search_area`` pixels and computes ``metric_type`` (correlation by
   default; mutual information for different sensors) at every position, then
-  refines the peak to ``1 / sub_pxl_res`` of a pixel. It is robust and
+  refines the peak to ``1 / sub_pxl_res`` of a pixel. A point whose best
+  shift is on the edge of the search area is dropped, as the true shift may
+  be larger. It is robust and
   accurate; its cost grows with ``search_area²``, so keep the search area
   close to the largest expected shift (e.g. twice the offset from step 1).
 * ``TIE_METHOD_PHASE_CORR`` uses FFT phase correlation of the two windows,

@@ -3,6 +3,7 @@ Unit tests for rsgispy.imageregistration.
 """
 
 import importlib.util
+import warnings
 
 import geopandas as gpd
 import numpy as np
@@ -554,3 +555,61 @@ def test_template_matching_rejects_phase_corr_metric(tmp_path):
             metric_type=rsgispy.METRIC_PHASE_CORR,
             use_pbar=False,
         )
+
+
+def _make_x_offset_pair(tmp_path, x_off_m):
+    """Reference and floating images whose features differ by ``x_off_m`` in X."""
+    arr = _make_textured_array(128, 128, seed=7)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / f"flt_x{int(x_off_m)}.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500000.0 + x_off_m)
+    return ref_img, flt_img
+
+
+def test_find_image_offset_flags_search_limit(tmp_path):
+    """A shift beyond the search window warns and is flagged in the details."""
+    ref_img, flt_img = _make_x_offset_pair(tmp_path, 80.0)  # needs -8 px
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        res = imreg_shift.find_image_offset(
+            ref_img, flt_img, x_search=5, y_search=5, return_details=True
+        )
+    assert res["at_search_limit"] is True
+    assert res["x_offset_pxl"] == pytest.approx(-5.0, abs=0.01)
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        imreg_shift.find_image_offset(ref_img, flt_img, x_search=5, y_search=5)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = imreg_shift.find_image_offset(
+            ref_img, flt_img, x_search=10, y_search=5, return_details=True
+        )
+        assert res["at_search_limit"] is False
+        assert res["x_offset_pxl"] == pytest.approx(-8.0, abs=0.25)
+        # Phase correlation does not search, so it has no search limit.
+        res = imreg_shift.find_image_offset(
+            ref_img,
+            flt_img,
+            metric_type=rsgispy.METRIC_PHASE_CORR,
+            x_search=5,
+            y_search=5,
+            return_details=True,
+        )
+        assert res["at_search_limit"] is False
+        assert res["x_offset_pxl"] == pytest.approx(-8.0, abs=0.25)
+
+
+def test_template_matching_drops_points_at_search_limit(tmp_path):
+    """Template-matching points whose peak is on the search-window edge are dropped."""
+    ref_img, flt_img = _make_x_offset_pair(tmp_path, 80.0)  # needs -8 px
+    kwargs = dict(
+        method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        pixel_gap=24,
+        win_size=32,
+        use_pbar=False,
+    )
+    tie_df = imreg_tp.generate_tie_points(ref_img, flt_img, search_area=5, **kwargs)
+    assert len(tie_df) == 0
+    tie_df = imreg_tp.generate_tie_points(ref_img, flt_img, search_area=10, **kwargs)
+    assert len(tie_df) >= 4
+    np.testing.assert_allclose(tie_df["dx_map"], -80.0, atol=2.5)
