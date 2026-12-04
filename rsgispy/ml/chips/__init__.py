@@ -34,6 +34,14 @@ The format is specified in :doc:`/formats/chip_dataset`.
   :func:`norm_stats_to_scaler`.
 * Training: :class:`TorchChipDataset` (needs ``torch``; imported when first
   used).
+* Training packs (:doc:`/formats/training_pack`): :func:`export_training_pack`
+  (WebDataset tar shards or Zarr v3), :func:`open_training_pack` and the
+  :class:`TrainingPack` handle, :func:`iter_training_pack`,
+  :func:`validate_training_pack` and :class:`TorchPackDataset` (needs
+  ``torch``).
+* Other exports: :func:`export_geoparquet` (the chips or the labels of a
+  target as GeoParquet; needs ``pyarrow``) and :func:`export_stac` (a static
+  STAC catalogue with the label, ml-aoi and projection extensions).
 * Review: :func:`set_review_status`, :func:`set_label_validity`,
   :func:`sync_reviews`, :func:`apply_label_edits`,
   :func:`calc_label_agreement`, :func:`reset_stale_reviews`,
@@ -77,6 +85,7 @@ from rsgispy.ml.chips.spec import (
     read_dataset_spec,
     write_dataset_spec,
 )
+from rsgispy.ml.chips.export import export_geoparquet, export_stac
 from rsgispy.ml.chips.extract import (
     assign_input_sources,
     collect_chip_records,
@@ -86,6 +95,13 @@ from rsgispy.ml.chips.extract import (
     write_chip_records,
 )
 from rsgispy.ml.chips.labels import derive_chip_targets
+from rsgispy.ml.chips.packs import (
+    TrainingPack,
+    export_training_pack,
+    iter_training_pack,
+    open_training_pack,
+    validate_training_pack,
+)
 from rsgispy.ml.chips.reader import (
     iter_samples,
     read_chip,
@@ -111,7 +127,7 @@ from rsgispy.ml.chips.splits import assign_splits, check_split_leakage
 from rsgispy.ml.chips.stats import calc_norm_stats, norm_stats_to_scaler, read_norm_stats
 from rsgispy.ml.chips.validate import repair_chip_index, validate_chip_dataset
 
-_LAZY = {"TorchChipDataset": "rsgispy.ml.chips.torch"}
+_LAZY = {"TorchChipDataset": "rsgispy.ml.chips.torch", "TorchPackDataset": "rsgispy.ml.chips.torch"}
 """Names imported when first used (so ``torch`` is not imported with the package)."""
 
 
@@ -171,6 +187,14 @@ __all__ = [
     "read_norm_stats",
     "norm_stats_to_scaler",
     "TorchChipDataset",
+    "export_training_pack",
+    "open_training_pack",
+    "iter_training_pack",
+    "validate_training_pack",
+    "TrainingPack",
+    "TorchPackDataset",
+    "export_geoparquet",
+    "export_stac",
     "set_review_status",
     "set_label_validity",
     "sync_reviews",

@@ -107,3 +107,45 @@ def file_sha256(path: str) -> str:
         for chunk in iter(lambda: fp.read(_FILE_CHUNK), b""):
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+class HashingWriter:
+    """
+    A binary file being written whose size and file hash are computed as it
+    is written, so a large file need not be read again to hash it.
+
+    .. code:: python
+
+        from rsgispy.ml.chips._hash import HashingWriter
+
+        out = HashingWriter("data.bin")
+        out.write(b"abc")
+        size, sha256 = out.close()
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._fp = open(path, "wb")  # pylint: disable=consider-using-with
+        self._hasher = hashlib.sha256()
+        self._size = 0
+
+    def write(self, data: Union[bytes, bytearray, memoryview]) -> int:
+        """Write bytes; returns the number written."""
+        self._fp.write(data)
+        self._hasher.update(data)
+        self._size += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        """Bytes written so far."""
+        return self._size
+
+    def flush(self) -> None:
+        """Flush the file."""
+        self._fp.flush()
+
+    def close(self) -> "tuple[int, str]":
+        """Close the file; returns ``(size, sha256)``."""
+        if not self._fp.closed:
+            self._fp.close()
+        return self._size, self._hasher.hexdigest()

@@ -888,6 +888,174 @@ NORM_STATS_FIELD_TABLES: Dict[str, Tuple[JsonField, ...]] = {
 }
 """Normalisation statistics file field tables, by object (``norm_stats`` is the top level)."""
 
+# ---------------------------------------------------------------------------
+# Training packs (docs/formats/training_pack.rst)
+# ---------------------------------------------------------------------------
+
+PACK_TYPE = "rsgispy_training_pack"
+"""The ``type`` of a training pack's ``manifest.json``."""
+PACK_VERSION = "1.0.0"
+"""Version of the training pack format this rsgispy writes."""
+PACK_ENCODINGS = ("webdataset", "zarr")
+"""Encodings of a training pack."""
+PACK_SPLITS = SPLITS + ("unassigned",)
+"""Splits of a pack, in order: the dataset's, then ``unassigned`` (chips with no split)."""
+PACK_MANIFEST_FILE = "manifest.json"
+PACK_SAMPLES_DIR = "samples"
+PACK_SHARDS_DIR = "shards"
+PACK_ZARR_DIR = "pack.zarr"
+SAMPLE_KEY_PATTERN = r"^[A-Za-z0-9_-]+$"
+"""Sample keys (``<label_id>_v<variant>``): no dots, as WebDataset needs."""
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
+
+_SHA256 = {"pattern": SHA256_PATTERN}
+
+PACK_MANIFEST_FIELDS: Tuple[JsonField, ...] = (
+    _f("type", "string", True, f'Always ``"{PACK_TYPE}"``.', const=PACK_TYPE),
+    _f("pack_version", "string", True, "Version of the training pack format (semver).",
+       pattern=SEMVER_PATTERN),
+    _f("encoding", "string", True, "``webdataset`` (tar shards) or ``zarr`` (a Zarr v3 group).",
+       enum=list(PACK_ENCODINGS)),
+    _f("created", "string", True, "When the pack was written (ISO 8601, UTC).", format="date-time"),
+    _f("rsgispy_version", "string", True, "Version of rsgispy that wrote the pack."),
+    _f("dataset", "object", True, "The chip dataset the samples come from.",
+       **{"$ref": "#/$defs/dataset"}),
+    _f("target", "object", True, "The target of the labels.", **{"$ref": "#/$defs/target"}),
+    _f("inputs", "object", True, "Input name to its description, for each input in the pack.",
+       additionalProperties={"$ref": "#/$defs/input"}, minProperties=1),
+    _f("apply_scale", "boolean", True, "Whether the ``scale`` and ``offset`` of the input bands, "
+       "and of a regression target, were applied before writing."),
+    _f("selection", "object", True, "How the samples were selected.",
+       **{"$ref": "#/$defs/selection"}),
+    _f("stats", "object", True, "Input name to the normalisation statistics recorded with the "
+       "pack, as ``calc_norm_stats`` writes them. They are not applied to the arrays.",
+       additionalProperties={"type": "object"}),
+    _f("splits", "object", True, "Split name to its description, for each split with samples.",
+       additionalProperties={"$ref": "#/$defs/split"}, propertyNames={"enum": list(PACK_SPLITS)},
+       minProperties=1),
+    _f("files", "array", True, "Every file of the pack except ``manifest.json``, sorted by path.",
+       items={"$ref": "#/$defs/file"}),
+)
+
+PACK_DATASET_FIELDS: Tuple[JsonField, ...] = (
+    _f("id", "string", True, "Dataset id.", pattern=DATASET_ID_PATTERN),
+    _f("version", "string", True, "Dataset version.", pattern=SEMVER_PATTERN),
+    _f("schema_version", "string", True, "Version of the chip dataset format.", pattern=SEMVER_PATTERN),
+    _f("title", "string", False, "Dataset title."),
+    _f("license", "string", False, "SPDX licence id of the dataset."),
+)
+
+PACK_TARGET_FIELDS: Tuple[JsonField, ...] = (
+    _f("name", "string", True, "Target name.", pattern=NAME_PATTERN),
+    _f("spec", "object", True, "The target as described in the dataset's ``dataset.json`` "
+       "(task, classes, ignore value, nodata, unit, scale and offset)."),
+    _f("dtype", "string", True, "Data type of the label arrays: those of pixel tasks, and in a "
+       "Zarr pack the ``label`` array of chip tasks (``int64`` classes, ``uint8`` multi-hot, "
+       "``float64`` values).", enum=list(DTYPES)),
+    _f("shape", "array", False, "Shape of one sample's label when it is the same for every "
+       "sample: ``[h, w]`` or ``[n_outputs, h, w]``; ``[]``, ``[n_classes]`` or ``[n_outputs]`` "
+       "for chip tasks. None when the sizes differ.", items={"type": "integer", "minimum": 0}),
+    _f("res", "number", True, "Pixel size of the labels (the ``transform`` of a sample).",
+       exclusiveMinimum=0),
+    _f("scaled", "boolean", True, "Whether the target's ``scale`` and ``offset`` were applied to "
+       "the labels."),
+)
+
+PACK_INPUT_FIELDS: Tuple[JsonField, ...] = (
+    _f("bands", "array", True, "Data band names, in array order (quality bands are not written).",
+       items={"type": "string"}, minItems=1),
+    _f("dtype", "string", True, "Data type of the arrays (``float32`` when scaled).",
+       enum=list(DTYPES)),
+    _f("scaled", "boolean", True, "Whether the bands' ``scale`` and ``offset`` were applied. "
+       "Scaled arrays hold NaN where pixels are not valid."),
+    _f("scale", "array", True, "Each band's ``scale`` (none: 1).", items={"type": ["number", "null"]}),
+    _f("offset", "array", True, "Each band's ``offset`` (none: 0).",
+       items={"type": ["number", "null"]}),
+    _f("nodata", "number", False, "The input's nodata value in the dataset."),
+    _f("steps", "integer", True, "Number of time steps; more than one adds a leading step axis.",
+       minimum=1),
+    _f("res", "number", True, "Pixel size.", exclusiveMinimum=0),
+    _f("shape", "array", False, "Shape of one sample's array when it is the same for every "
+       "sample: ``[bands, h, w]``, or ``[steps, bands, h, w]``. None when the sizes differ.",
+       items={"type": "integer", "minimum": 1}),
+)
+
+PACK_SELECTION_FIELDS: Tuple[JsonField, ...] = (
+    _f("inputs", "array", True, "The inputs, in order; the first chooses the variants and the "
+       "sample keys.", items={"type": "string", "pattern": NAME_PATTERN}, minItems=1),
+    _f("variants", "string", True, "Variant policy.", enum=list(VARIANT_POLICIES)),
+    _f("splits", "array", False, "Splits selected (none: every chip).", items={"enum": list(SPLITS)}),
+    _f("statuses", "array", False, "Statuses selected (none: every status).",
+       items={"enum": list(STATUSES)}),
+    _f("filters", "object", True, "Other selection options: ``valid_on``, ``valid_between``, "
+       "``active_only``, ``min_valid_frac`` and ``exclude_qa_flags``."),
+    _f("shuffle", "boolean", True, "Whether the samples were shuffled before writing."),
+    _f("rnd_seed", "integer", False, "Seed of the variant draws and of the shuffle."),
+)
+
+PACK_SPLIT_FIELDS: Tuple[JsonField, ...] = (
+    _f("n_samples", "integer", True, "Number of samples.", minimum=1),
+    _f("sample_table", "string", True, "Path of the sample table, e.g. ``samples/train.jsonl``."),
+    _f("sample_table_sha256", "string", True, "SHA-256 of the sample table.", **_SHA256),
+    _f("shards", "array", False, "WebDataset: the tar shards, in order.", items={"type": "string"},
+       minItems=1),
+    _f("shard_pattern", "string", False, "WebDataset: the shards as a brace pattern for the "
+       "``webdataset`` library, e.g. ``shards/train-{000000..000041}.tar``."),
+    _f("group", "string", False, "Zarr: path of the split's group, e.g. ``pack.zarr/train``."),
+)
+
+PACK_FILE_FIELDS: Tuple[JsonField, ...] = (
+    _f("path", "string", True, "Path relative to the pack folder, with ``/`` separators."),
+    _f("size", "integer", True, "Size in bytes.", minimum=0),
+    _f("sha256", "string", True, "SHA-256 of the file.", **_SHA256),
+)
+
+PACK_MANIFEST_FIELD_TABLES: Dict[str, Tuple[JsonField, ...]] = {
+    "manifest": PACK_MANIFEST_FIELDS,
+    "dataset": PACK_DATASET_FIELDS,
+    "target": PACK_TARGET_FIELDS,
+    "input": PACK_INPUT_FIELDS,
+    "selection": PACK_SELECTION_FIELDS,
+    "split": PACK_SPLIT_FIELDS,
+    "file": PACK_FILE_FIELDS,
+}
+"""Training pack ``manifest.json`` field tables, by object (``manifest`` is the top level)."""
+
+PACK_SAMPLE_FIELDS: Tuple[JsonField, ...] = (
+    _f("sample_key", "string", True, "``<label_id>_v<variant>``, with the variant of the first "
+       "input.", pattern=SAMPLE_KEY_PATTERN),
+    _f("index", "integer", True, "Position in the split, from 0: the line of the sample table "
+       "and, in a Zarr pack, the row of every array.", minimum=0),
+    _f("chip_id", "string", True, "The chip.", pattern=CHIP_ID_PATTERN),
+    _f("label_id", "string", True, "The label.", pattern=CHIP_ID_PATTERN),
+    _f("valid_start", "string", True, "First date on which the label is valid.", **_DATE),
+    _f("valid_end", "string", True, "Last date on which the label is valid.", **_DATE),
+    _f("split", "string", False, "The chip's split (none: not assigned).", enum=list(SPLITS)),
+    _f("fold", "integer", False, "The chip's cross-validation fold."),
+    _f("status", "string", True, "The label's review status.", enum=list(STATUSES)),
+    _f("weight", "number", False, "The label's sample weight."),
+    _f("proj_code", "string", True, "Native CRS of the chip, e.g. ``EPSG:32750``."),
+    _f("bbox", "array", True, "The chip's box in its native CRS: ``[xmin, ymin, xmax, ymax]``.",
+       items={"type": "number"}, minItems=4, maxItems=4),
+    _f("inputs", "object", True, "Input name to the acquisition used.",
+       additionalProperties={"$ref": "#/$defs/sample_input"}, minProperties=1),
+    _f("shard", "string", False, "WebDataset: the tar shard holding the sample."),
+    _f("members", "array", False, "WebDataset: the sample's tar members, in order.",
+       items={"type": "string"}, minItems=1),
+)
+
+PACK_SAMPLE_INPUT_FIELDS: Tuple[JsonField, ...] = (
+    _f("variant", "integer", True, "Variant (acquisition) of the input.", minimum=0),
+    _f("acq_start", "string", True, "First acquisition date.", **_DATE),
+    _f("acq_end", "string", True, "Last acquisition date.", **_DATE),
+)
+
+PACK_SAMPLE_FIELD_TABLES: Dict[str, Tuple[JsonField, ...]] = {
+    "sample": PACK_SAMPLE_FIELDS,
+    "sample_input": PACK_SAMPLE_INPUT_FIELDS,
+}
+"""Training pack sample record field tables, by object (``sample`` is the top level)."""
+
 GPKG_COLUMN_TABLES: Dict[str, Tuple[Column, ...]] = {
     "chips": CHIPS_COLUMNS,
     "chip_inputs": CHIP_INPUTS_COLUMNS,
@@ -914,6 +1082,8 @@ def _field_schema(fld: JsonField, nullable: bool) -> Dict[str, Any]:
         types = [fld.json_type] if isinstance(fld.json_type, str) else list(fld.json_type)
         if nullable:
             types = types + ["null"]
+            if "enum" in kw and None not in kw["enum"]:
+                kw["enum"] = list(kw["enum"]) + [None]
         out["type"] = types[0] if len(types) == 1 else types
         out.update(kw)
     if fld.meaning:
@@ -993,6 +1163,58 @@ def norm_stats_json_schema() -> Dict[str, Any]:
         if name != "norm_stats"
     }
     return schema
+
+
+def _pack_schema(title: str, description: str, tables: Mapping[str, Tuple[JsonField, ...]],
+                 top: str) -> Dict[str, Any]:
+    schema: Dict[str, Any] = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": title,
+        "description": description,
+    }
+    schema.update(object_schema(tables[top]))
+    schema["$defs"] = {name: object_schema(fields) for name, fields in tables.items() if name != top}
+    return schema
+
+
+def manifest_json_schema() -> Dict[str, Any]:
+    """
+    Return the JSON Schema (draft 2020-12) of a training pack's
+    ``manifest.json`` (written by
+    :func:`~rsgispy.ml.chips.export_training_pack`).
+
+    .. code:: python
+
+        from rsgispy.ml.chips._schema import manifest_json_schema
+
+        schema = manifest_json_schema()
+    """
+    return _pack_schema(
+        f"rsgispy training pack manifest (manifest.json), format {PACK_VERSION}",
+        "Describes an rsgispy training pack: where its samples came from, how they are encoded, "
+        "and every file with its size and SHA-256. Unknown fields are allowed.",
+        PACK_MANIFEST_FIELD_TABLES, "manifest",
+    )
+
+
+def sample_json_schema() -> Dict[str, Any]:
+    """
+    Return the JSON Schema (draft 2020-12) of one sample record of a training
+    pack (a line of ``samples/<split>.jsonl``, and the ``<key>.json`` member
+    of a WebDataset shard).
+
+    .. code:: python
+
+        from rsgispy.ml.chips._schema import sample_json_schema
+
+        schema = sample_json_schema()
+    """
+    return _pack_schema(
+        f"rsgispy training pack sample record, format {PACK_VERSION}",
+        "One sample of an rsgispy training pack: its label, the acquisition of each input, and "
+        "where it is stored. Unknown fields are allowed.",
+        PACK_SAMPLE_FIELD_TABLES, "sample",
+    )
 
 
 def to_json_text(data: Any) -> str:

@@ -35,7 +35,12 @@ unifying :mod:`rsgispy.classification`, :mod:`rsgispy.regression`, and
   pixel regression, chip classification and chip regression): a chip index
   recording each chip's extent, input imagery, reference labels with their
   validity periods, and whether each label has been checked, reviewable and
-  editable in QGIS. The format is specified in :doc:`formats/chip_dataset`.
+  editable in QGIS. Selections are written as training packs (WebDataset tar
+  shards or Zarr v3) for PyTorch, and the index can be exported as
+  GeoParquet or a STAC catalogue; the ``rsgischips`` command covers the
+  common steps. The formats are specified in :doc:`formats/chip_dataset` and
+  :doc:`formats/training_pack`, and :doc:`guides/cnn_training_chips` walks
+  through a whole workflow.
 
 Examples
 --------

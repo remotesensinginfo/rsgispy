@@ -139,8 +139,13 @@ modelling = [
     "scipy>=1.7",
     "shap>=0.43",
 ]
+chips = [
+    "pyarrow>=14.0",
+    "pystac[validation]>=1.12",
+    "zarr>=3.0",
+]
 all = [
-    "rsgispy[numba,classification,regression,gbdt,changedetect,stats,vector,mapping,dataaccess,imaging,unmixing,jupyter,modelling]",
+    "rsgispy[numba,classification,regression,gbdt,changedetect,stats,vector,mapping,dataaccess,imaging,unmixing,jupyter,modelling,chips]",
 ]
 test = [
     "flake8>=6.0",
@@ -161,6 +166,7 @@ dev = [
 rsgisbatchconvert2cog = "rsgispy.cli.batchconvert2cog:cli_main"
 rsgisbuildimglut = "rsgispy.cli.buildimglut:cli_main"
 rsgiscalcimgstats = "rsgispy.cli.calcimgstats:cli_main"
+rsgischips = "rsgispy.cli.chips:cli_main"
 rsgischkgdalfile = "rsgispy.cli.chkgdalfile:cli_main"
 rsgiscopybandnames = "rsgispy.cli.copybandnames:cli_main"
 rsgisfilehash = "rsgispy.cli.filehash:cli_main"

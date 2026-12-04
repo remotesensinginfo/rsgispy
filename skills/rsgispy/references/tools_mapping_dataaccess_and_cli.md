@@ -1,6 +1,6 @@
 # Mapping, Data Access, Drone Utilities, General Tools & CLI
 
-Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29 `rsgispy.tools.*` modules, and all 11 CLI entrypoints in `rsgispy` v0.6.0.
+Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29 `rsgispy.tools.*` modules, and all 13 CLI entrypoints in `rsgispy` v0.6.0.
 
 ---
 
@@ -100,7 +100,7 @@ Covers `rsgispy.mapping.*`, `rsgispy.dataaccess.*`, `rsgispy.droneutils`, all 29
 
 ---
 
-## 5. `rsgispy.cli.*` (12 Command-Line Entrypoints)
+## 5. `rsgispy.cli.*` (13 Command-Line Entrypoints)
 
 All commands are installed without `.py` extensions and support `-V/--version` and `-h/--help`.
 
@@ -112,6 +112,7 @@ All commands are installed without `.py` extensions and support `-V/--version` a
 | `rsgisvectools` | `cli.vectools` | `-i PATH` | `-l/--layer`, `-c/--column`, `--layers`, `--columns`, `--n-feats`, `--proj`, `--bbox`, `--geom`, `--unique-vals`, `--json` |
 | `rsgisbatchconvert2cog` | `cli.batchconvert2cog` | `-i PATH_OR_GLOB...`, `-o DIR` | `--compress {LZW,DEFLATE,ZSTD,NONE}`, `--resampling {auto,nearest,bilinear,cubic,average,mode}`, `--datatype DTYPE`, `--byte`, `--bigtiff {IF_SAFER,YES,NO,IF_NEEDED}`, `--skip-existing`, `--check-existing`, `-j/--n-cores N`, `--no-pbar` |
 | `rsgisbuildimglut` | `cli.buildimglut` | `-i PATH_OR_GLOB...`, `-o PATH` | `-l/--layer`, `-f/--format` (default `GPKG`), `--wgs84`, `--ignore-noproj`, `--overwrite`, `--no-pbar` |
+| `rsgischips` | `cli.chips` | A subcommand and `-d/--dataset DIR`: `create --spec JSON`, `add-chips --aoi\|--points\|--polygons VEC`, `extract --input NAME` or `-t NAME --source NAME`, `status -t NAME --labels ID... --status STATUS`, `validity -t NAME --labels ID... --start/--end DATE`, `apply-edits -t NAME`, `validate`, `summary`, `export -o PATH` | `create --overwrite`; `add-chips -l/--layer`, `--crs` (default `utm`), `--stride PX [PX]`, `--min-cover`, `--mode {centre,cover}`, `--id-col`, `--attrs`; `extract --valid-start/--valid-end`, `--chips ID...`, `--virtual`, `--overwrite`, `-j/--n-cores N`; `status/validity --reviewer`, `--notes`; `validate --no-files`, `--content`, `--json` (exit 1 on errors); `summary -t NAME...`, `--by COL...`, `--json`; `export --fmt {webdataset,zarr,geoparquet,stac}` (default `webdataset`), `-t/--target` (required for packs), `--inputs`, `--variants`, `--splits`, `--statuses`, `--shard-size N`, `--shard-max-bytes N`, `--apply-scale`, `--no-shuffle`, `--stats NAME...`, `--seed N`, `--stac` (GeoParquet with STAC columns), `--validate` (STAC), `--overwrite`, `-j/--n-cores N`; `@file` reads arguments from a file |
 | `rsgischkgdalfile` | `cli.chkgdalfile` | `-i PATH_OR_GLOB...` | `--type {raster,vector}`, `--no-sort`, `--mod-date YYYY-MM-DD`, `--rm-err`, `--print-names`, `-q/--quiet`, `--chk-proj`, `--epsg CODE`, `--max-size BYTES`, `--timeout SEC`, `--no-band-check`, `--n-bands N`, `--read-img`, `--sample-pixels N`, `--chk-sum`, `--multi-file` |
 | `rsgiscopybandnames` | `cli.copybandnames` | `-r/--ref PATH`, `-i PATH_OR_GLOB...` | `-v/--verbose` |
 | `rsgisfilehash` | `cli.filehash` | `-i PATH_OR_GLOB...` | `-a/--algorithm {md5,sha1,sha224,sha256,sha384,sha512,blake2b,blake2s,sha3_224,sha3_256,sha3_384,sha3_512}`, `--json` |

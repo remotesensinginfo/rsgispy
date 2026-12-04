@@ -1,0 +1,446 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rsgispy training pack manifest (manifest.json), format 1.0.0",
+  "description": "Describes an rsgispy training pack: where its samples came from, how they are encoded, and every file with its size and SHA-256. Unknown fields are allowed.",
+  "type": "object",
+  "required": [
+    "type",
+    "pack_version",
+    "encoding",
+    "created",
+    "rsgispy_version",
+    "dataset",
+    "target",
+    "inputs",
+    "apply_scale",
+    "selection",
+    "stats",
+    "splits",
+    "files"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "rsgispy_training_pack",
+      "description": "Always \"rsgispy_training_pack\"."
+    },
+    "pack_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Version of the training pack format (semver)."
+    },
+    "encoding": {
+      "type": "string",
+      "enum": [
+        "webdataset",
+        "zarr"
+      ],
+      "description": "webdataset (tar shards) or zarr (a Zarr v3 group)."
+    },
+    "created": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the pack was written (ISO 8601, UTC)."
+    },
+    "rsgispy_version": {
+      "type": "string",
+      "description": "Version of rsgispy that wrote the pack."
+    },
+    "dataset": {
+      "$ref": "#/$defs/dataset",
+      "description": "The chip dataset the samples come from."
+    },
+    "target": {
+      "$ref": "#/$defs/target",
+      "description": "The target of the labels."
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/input"
+      },
+      "minProperties": 1,
+      "description": "Input name to its description, for each input in the pack."
+    },
+    "apply_scale": {
+      "type": "boolean",
+      "description": "Whether the scale and offset of the input bands, and of a regression target, were applied before writing."
+    },
+    "selection": {
+      "$ref": "#/$defs/selection",
+      "description": "How the samples were selected."
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "Input name to the normalisation statistics recorded with the pack, as calc_norm_stats writes them. They are not applied to the arrays."
+    },
+    "splits": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/split"
+      },
+      "propertyNames": {
+        "enum": [
+          "train",
+          "validate",
+          "test",
+          "unassigned"
+        ]
+      },
+      "minProperties": 1,
+      "description": "Split name to its description, for each split with samples."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      },
+      "description": "Every file of the pack except manifest.json, sorted by path."
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "dataset": {
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "schema_version"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$",
+          "description": "Dataset id."
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "description": "Dataset version."
+        },
+        "schema_version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "description": "Version of the chip dataset format."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Dataset title."
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "SPDX licence id of the dataset."
+        }
+      },
+      "additionalProperties": true
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "name",
+        "spec",
+        "dtype",
+        "res",
+        "scaled"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,30}$",
+          "description": "Target name."
+        },
+        "spec": {
+          "type": "object",
+          "description": "The target as described in the dataset's dataset.json (task, classes, ignore value, nodata, unit, scale and offset)."
+        },
+        "dtype": {
+          "type": "string",
+          "enum": [
+            "uint8",
+            "int8",
+            "uint16",
+            "int16",
+            "uint32",
+            "int32",
+            "uint64",
+            "int64",
+            "float32",
+            "float64"
+          ],
+          "description": "Data type of the label arrays: those of pixel tasks, and in a Zarr pack the label array of chip tasks (int64 classes, uint8 multi-hot, float64 values)."
+        },
+        "shape": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Shape of one sample's label when it is the same for every sample: [h, w] or [n_outputs, h, w]; [], [n_classes] or [n_outputs] for chip tasks. None when the sizes differ."
+        },
+        "res": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Pixel size of the labels (the transform of a sample)."
+        },
+        "scaled": {
+          "type": "boolean",
+          "description": "Whether the target's scale and offset were applied to the labels."
+        }
+      },
+      "additionalProperties": true
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "bands",
+        "dtype",
+        "scaled",
+        "scale",
+        "offset",
+        "steps",
+        "res"
+      ],
+      "properties": {
+        "bands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Data band names, in array order (quality bands are not written)."
+        },
+        "dtype": {
+          "type": "string",
+          "enum": [
+            "uint8",
+            "int8",
+            "uint16",
+            "int16",
+            "uint32",
+            "int32",
+            "uint64",
+            "int64",
+            "float32",
+            "float64"
+          ],
+          "description": "Data type of the arrays (float32 when scaled)."
+        },
+        "scaled": {
+          "type": "boolean",
+          "description": "Whether the bands' scale and offset were applied. Scaled arrays hold NaN where pixels are not valid."
+        },
+        "scale": {
+          "type": "array",
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "description": "Each band's scale (none: 1)."
+        },
+        "offset": {
+          "type": "array",
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "description": "Each band's offset (none: 0)."
+        },
+        "nodata": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The input's nodata value in the dataset."
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of time steps; more than one adds a leading step axis."
+        },
+        "res": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Pixel size."
+        },
+        "shape": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Shape of one sample's array when it is the same for every sample: [bands, h, w], or [steps, bands, h, w]. None when the sizes differ."
+        }
+      },
+      "additionalProperties": true
+    },
+    "selection": {
+      "type": "object",
+      "required": [
+        "inputs",
+        "variants",
+        "filters",
+        "shuffle"
+      ],
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,30}$"
+          },
+          "minItems": 1,
+          "description": "The inputs, in order; the first chooses the variants and the sample keys."
+        },
+        "variants": {
+          "type": "string",
+          "enum": [
+            "all",
+            "random",
+            "nearest"
+          ],
+          "description": "Variant policy."
+        },
+        "splits": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "enum": [
+              "train",
+              "validate",
+              "test"
+            ]
+          },
+          "description": "Splits selected (none: every chip)."
+        },
+        "statuses": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "enum": [
+              "unchecked",
+              "confirmed",
+              "corrected",
+              "uncertain",
+              "rejected"
+            ]
+          },
+          "description": "Statuses selected (none: every status)."
+        },
+        "filters": {
+          "type": "object",
+          "description": "Other selection options: valid_on, valid_between, active_only, min_valid_frac and exclude_qa_flags."
+        },
+        "shuffle": {
+          "type": "boolean",
+          "description": "Whether the samples were shuffled before writing."
+        },
+        "rnd_seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Seed of the variant draws and of the shuffle."
+        }
+      },
+      "additionalProperties": true
+    },
+    "split": {
+      "type": "object",
+      "required": [
+        "n_samples",
+        "sample_table",
+        "sample_table_sha256"
+      ],
+      "properties": {
+        "n_samples": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of samples."
+        },
+        "sample_table": {
+          "type": "string",
+          "description": "Path of the sample table, e.g. samples/train.jsonl."
+        },
+        "sample_table_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the sample table."
+        },
+        "shards": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "WebDataset: the tar shards, in order."
+        },
+        "shard_pattern": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "WebDataset: the shards as a brace pattern for the webdataset library, e.g. shards/train-{000000..000041}.tar."
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Zarr: path of the split's group, e.g. pack.zarr/train."
+        }
+      },
+      "additionalProperties": true
+    },
+    "file": {
+      "type": "object",
+      "required": [
+        "path",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path relative to the pack folder, with / separators."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Size in bytes."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the file."
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

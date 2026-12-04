@@ -83,11 +83,21 @@ Additional functionality uses optional third-party packages defined under
    * - ``jupyter``
      - ``ipywidgets``
      - Interactive Jupyter notebook progress bars.
+   * - ``chips``
+     - ``pyarrow``, ``pystac``, ``zarr``
+     - GeoParquet export and STAC validation of CNN training-chip datasets
+       (:mod:`rsgispy.ml.chips`), and opening Zarr training packs with
+       zarr-python. The datasets and training packs need no extra.
+   * - ``torch``
+     - ``torch``
+     - PyTorch datasets of CNN training chips and training packs. Not part of
+       ``all``, so you can install the ``torch`` build that suits your
+       hardware.
    * - ``all``
      - ``classification``, ``regression``, ``gbdt``, ``changedetect``,
        ``stats``, ``vector``,
        ``mapping``, ``dataaccess``, ``imaging``, ``unmixing``, ``jupyter``,
-       ``modelling``
+       ``modelling``, ``chips``
      - All optional runtime dependencies.
    * - ``test``
      - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``,
@@ -210,6 +220,7 @@ that cover the same methods.
 * :doc:`guides/pixel_classification_workflow` — Pixel-based land cover classification, from feature selection and model interpretation to accuracy assessment.
 * :doc:`guides/pixel_regression_workflow` — Mapping a continuous variable from field plots, with prediction intervals.
 * :doc:`guides/segment_ml_workflow` — Object-based (segment) classification and regression.
+* :doc:`guides/cnn_training_chips` — Image chips for training CNNs: automated labels, review in QGIS, splits and training packs.
 * :doc:`guides/change_detection` — Image differencing, change vector analysis, IR-MAD and class-based change.
 * :doc:`guides/species_distribution_modelling` — Presence/pseudo-absence models, spatial cross-validation and habitat suitability maps.
 * :doc:`guides/spectral_unmixing` — Wetland mapping with automatic endmember selection and linear unmixing, following the TropWet method.
@@ -272,6 +283,7 @@ Package Overview
    guides/pixel_classification_workflow
    guides/pixel_regression_workflow
    guides/segment_ml_workflow
+   guides/cnn_training_chips
    guides/change_detection
    guides/species_distribution_modelling
    guides/spectral_unmixing
@@ -325,6 +337,7 @@ Package Overview
 
    formats/index
    formats/chip_dataset
+   formats/training_pack
 
 Indices and tables
 ==================
