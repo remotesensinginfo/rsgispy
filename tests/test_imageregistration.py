@@ -1879,9 +1879,10 @@ def test_coregister_images_passes_min_valid_frac(tmp_path, monkeypatch):
 def test_coregister_images_passes_arguments_on(tmp_path, monkeypatch):
     """
     E1: ``coregister_images`` passes the no-data overrides, ``hist_bins``,
-    ``coord_space``, ``max_trials``, ``refine_gcps``, ``use_multi_threaded``
-    and the GCP file format on to the step functions; their defaults are the
-    values used before.
+    ``coord_space``, ``max_trials``, ``stop_probability``, ``refine_gcps``,
+    ``use_multi_threaded`` and the GCP file format on to the step functions;
+    their defaults are the values used before. The summary gives the number
+    of RANSAC samples drawn.
     """
     seen = {}
 
@@ -1904,10 +1905,12 @@ def test_coregister_images_passes_arguments_on(tmp_path, monkeypatch):
     common = dict(pixel_gap=30, win_size=40, search_area=8, rnd_seed=0, use_pbar=False)
 
     gcps_default = tmp_path / "gcps_default.txt"
-    imreg_warp.coregister_images(
+    summary = imreg_warp.coregister_images(
         ref_img, flt_img, str(tmp_path / "out1.tif"), out_gcp_file=str(gcps_default),
         calc_stats=False, **common
     )
+    assert summary["n_trials"] == 1000
+    assert seen["filter_tie_points_outliers"]["stop_probability"] is None
     assert {k: seen["generate_tie_points"][k] for k in (
         "ref_no_data", "flt_no_data", "hist_bins", "min_valid_frac")} == {
         "ref_no_data": None, "flt_no_data": None, "hist_bins": 64, "min_valid_frac": 0.8}
@@ -1937,6 +1940,7 @@ def test_coregister_images_passes_arguments_on(tmp_path, monkeypatch):
         hist_bins=32,
         coord_space="pixel",
         max_trials=200,
+        stop_probability=0.99,
         refine_gcps=(3.0, 4),
         use_multi_threaded=False,
         gcp_output_type=imreg.TYPE_ENVI_IMG2MAP,
@@ -1947,6 +1951,8 @@ def test_coregister_images_passes_arguments_on(tmp_path, monkeypatch):
     assert (gen_kw["ref_no_data"], gen_kw["flt_no_data"], gen_kw["hist_bins"]) == (-1.0, -2.0, 32)
     assert seen["filter_tie_points_outliers"]["coord_space"] == "pixel"
     assert seen["filter_tie_points_outliers"]["max_trials"] == 200
+    assert seen["filter_tie_points_outliers"]["stop_probability"] == 0.99
+    assert 1 <= summary["n_trials"] < 200
     assert seen["warp_with_tie_points"]["refine_gcps"] == (3.0, 4)
     assert seen["warp_with_tie_points"]["use_multi_threaded"] is False
     assert seen["write_tie_points_file"]["output_type"] == imreg.TYPE_ENVI_IMG2MAP

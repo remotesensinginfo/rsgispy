@@ -957,6 +957,7 @@ def coregister_images(
     min_valid_frac: float = 0.8,
     coord_space: str = "map",
     max_trials: int = 1000,
+    stop_probability: Optional[float] = None,
     refine_gcps: Optional[Union[float, Tuple[float, Optional[int]]]] = None,
     use_multi_threaded: bool = True,
     gcp_output_type: int = TYPE_RSGIS_IMG2MAP,
@@ -1030,6 +1031,11 @@ def coregister_images(
                         and measures the residuals: ``'map'`` (Default) or
                         ``'pixel'`` (floating to reference pixel coordinates).
     :param max_trials: Maximum RANSAC iterations (Default = ``1000``).
+    :param stop_probability: Optional RANSAC early stop (e.g. ``0.99``), as
+                             in
+                             :func:`~rsgispy.imageregistration.tiepoints.filter_tie_points_outliers`
+                             (Default = ``None``: ``max_trials`` samples are
+                             drawn).
     :param refine_gcps: Optional GCP outlier removal by ``gdal_warp``: a
                         tolerance, or ``(tolerance, min_gcps)``.
     :param use_multi_threaded: Enable multi-threaded warping (Default = ``True``).
@@ -1044,7 +1050,8 @@ def coregister_images(
     :param calc_stats: Compute output image statistics and pyramids (Default = ``True``).
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
     :return: Dictionary with ``n_tie_points``, ``n_inliers``, ``n_outliers``,
-             ``rmse`` and ``max_residual`` (of the inliers about the
+             ``n_trials`` (RANSAC samples drawn; 0 for the other outlier
+             methods), ``rmse`` and ``max_residual`` (of the inliers about the
              outlier filter's model, named by ``rmse_model``: an affine
              model for :data:`TRANSFORM_TPS`, otherwise ``transform_type``),
              ``rmse_model``, ``transform_type`` (as reported by
@@ -1134,6 +1141,7 @@ def coregister_images(
         max_trials=max_trials,
         rnd_seed=rnd_seed,
         return_model=True,
+        stop_probability=stop_probability,
     )
 
     if out_gcp_file is not None:
@@ -1162,6 +1170,7 @@ def coregister_images(
         "n_tie_points": diag["n_input"],
         "n_inliers": diag["n_inliers"],
         "n_outliers": diag["n_outliers"],
+        "n_trials": diag["n_trials"],
         "rmse": diag["rmse"],
         "rmse_model": diag["model"]["model"],
         "max_residual": diag["max_residual"],
