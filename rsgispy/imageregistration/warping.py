@@ -5,7 +5,8 @@ co-registration for :mod:`rsgispy.imageregistration`.
 
 import os
 import tempfile
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
+import xml.etree.ElementTree as ET
 
 import geopandas as gpd
 import numpy as np
@@ -33,7 +34,7 @@ from rsgispy.imageregistration._helpers import (
     load_tie_points_table,
     write_tie_points_file,
 )
-from rsgispy.imageregistration.shift import apply_offset_to_image
+from rsgispy.imageregistration.shift import _offset_transform, apply_offset_to_image
 from rsgispy.imageregistration.tiepoints import (
     evaluate_geometric_model,
     filter_tie_points_outliers,
@@ -41,6 +42,7 @@ from rsgispy.imageregistration.tiepoints import (
     generate_tie_points,
 )
 from rsgispy.imageutils.stats import pop_img_stats
+from rsgispy.imageutils.vrt import create_vrt_band_subset
 import rsgispy.imageutils.warp
 from rsgispy.vectorprocess import VectorInput, read_vec_gdf
 
@@ -72,6 +74,102 @@ def _copy_raster_with_gcps(
         gcps=(gcps, gcp_crs),
         no_data_val=no_data_val,
     )
+
+
+def _resolve_gcps(
+    in_path: str,
+    in_gcp_file: Union[str, os.PathLike, pd.DataFrame],
+    gcp_epsg: Optional[int] = None,
+    gcp_crs: Optional[Any] = None,
+) -> Tuple[List[GroundControlPoint], Optional[rasterio.crs.CRS]]:
+    """
+    The GCPs of the tie points ``in_gcp_file`` for the image ``in_path`` and
+    their CRS: ``gcp_crs``, else ``gcp_epsg``, else the CRS of ``in_path``.
+    """
+    tie_df = load_tie_points_table(in_gcp_file)
+    gcps = df_to_gcps(tie_df)
+
+    with rasterio.open(in_path, "r") as src:
+        if gcp_crs is not None:
+            eff_gcp_crs = rasterio.crs.CRS.from_user_input(gcp_crs)
+        elif gcp_epsg is not None:
+            eff_gcp_crs = rasterio.crs.CRS.from_epsg(gcp_epsg)
+        else:
+            eff_gcp_crs = src.crs
+    return gcps, eff_gcp_crs
+
+
+def _keeps_pixel_type(img_path: str, datatype: Optional[int]) -> bool:
+    """
+    ``True`` if every band of ``img_path`` already has the pixel type a copy
+    of it would have (``datatype``, or else the type of band 1). A copy
+    converts the values with NumPy before the warp resamples them, which a
+    VRT cannot reproduce, so a copy is still made when the type changes.
+    """
+    with rasterio.open(img_path, "r") as src:
+        out_dtype = np.dtype(
+            rsgispy.get_rasterio_datatype(datatype)
+            if datatype is not None
+            else src.dtypes[0]
+        )
+        return all(np.dtype(dtype) == out_dtype for dtype in src.dtypes)
+
+
+def _warp_source_vrt(
+    img_path: str,
+    out_vrt: str,
+    *,
+    new_transform: Optional[rasterio.Affine] = None,
+    gcps: Optional[List[GroundControlPoint]] = None,
+    gcp_crs: Optional[rasterio.crs.CRS] = None,
+) -> str:
+    """
+    Write a VRT of every band of ``img_path`` that has the geotransform
+    ``new_transform``, or that has ``gcps`` (in ``gcp_crs``) in place of a
+    geotransform and CRS, as a GeoTIFF copy with GCPs has. A warp then reads
+    the pixel values from ``img_path`` itself, so no full copy is written.
+    Returns ``out_vrt``.
+    """
+    with rasterio.open(img_path, "r") as src:
+        n_bands = src.count
+    create_vrt_band_subset(img_path, out_vrt, list(range(1, n_bands + 1)))
+    tree = ET.parse(out_vrt)
+    root = tree.getroot()
+    if new_transform is not None:
+        gt_elem = root.find("GeoTransform")
+        if gt_elem is None:
+            gt_elem = ET.SubElement(root, "GeoTransform")
+        gt_elem.text = ", ".join(f"{val:.16e}" for val in new_transform.to_gdal())
+    if gcps is not None:
+        # The warp would read the GCP coordinates in the VRT's own CRS, so
+        # remove it and the geotransform. The GCPs are written in full
+        # precision, as a GeoTIFF stores them (GDAL writes them to a VRT with
+        # 13 significant digits).
+        for tag in ("GeoTransform", "SRS", "GCPList"):
+            for elem in root.findall(tag):
+                root.remove(elem)
+        gcp_list = ET.Element("GCPList")
+        if gcp_crs is not None:
+            gcp_list.attrib["Projection"] = rasterio.crs.CRS.from_user_input(
+                gcp_crs
+            ).to_wkt()
+        for gcp in gcps:
+            ET.SubElement(
+                gcp_list,
+                "GCP",
+                attrib={
+                    "Id": str(gcp.id or ""),
+                    "Info": str(gcp.info or ""),
+                    "Pixel": repr(float(gcp.col)),
+                    "Line": repr(float(gcp.row)),
+                    "X": repr(float(gcp.x)),
+                    "Y": repr(float(gcp.y)),
+                    "Z": repr(float(gcp.z or 0.0)),
+                },
+            )
+        root.insert(0, gcp_list)
+    tree.write(out_vrt, encoding="utf-8")
+    return out_vrt
 
 
 def gcp_to_gdal(
@@ -125,17 +223,9 @@ def gcp_to_gdal(
     out_path = os.fspath(output_img)
     ensure_file_exists(in_path, label="Input image")
 
-    tie_df = load_tie_points_table(in_gcp_file)
-    gcps = df_to_gcps(tie_df)
-
-    with rasterio.open(in_path, "r") as src:
-        if gcp_crs is not None:
-            eff_gcp_crs = rasterio.crs.CRS.from_user_input(gcp_crs)
-        elif gcp_epsg is not None:
-            eff_gcp_crs = rasterio.crs.CRS.from_epsg(gcp_epsg)
-        else:
-            eff_gcp_crs = src.crs
-
+    gcps, eff_gcp_crs = _resolve_gcps(
+        in_path, in_gcp_file, gcp_epsg=gcp_epsg, gcp_crs=gcp_crs
+    )
     nd_val = _copy_raster_with_gcps(
         in_path,
         out_path,
@@ -600,18 +690,29 @@ def warp_with_tie_points(
             )
         else:
             with tempfile.TemporaryDirectory() as tmp_dir:
-                shifted_tmp = os.path.join(tmp_dir, "shifted.tif")
-                apply_offset_to_image(
-                    flt_path,
-                    shifted_tmp,
-                    x_offset=tx,
-                    y_offset=ty,
-                    in_pxl_units=False,
-                    gdalformat="GTIFF",
-                    datatype=datatype,
-                    calc_stats=False,
-                    use_pbar=False,
-                )
+                if _keeps_pixel_type(flt_path, datatype):
+                    with rasterio.open(flt_path, "r") as flt_src:
+                        shift_transform = _offset_transform(
+                            flt_src.transform, tx, ty
+                        )
+                    shifted_tmp = _warp_source_vrt(
+                        flt_path,
+                        os.path.join(tmp_dir, "shifted.vrt"),
+                        new_transform=shift_transform,
+                    )
+                else:
+                    shifted_tmp = os.path.join(tmp_dir, "shifted.tif")
+                    apply_offset_to_image(
+                        flt_path,
+                        shifted_tmp,
+                        x_offset=tx,
+                        y_offset=ty,
+                        in_pxl_units=False,
+                        gdalformat="GTIFF",
+                        datatype=datatype,
+                        calc_stats=False,
+                        use_pbar=False,
+                    )
                 rsgispy.imageutils.warp.gdal_warp(
                     input_img=shifted_tmp,
                     output_img=out_path,
@@ -666,17 +767,26 @@ def warp_with_tie_points(
         )
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        gcp_tmp = os.path.join(tmp_dir, "with_gcps.tif")
-        gcp_to_gdal(
-            flt_path,
-            gcp_tmp,
-            gcp_df,
-            gcp_crs=ref_crs,
-            gdalformat="GTIFF",
-            datatype=datatype,
-            calc_stats=False,
-            use_pbar=False,
-        )
+        if _keeps_pixel_type(flt_path, datatype):
+            gcps, gcp_crs = _resolve_gcps(flt_path, gcp_df, gcp_crs=ref_crs)
+            gcp_tmp = _warp_source_vrt(
+                flt_path,
+                os.path.join(tmp_dir, "with_gcps.vrt"),
+                gcps=gcps,
+                gcp_crs=gcp_crs,
+            )
+        else:
+            gcp_tmp = os.path.join(tmp_dir, "with_gcps.tif")
+            gcp_to_gdal(
+                flt_path,
+                gcp_tmp,
+                gcp_df,
+                gcp_crs=ref_crs,
+                gdalformat="GTIFF",
+                datatype=datatype,
+                calc_stats=False,
+                use_pbar=False,
+            )
         if match_ref_grid:
             warp_with_gcps(
                 in_ref_img=ref_path,

@@ -510,8 +510,10 @@ Performance and large datasets
   with rasterio).
 * **Warping** — the warps use GDAL, multi-threaded by default
   (``use_multi_threaded=True``), and write compressed outputs according to
-  :mod:`rsgispy.imageutils.envopts`. Set ``calc_stats=False`` for
-  intermediate files.
+  :mod:`rsgispy.imageutils.envopts`. The floating image is read through a
+  temporary VRT that carries the shift or the GCPs, so it is not copied
+  first (unless ``datatype`` changes its pixel type). Set
+  ``calc_stats=False`` for intermediate files.
 * **Batches** — choose the parameters on one or two image pairs with the
   step-by-step functions, then use
   :func:`~rsgispy.imageregistration.warping.coregister_images` for the rest,
