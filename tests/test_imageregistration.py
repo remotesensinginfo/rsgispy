@@ -1358,6 +1358,43 @@ def test_outputs_keep_band_scale_offset_units(tmp_path):
     assert _scale_offset_units(shift_img) == _SCALE_OFFSET_UNITS
 
 
+def test_warps_keep_band_scale_offset_units(tmp_path):
+    """
+    The resampling warps keep the floating image's band scale, offset and
+    units: warp_with_gcps, and warp_with_tie_points for a shift and an affine
+    model, on the reference grid or not.
+    """
+    flt_img = _write_scaled_raster(str(tmp_path / "flt_scaled.tif"))
+    ref_img = _write_scaled_raster(str(tmp_path / "ref_scaled.tif"))
+    tie_df = pd.DataFrame(
+        {
+            "ref_x": [500100.0, 501100.0, 500100.0, 501100.0],
+            "ref_y": [5199900.0, 5199900.0, 5198900.0, 5198900.0],
+            "flt_pxl_x": [12.0, 112.0, 12.0, 112.0],
+            "flt_pxl_y": [10.0, 10.0, 110.0, 110.0],
+        }
+    )  # a 20 m shift in x
+    tie_df["flt_x"] = 500000.0 + 10.0 * tie_df["flt_pxl_x"]
+    tie_df["flt_y"] = 5200000.0 - 10.0 * tie_df["flt_pxl_y"]
+    gcp_img = str(tmp_path / "gcps.tif")
+    imreg_warp.gcp_to_gdal(flt_img, gcp_img, tie_df, calc_stats=False)
+    out_img = str(tmp_path / "warp_gcps.tif")
+    imreg_warp.warp_with_gcps(
+        ref_img, gcp_img, out_img, calc_stats=False, use_pbar=False
+    )
+    assert _scale_offset_units(out_img) == _SCALE_OFFSET_UNITS
+
+    for t_type in (imreg.TRANSFORM_SHIFT, imreg.TRANSFORM_AFFINE):
+        for match_ref_grid in (True, False):
+            if t_type == imreg.TRANSFORM_SHIFT and not match_ref_grid:
+                continue  # a header-only copy, tested above
+            out_img = str(tmp_path / f"warp_{t_type}_{match_ref_grid}.tif")
+            imreg_warp.warp_with_tie_points(
+                ref_img, flt_img, out_img, tie_df, transform_type=t_type,
+                match_ref_grid=match_ref_grid, calc_stats=False, use_pbar=False,
+            )
+            assert _scale_offset_units(out_img) == _SCALE_OFFSET_UNITS, out_img
+
 def test_apply_offset_in_place_updates_header(tmp_path):
     """In place, a transform or nodata change edits the header, not the pixels."""
     import os

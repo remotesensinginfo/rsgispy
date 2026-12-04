@@ -539,10 +539,30 @@ def _write_warp_metadata(
     dst_alpha_band: int,
     cfg: WarpConfig,
 ) -> None:
-    """Copy metadata tags, band descriptions, and colour interpretation to ``dst``."""
+    """
+    Copy metadata tags, band descriptions, band scale, offset and units, and
+    colour interpretation to ``dst``, as ``gdalwarp`` does: the scale and
+    offset only from a single source (even with ``no_metadata``), and each
+    band's unit, unless ``no_metadata``, when all the sources share it.
+    """
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     # pylint: disable=too-many-branches,too-many-locals
     first_src = src_datasets[0]
+    band_pairs = [
+        (sb, db)
+        for sb, db in zip(src_data_bands, dst_data_bands, strict=True)
+        if db <= dst.count
+    ]
+    if len(src_datasets) == 1:
+        scales = list(dst.scales)
+        offsets = list(dst.offsets)
+        for sb, db in band_pairs:
+            scales[db - 1] = float(first_src.scales[sb - 1])
+            offsets[db - 1] = float(first_src.offsets[sb - 1])
+        if any(val != 1.0 for val in scales):
+            dst.scales = tuple(scales)
+        if any(val != 0.0 for val in offsets):
+            dst.offsets = tuple(offsets)
     if not cfg.no_metadata:
         merged_tags: Dict[str, str] = {}
         for s_idx, src in enumerate(src_datasets):
@@ -566,6 +586,15 @@ def _write_warp_metadata(
                 btags = first_src.tags(sb)
                 if btags:
                     dst.update_tags(db, **btags)
+
+        for sb, db in band_pairs:
+            units = {
+                (src.units[sb - 1] if sb <= src.count else None) or None
+                for src in src_datasets
+            }
+            unit = units.pop() if len(units) == 1 else None
+            if unit:
+                dst.set_band_unit(db, unit)
 
     if cfg.set_ci or dst_alpha_band > 0:
         ci_list = list(dst.colorinterp)
@@ -881,6 +910,11 @@ def gdal_warp(
     DEFLATE-compressed GeoTIFF unless configured otherwise), with any creation
     options given in ``options`` (``-co``) merged on top.
 
+    As with ``gdalwarp``, a new output gets the metadata tags, band
+    descriptions and band tags of the first source and the band units that
+    all the sources share (unless ``no_metadata``), and, from a single source,
+    the band scale and offset.
+
     :param input_img: Path (or sequence of paths) to input raster file(s).
     :param output_img: Path to the output warped raster file.
     :param out_epsg: Target EPSG integer code or CRS definition (optional if
@@ -937,7 +971,10 @@ def gdal_warp(
                           (``-cblend``).
     :param crop_to_cutline: Crop output extent to cutline bounding box
                             (``-crop_to_cutline``).
-    :param no_metadata: Do not copy metadata from source datasets (``-nomd``).
+    :param no_metadata: Do not copy metadata tags, band descriptions, band
+                        tags or band units from the source datasets
+                        (``-nomd``); a single source's band scale and offset
+                        are still copied.
     :param meta_conflict_value: Replacement value for conflicting metadata across
                                 multiple inputs (``-cvmd``).
     :param set_ci: Set output colour interpretation from source bands (``-setci``).
