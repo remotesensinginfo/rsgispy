@@ -224,7 +224,7 @@ to create, and it is always up to date with its sources. Use one instead of
 writing a new file whenever a step only needs to *rearrange* data:
 
 * :func:`~rsgispy.imageutils.vrt.create_vrt_band_subset` — some bands of an
-  image, in any order;
+  image, in any order, with their scale, offset and units;
 * :func:`~rsgispy.imageutils.vrt.create_stack_images_vrt` — the bands of
   several images (on the same grid) as one multi-band image, e.g. a feature
   stack for classification;

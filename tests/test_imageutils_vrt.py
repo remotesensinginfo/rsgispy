@@ -309,6 +309,38 @@ def test_vrt_band_subset_keeps_colour_interpretations(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "grid_kwargs", [{}, {"vrt_out_res_x": 20.0, "vrt_out_res_y": 20.0}]
+)
+def test_vrt_band_subset_keeps_scale_offset_units(tmp_path, grid_kwargs):
+    """
+    A band subset keeps each band's scale, offset and units, in the subset's
+    band order, as ``gdal_translate -of VRT`` does, also when it resamples.
+    As GDAL does, it writes no scale of 1, offset of 0 or empty unit.
+    """
+    data = np.arange(48, dtype="int16").reshape(3, 4, 4)
+    img = write_raster(tmp_path / "img.tif", data, nodata=-9999)
+    with rasterio.open(img, "r+") as dst:
+        dst.scales = (0.0001, 0.001, 1.0)
+        dst.offsets = (-0.1, 0.0, 0.0)
+        dst.set_band_unit(1, "reflectance")
+        dst.set_band_unit(2, "K")
+
+    out_vrt = tmp_path / "subset.vrt"
+    iu_vrt.create_vrt_band_subset(img, str(out_vrt), [3, 1, 2], **grid_kwargs)
+
+    with rasterio.open(out_vrt) as src:
+        assert src.scales == (1.0, 0.0001, 0.001)
+        assert src.offsets == (0.0, -0.1, 0.0)
+        assert src.units == (None, "reflectance", "K")
+        if not grid_kwargs:
+            np.testing.assert_array_equal(src.read(), data[[2, 0, 1]])
+    vrt_xml = out_vrt.read_text()
+    assert vrt_xml.count("<Scale>") == 2
+    assert vrt_xml.count("<Offset>") == 1
+    assert vrt_xml.count("<UnitType>") == 2
+
+
+@pytest.mark.parametrize(
     "interp_method, vrt_name",
     [
         (rsgispy.INTERP_AVERAGE, "average"),
