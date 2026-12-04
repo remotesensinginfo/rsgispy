@@ -890,3 +890,271 @@ def test_generated_tie_points_carry_crs(tmp_path):
     imreg_tp.filter_tie_points_outliers(tie_df, out_gcp_file=out_file, rnd_seed=0)
     out_gdf = gpd.read_file(out_file)
     assert out_gdf.crs is not None and out_gdf.crs.to_epsg() == 32630
+
+
+# Template matching: thresholds, metrics and search-window edges
+# ---------------------------------------------------------------------------
+
+
+def _make_gain_offset_pair(tmp_path):
+    """Floating = 1.1 * reference + 5 + noise, offset 3 px east and 2 px south."""
+    arr = _make_textured_array(128, 128, seed=21)
+    rng = np.random.default_rng(4)
+    flt_arr = 1.1 * arr.astype(np.float64) + 5.0 + rng.normal(0.0, 1.0, arr.shape)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt_gain.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, flt_arr.astype(np.float32), origin_x=500030.0, origin_y=5199980.0)
+    return ref_img, flt_img
+
+
+@pytest.mark.parametrize(
+    "metric", [rsgispy.METRIC_EUCLIDEAN, rsgispy.METRIC_MANHATTAN, rsgispy.METRIC_SQDIFF]
+)
+def test_template_distance_metric_default_threshold(tmp_path, metric):
+    """Minimised metrics apply no score threshold by default."""
+    ref_img, flt_img = _make_gain_offset_pair(tmp_path)
+    tie_df = imreg_tp.generate_tie_points(
+        ref_img,
+        flt_img,
+        method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        metric_type=metric,
+        pixel_gap=24,
+        win_size=32,
+        search_area=6,
+        use_pbar=False,
+    )
+    assert len(tie_df) >= 9
+    if metric != rsgispy.METRIC_MANHATTAN:
+        # (The L1 distance is nearly flat here: the +5 bias exceeds most local
+        # differences, so Manhattan matches are not accurate on this pair.)
+        np.testing.assert_allclose(tie_df["dx_map"], -30.0, atol=2.5)
+        np.testing.assert_allclose(tie_df["dy_map"], 20.0, atol=2.5)
+
+
+def test_coregister_images_distance_metric_default_threshold(tmp_path):
+    """coregister_images succeeds with a distance metric and the default threshold."""
+    ref_img, flt_img = _make_gain_offset_pair(tmp_path)
+    out_img = str(tmp_path / "registered.tif")
+    summary = imreg_warp.coregister_images(
+        ref_img,
+        flt_img,
+        out_img,
+        tie_method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        transform_type=imreg.TRANSFORM_SHIFT,
+        metric_type=rsgispy.METRIC_EUCLIDEAN,
+        pixel_gap=24,
+        win_size=32,
+        search_area=6,
+        rnd_seed=0,
+        calc_stats=False,
+        use_pbar=False,
+    )
+    assert summary["n_inliers"] >= 9
+    with rasterio.open(ref_img) as r_src, rasterio.open(out_img) as o_src:
+        assert o_src.transform.almost_equals(r_src.transform)
+        out_arr = o_src.read(1).astype(np.float64)
+        ref_arr = r_src.read(1).astype(np.float64)
+    # The registered floating image (1.1 * ref + 5 + noise) lines up with the
+    # reference away from the edges.
+    inner = (slice(8, -8), slice(8, -8))
+    resid = out_arr[inner] - (1.1 * ref_arr[inner] + 5.0)
+    assert float(np.sqrt(np.mean(resid**2))) < 3.0
+
+
+def test_template_matching_rejects_phase_corr_metric(tmp_path):
+    """METRIC_PHASE_CORR is not a template metric: the error points to the method."""
+    ref_img, flt_img = _make_gain_offset_pair(tmp_path)
+    with pytest.raises(rsgispy.RSGISPyException, match="TIE_METHOD_PHASE_CORR"):
+        imreg_tp.generate_tie_points(
+            ref_img,
+            flt_img,
+            method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+            metric_type=rsgispy.METRIC_PHASE_CORR,
+            use_pbar=False,
+        )
+
+
+def _make_x_offset_pair(tmp_path, x_off_m):
+    """Reference and floating images whose features differ by ``x_off_m`` in X."""
+    arr = _make_textured_array(128, 128, seed=7)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / f"flt_x{int(x_off_m)}.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500000.0 + x_off_m)
+    return ref_img, flt_img
+
+
+def test_find_image_offset_flags_search_limit(tmp_path):
+    """A shift beyond the search window warns and is flagged in the details."""
+    ref_img, flt_img = _make_x_offset_pair(tmp_path, 80.0)  # needs -8 px
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        res = imreg_shift.find_image_offset(
+            ref_img, flt_img, x_search=5, y_search=5, return_details=True
+        )
+    assert res["at_search_limit"] is True
+    assert res["x_offset_pxl"] == pytest.approx(-5.0, abs=0.01)
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        imreg_shift.find_image_offset(ref_img, flt_img, x_search=5, y_search=5)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = imreg_shift.find_image_offset(
+            ref_img, flt_img, x_search=10, y_search=5, return_details=True
+        )
+        assert res["at_search_limit"] is False
+        assert res["x_offset_pxl"] == pytest.approx(-8.0, abs=0.25)
+        # Phase correlation does not search, so it has no search limit.
+        res = imreg_shift.find_image_offset(
+            ref_img,
+            flt_img,
+            metric_type=rsgispy.METRIC_PHASE_CORR,
+            x_search=5,
+            y_search=5,
+            return_details=True,
+        )
+        assert res["at_search_limit"] is False
+        assert res["x_offset_pxl"] == pytest.approx(-8.0, abs=0.25)
+
+
+def test_template_matching_drops_points_at_search_limit(tmp_path):
+    """Template-matching points whose peak is on the search-window edge are dropped."""
+    ref_img, flt_img = _make_x_offset_pair(tmp_path, 80.0)  # needs -8 px
+    kwargs = dict(
+        method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        pixel_gap=24,
+        win_size=32,
+        use_pbar=False,
+    )
+    tie_df = imreg_tp.generate_tie_points(ref_img, flt_img, search_area=5, **kwargs)
+    assert len(tie_df) == 0
+    tie_df = imreg_tp.generate_tie_points(ref_img, flt_img, search_area=10, **kwargs)
+    assert len(tie_df) >= 4
+    np.testing.assert_allclose(tie_df["dx_map"], -80.0, atol=2.5)
+
+
+def _noisy_affine_tie_points(seed, n_pts=200, n_outliers=30):
+    rng = np.random.default_rng(seed)
+    fx = rng.uniform(0.0, 1000.0, n_pts)
+    fy = rng.uniform(0.0, 1000.0, n_pts)
+    rx = 1.001 * fx + 0.002 * fy + 5.0 + rng.normal(0.0, 0.6, n_pts)
+    ry = -0.002 * fx + 0.999 * fy - 3.0 + rng.normal(0.0, 0.6, n_pts)
+    out_idx = rng.choice(n_pts, n_outliers, replace=False)
+    rx[out_idx] += rng.uniform(-50.0, 50.0, n_outliers)
+    return pd.DataFrame({"ref_x": rx, "ref_y": ry, "flt_x": fx, "flt_y": fy})
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_ransac_inliers_match_final_model(seed):
+    """RANSAC keeps exactly the points within residual_thres of the final model."""
+    tie_df = _noisy_affine_tie_points(seed)
+    inliers, diag = imreg_tp.filter_tie_points_outliers(
+        tie_df,
+        method=imreg.OUTLIER_METHOD_RANSAC,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        max_trials=200,
+        rnd_seed=seed,
+        return_model=True,
+    )
+    assert (inliers["residual"] <= 1.5).all()
+    px, py = imreg_tp.evaluate_geometric_model(
+        diag["model"], tie_df["flt_x"].to_numpy(), tie_df["flt_y"].to_numpy()
+    )
+    res_all = np.hypot(px - tie_df["ref_x"].to_numpy(), py - tie_df["ref_y"].to_numpy())
+    # No excluded point is within residual_thres of the final model.
+    assert int(np.count_nonzero(res_all <= 1.5)) == diag["n_inliers"]
+    np.testing.assert_allclose(
+        np.sort(res_all[res_all <= 1.5]), np.sort(inliers["residual"].to_numpy())
+    )
+
+    again = imreg_tp.filter_tie_points_outliers(
+        tie_df,
+        method=imreg.OUTLIER_METHOD_RANSAC,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        max_trials=200,
+        rnd_seed=seed,
+    )
+    pd.testing.assert_frame_equal(again, inliers)
+
+
+# ---------------------------------------------------------------------------
+# find_image_offset: offsets in the floating image's pixels and CRS
+# ---------------------------------------------------------------------------
+
+
+def test_find_image_offset_pixels_are_floating_pixels(tmp_path):
+    """Pixel offsets are in floating-image pixels, so both routes agree."""
+    arr = _make_textured_array(128, 128, seed=7)
+    ref_img = str(tmp_path / "ref_10m.tif")
+    _write_raster(ref_img, arr)
+    # The same scene at 20 m, georeferenced 40 m too far east.
+    flt_arr = arr.astype(np.float64).reshape(64, 2, 64, 2).mean(axis=(1, 3))
+    flt_img = str(tmp_path / "flt_20m.tif")
+    _write_raster(flt_img, flt_arr.astype(np.float32), origin_x=500040.0, res=20.0)
+
+    res = imreg_shift.find_image_offset(
+        ref_img, flt_img, x_search=8, y_search=8, return_details=True
+    )
+    assert res["x_offset_map"] == pytest.approx(-40.0, abs=2.5)
+    assert res["y_offset_map"] == pytest.approx(0.0, abs=2.5)
+    assert res["x_offset_pxl"] == pytest.approx(res["x_offset_map"] / 20.0)
+    assert res["y_offset_pxl"] == pytest.approx(res["y_offset_map"] / 20.0)
+    assert res["x_offset_ref_pxl"] == pytest.approx(res["x_offset_map"] / 10.0)
+    assert res["y_offset_ref_pxl"] == pytest.approx(res["y_offset_map"] / 10.0)
+    assert imreg_shift.find_image_offset(
+        ref_img, flt_img, x_search=8, y_search=8
+    ) == pytest.approx((res["x_offset_pxl"], res["y_offset_pxl"]))
+
+    map_img = str(tmp_path / "fixed_map.tif")
+    pxl_img = str(tmp_path / "fixed_pxl.tif")
+    imreg_shift.apply_offset_to_image(
+        flt_img, map_img, x_offset=res["x_offset_map"], y_offset=res["y_offset_map"],
+        calc_stats=False,
+    )
+    imreg_shift.apply_offset_to_image(
+        flt_img, pxl_img, x_offset=res["x_offset_pxl"], y_offset=res["y_offset_pxl"],
+        in_pxl_units=True, calc_stats=False,
+    )
+    with rasterio.open(map_img) as m_src, rasterio.open(pxl_img) as p_src:
+        assert p_src.transform.almost_equals(m_src.transform, precision=1e-6)
+        assert m_src.transform.c == pytest.approx(500000.0, abs=2.5)
+
+
+def test_find_image_offset_across_utm_zones(tmp_path):
+    """Map offsets are in the floating image's CRS, so applying them works."""
+    arr = _make_textured_array(160, 160, seed=11)
+    ref_img = str(tmp_path / "ref_utm30.tif")
+    # Close to the zone 30 / zone 31 boundary (0 degrees east).
+    _write_raster(ref_img, arr, origin_x=726000.0, origin_y=5210000.0)
+    true_img = str(tmp_path / "flt_utm31_true.tif")
+    rsgispy.imageutils.warp.gdal_warp(
+        ref_img, true_img, t_srs="EPSG:32631", target_res=(10.0, 10.0),
+        interp_method=rsgispy.INTERP_CUBIC, use_pbar=False,
+    )
+    # Move the zone 31 image's georeferencing 80 m east and 60 m south.
+    flt_img = str(tmp_path / "flt_utm31.tif")
+    with rasterio.open(true_img) as src:
+        profile = src.profile
+        data = src.read()
+    profile["transform"] = rasterio.Affine.translation(80.0, -60.0) @ profile["transform"]
+    with rasterio.open(flt_img, "w", **profile) as dst:
+        dst.write(data)
+
+    res = imreg_shift.find_image_offset(
+        ref_img, flt_img, x_search=15, y_search=15, sub_pxl_res=10, return_details=True
+    )
+    assert res["x_offset_map"] == pytest.approx(-80.0, abs=1.5)
+    assert res["y_offset_map"] == pytest.approx(60.0, abs=1.5)
+
+    fixed_img = str(tmp_path / "fixed.tif")
+    imreg_shift.apply_offset_to_image(
+        flt_img, fixed_img, x_offset=res["x_offset_map"], y_offset=res["y_offset_map"],
+        calc_stats=False,
+    )
+    res2 = imreg_shift.find_image_offset(
+        ref_img, fixed_img, x_search=5, y_search=5, sub_pxl_res=10, return_details=True
+    )
+    assert res2["x_offset_pxl"] == pytest.approx(0.0, abs=0.15)
+    assert res2["y_offset_pxl"] == pytest.approx(0.0, abs=0.15)

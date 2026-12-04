@@ -839,6 +839,11 @@ def coregister_images(
     :param win_size: Window size in pixels around each candidate tie point.
     :param search_area: Search radius in pixels.
     :param threshold: Minimum (or maximum for distance metrics) match score.
+                      ``None`` (default) uses ``0.15`` for phase correlation
+                      and ``0.4`` for template matching with correlation or
+                      (normalised) mutual information, and applies no
+                      threshold to distance metrics (Euclidean, Manhattan,
+                      squared difference), whose scores are in image units.
     :param sd_ref_thres: Minimum reference patch standard deviation.
     :param sd_flt_thres: Minimum floating patch standard deviation.
     :param sub_pxl_res: Sub-pixel refinement factor.

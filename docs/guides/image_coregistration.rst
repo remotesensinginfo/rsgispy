@@ -167,7 +167,12 @@ mutual information (``rsgispy.METRIC_MUTUAL_INFO`` /
 (``rsgispy.METRIC_PHASE_CORR``), which does not search (``x_search`` /
 ``y_search`` are not used), so it is fast for large shifts. With
 ``return_details=True`` it returns the offset in map units and pixels, the
-metric value at the best shift and the number of pixels compared.
+metric value at the best shift and the number of pixels compared. The
+offsets are in the floating image's CRS and pixels, the units in which
+``apply_offset_to_image`` applies them (``x_offset_ref_pxl`` /
+``y_offset_ref_pxl`` give the offset in reference pixels). When the two
+images have different CRSs, the floating image is matched on the reference
+grid and the offset is converted into the floating CRS.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -181,8 +186,9 @@ Output for the tutorial pair (rounded):
 
    {'correlation': 0.829, 'norm_mutual_info': 0.150}
    {'x_offset_map': -20.0, 'y_offset_map': 20.0, 'x_offset_pxl': -1.0,
-    'y_offset_pxl': 1.0, 'metric_value': 0.846, 'metric_name': 'correlation',
-    'n_valid_pxls': 219376}
+    'y_offset_pxl': 1.0, 'x_offset_ref_pxl': -1.0, 'y_offset_ref_pxl': 1.0,
+    'metric_value': 0.846, 'metric_name': 'correlation',
+    'n_valid_pxls': 219376, 'at_search_limit': False}
 
 The offset is the correction to apply to the floating image: features
 are about 20 m too far east and 20 m too far south, so the image must move
@@ -192,8 +198,9 @@ differed in Y); the estimate is limited to 0.25 pixels (5 m) and affected by
 the rotation. The correlation is well below 1 even after the shift
 (``metric_value``): the land changed between the dates. If the best
 shift is at the edge of the search window (±``search_area`` pixels in the
-example), the true offset
-may be larger: increase ``x_search`` / ``y_search``.
+example), the true offset may be larger: ``find_image_offset`` then issues a
+``RuntimeWarning`` and sets ``at_search_limit`` to ``True`` in the details.
+Increase ``x_search`` / ``y_search``.
 
 Step 2 — Applying a whole-image shift
 -------------------------------------
@@ -230,7 +237,9 @@ scores below ``threshold``. Two matching methods:
 * ``TIE_METHOD_TEMPLATE_MATCH`` slides the window over a search area of
   ±``search_area`` pixels and computes ``metric_type`` (correlation by
   default; mutual information for different sensors) at every position, then
-  refines the peak to ``1 / sub_pxl_res`` of a pixel. It is robust and
+  refines the peak to ``1 / sub_pxl_res`` of a pixel. A point whose best
+  shift is on the edge of the search area is dropped, as the true shift may
+  be larger. It is robust and
   accurate; its cost grows with ``search_area²``, so keep the search area
   close to the largest expected shift (e.g. twice the offset from step 1).
 * ``TIE_METHOD_PHASE_CORR`` uses FFT phase correlation of the two windows,
@@ -257,9 +266,15 @@ Choosing the parameters:
 * ``pixel_gap`` — sets the number of tie points. Aim for tens to hundreds of
   points spread over the whole image; more are only useful for polynomial or
   thin-plate spline models.
-* ``threshold`` — the minimum correlation of an accepted match (default 0.4
-  for template matching). Raise it (e.g. 0.6–0.8) to reject poor matches early
-  when the images are similar; lower it for images from different sensors.
+* ``threshold`` — the minimum score of an accepted match: by default 0.4 for
+  template matching with correlation or (normalised) mutual information, and
+  0.15 for phase correlation. Raise it (e.g. 0.6–0.8) to reject poor matches
+  early when the images are similar; lower it for images from different
+  sensors. Distance metrics (``METRIC_EUCLIDEAN``, ``METRIC_MANHATTAN``,
+  ``METRIC_SQDIFF``) are minimised and in the image's units, so by default no
+  threshold is applied to them; give a maximum distance to filter matches.
+  ``METRIC_PHASE_CORR`` is not a template-matching metric: use
+  ``TIE_METHOD_PHASE_CORR`` instead.
 
 The result is a pandas ``DataFrame`` with one row per tie point: the
 map coordinates in the reference (``ref_x``, ``ref_y``) and floating
@@ -300,8 +315,11 @@ agree with it:
 
 * ``OUTLIER_METHOD_RANSAC`` (recommended) repeatedly fits the model to random
   minimal subsets of the points and keeps the largest set that agrees within
-  ``residual_thres`` (map units). It copes with a large proportion of
-  outliers. Set ``rnd_seed`` for reproducible results.
+  ``residual_thres`` (map units). It then refits the model to that set and
+  reselects the points within ``residual_thres`` of it until the set stops
+  changing, so the inliers are exactly the points that agree with the final
+  model. It copes with a large proportion of outliers. Set ``rnd_seed`` for
+  reproducible results.
 * ``OUTLIER_METHOD_RESIDUAL`` fits all the points and removes the worst point
   until every residual is below ``residual_thres``.
 * ``OUTLIER_METHOD_MAD`` is like the residual method but with a threshold

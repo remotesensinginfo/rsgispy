@@ -120,7 +120,12 @@ def _match_template_patch(
     sub_pxl_res: int,
     hist_bins: int,
 ) -> Optional[Tuple[float, float, float]]:
-    """Find optimal sub-pixel shift ``(dy, dx, score)`` for a single patch."""
+    """
+    Find optimal sub-pixel shift ``(dy, dx, score)`` for a single patch.
+
+    :return: ``None`` if no shift has a finite score, or if the best integer
+             shift is on the edge of the ``search_area`` window.
+    """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     win_h, win_w = ref_patch.shape
     sa = int(search_area)
@@ -207,6 +212,10 @@ def _match_template_patch(
         return None
 
     iy, ix = find_surface_extremum(surface, maximise=maximise)
+    if sa > 0 and (iy in (0, n_grid - 1) or ix in (0, n_grid - 1)):
+        # The peak is on the edge of the search window: the true shift may lie
+        # outside it, so the match can't be trusted.
+        return None
     iy_f, ix_f, score = refine_grid_subpixel(
         surface, iy, ix, sub_pxl_res=sub_pxl_res, maximise=maximise
     )
@@ -254,11 +263,19 @@ def generate_tie_points(
                       (Default = ``50``).
     :param win_size: Matching window width/height in pixels (Default = ``64``).
     :param search_area: Search radius in pixels around each candidate point
-                        (Default = ``15``).
+                        (Default = ``15``). Template-matching points whose
+                        best shift is on the edge of the search window are
+                        dropped, as the true shift may be larger; phase
+                        correlation points with a shift larger than
+                        ``search_area`` are dropped (``0`` keeps them all).
     :param threshold: Minimum (or maximum for distance metrics) match score
-                      threshold. Defaults to ``0.15`` for
+                      threshold. ``None`` (default) uses ``0.15`` for
                       :data:`TIE_METHOD_PHASE_CORR` and ``0.4`` for
-                      :data:`TIE_METHOD_TEMPLATE_MATCH`.
+                      :data:`TIE_METHOD_TEMPLATE_MATCH` with correlation or
+                      (normalised) mutual information. Distance metrics
+                      (Euclidean, Manhattan, squared difference) are in the
+                      image's units, so ``None`` applies no threshold to them;
+                      give a maximum distance to filter matches.
     :param sd_ref_thres: Minimum reference patch standard deviation (Default = ``1.0``).
     :param sd_flt_thres: Minimum floating patch standard deviation (Default = ``1.0``).
     :param sub_pxl_res: Sub-pixel precision divisor (e.g., ``4`` -> ``0.25``
@@ -266,6 +283,9 @@ def generate_tie_points(
     :param metric_type: Similarity/distance metric for
                         :data:`TIE_METHOD_TEMPLATE_MATCH`
                         (Default = :data:`rsgispy.METRIC_CORRELATION`).
+                        :data:`rsgispy.METRIC_PHASE_CORR` is not accepted for
+                        template matching: use
+                        ``method=TIE_METHOD_PHASE_CORR`` instead.
     :param output_type: Output text format constant ``TYPE_*`` when writing a
                         plain text GCP file (Default = :data:`TYPE_RSGIS_IMG2MAP`).
     :param hist_bins: Histogram bins for mutual information metrics (Default = ``64``).
@@ -321,10 +341,23 @@ def generate_tie_points(
         )
 
     metric_id, _, maximise = resolve_metric_type(metric_type)
-    if threshold is None:
-        thres_val = 0.15 if method_key == TIE_METHOD_PHASE_CORR else 0.4
-    else:
+    if method_key == TIE_METHOD_TEMPLATE_MATCH and metric_id == rsgispy.METRIC_PHASE_CORR:
+        raise rsgispy.RSGISPyException(
+            "METRIC_PHASE_CORR can't be used for template matching. For phase "
+            "correlation use method=TIE_METHOD_PHASE_CORR ('phase_correlation'); "
+            "otherwise choose another METRIC_* for template matching."
+        )
+    thres_val: Optional[float]
+    if threshold is not None:
         thres_val = float(threshold)
+    elif method_key == TIE_METHOD_PHASE_CORR:
+        thres_val = 0.15
+    elif maximise:
+        thres_val = 0.4
+    else:
+        # Distance metrics (Euclidean, Manhattan, squared difference) are in
+        # the image's units, so no default suits every image pair.
+        thres_val = None
 
     with rasterio.open(ref_path, "r") as ref_src, rasterio.open(
         flt_path, "r"
@@ -438,10 +471,11 @@ def generate_tie_points(
             if matched is None:
                 continue
             dy, dx, score = matched
-            if maximise and score < thres_val:
-                continue
-            if not maximise and score > thres_val:
-                continue
+            if thres_val is not None:
+                if maximise and score < thres_val:
+                    continue
+                if not maximise and score > thres_val:
+                    continue
 
         ref_x, ref_y = ov_transform @ (float(c_c) + 0.5, float(r_c) + 0.5)
         ref_pxl_x, ref_pxl_y = ~ref_transform @ (ref_x, ref_y)
@@ -780,6 +814,44 @@ def _resolve_coord_columns(
     )
 
 
+def _refine_consensus_set(
+    mask: np.ndarray,
+    src_x: np.ndarray,
+    src_y: np.ndarray,
+    dst_x: np.ndarray,
+    dst_y: np.ndarray,
+    model_key: str,
+    residual_thres: float,
+    min_pts: int,
+    max_iter: int = 20,
+) -> np.ndarray:
+    """
+    Refine a RANSAC consensus set: refit the model on the set, reselect every
+    point within ``residual_thres`` of it, and repeat until the set stops
+    changing (at most ``max_iter`` times). A reselection that would leave fewer
+    than ``min_pts`` points, or a set that can't be fitted, stops the
+    refinement and keeps the current set.
+
+    :return: The refined inlier mask.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    mask = mask.copy()
+    for _ in range(max_iter):
+        idx = np.nonzero(mask)[0]
+        try:
+            model = fit_geometric_model(
+                src_x[idx], src_y[idx], dst_x[idx], dst_y[idx], model=model_key
+            )
+        except np.linalg.LinAlgError:
+            break
+        px, py = evaluate_geometric_model(model, src_x, src_y)
+        new_mask = np.hypot(px - dst_x, py - dst_y) <= residual_thres
+        if int(np.count_nonzero(new_mask)) < min_pts or np.array_equal(new_mask, mask):
+            break
+        mask = new_mask
+    return mask
+
+
 def filter_tie_points_outliers(
     tie_points: Union[pd.DataFrame, gpd.GeoDataFrame, str, os.PathLike],
     out_gcp_file: Optional[Union[str, os.PathLike]] = None,
@@ -797,6 +869,14 @@ def filter_tie_points_outliers(
     """
     Filter outlier tie points using RANSAC consensus or iterative residual
     thresholding.
+
+    RANSAC fits the model to ``max_trials`` random minimal samples and keeps
+    the largest consensus set (points within ``residual_thres``). It then
+    refits the model on that set and reselects every point within
+    ``residual_thres`` of the refit model, repeating until the set stops
+    changing (at most 20 times, and never below the model's minimum number of
+    points). The kept points are therefore those within ``residual_thres`` of
+    the returned model.
 
     :param tie_points: Input tie-point :class:`pandas.DataFrame`,
                        :class:`geopandas.GeoDataFrame`, or file path.
@@ -913,7 +993,16 @@ def filter_tie_points_outliers(
             raise rsgispy.RSGISPyException(
                 "RANSAC failed to find a consensus set meeting residual_thres."
             )
-        inlier_mask = best_mask
+        inlier_mask = _refine_consensus_set(
+            best_mask,
+            src_x,
+            src_y,
+            dst_x,
+            dst_y,
+            model_key,
+            residual_thres,
+            req_samples,
+        )
     else:
         while int(np.count_nonzero(inlier_mask)) > req_samples:
             cur_idx = np.nonzero(inlier_mask)[0]
