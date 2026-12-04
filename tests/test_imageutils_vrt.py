@@ -340,6 +340,91 @@ def test_vrt_band_subset_keeps_scale_offset_units(tmp_path, grid_kwargs):
     assert vrt_xml.count("<UnitType>") == 2
 
 
+def _set_band_scaling(path, scales, offsets, units):
+    """Set the band scales, offsets and units (None: no unit) of a raster."""
+    with rasterio.open(path, "r+") as dst:
+        dst.scales = scales
+        dst.offsets = offsets
+        for b_idx, unit in enumerate(units, start=1):
+            if unit:
+                dst.set_band_unit(b_idx, unit)
+    return path
+
+
+def _band_scaling(path):
+    with rasterio.open(path) as src:
+        return src.scales, src.offsets, src.units
+
+
+def test_stack_vrt_keeps_scale_offset_units(tmp_path):
+    """
+    A stack keeps each band's scale, offset and units, as ``gdalbuildvrt
+    -separate`` keeps the scale and offset.
+    """
+    img_a = write_raster(
+        tmp_path / "a.tif", np.ones((3, 4, 4), dtype="int16"), nodata=-9999
+    )
+    img_b = write_raster(tmp_path / "b.tif", np.ones((4, 4), dtype="int16"))
+    _set_band_scaling(
+        img_a, (0.0001, 0.001, 1.0), (-0.1, 0.0, 0.0), ("reflectance", "K", None)
+    )
+    _set_band_scaling(img_b, (0.01,), (5.0,), ("m",))
+
+    stack_vrt = tmp_path / "stack.vrt"
+    iu_vrt.create_stack_images_vrt([img_a, img_b], str(stack_vrt))
+    assert _band_scaling(stack_vrt) == (
+        (0.0001, 0.001, 1.0, 0.01),
+        (-0.1, 0.0, 0.0, 5.0),
+        ("reflectance", "K", None, "m"),
+    )
+    vrt_xml = stack_vrt.read_text()
+    counts = [vrt_xml.count(tag) for tag in ("<Scale>", "<Offset>", "<UnitType>")]
+    assert counts == [3, 2, 3]
+
+
+def test_mosaic_vrt_keeps_shared_scale_offset_units(tmp_path):
+    """
+    A mosaic band keeps the scale and offset if every image has the same
+    pair, as with ``gdalbuildvrt``, and the unit if every image has the same.
+    Images whose scale or offset differ are still drawn (``gdalbuildvrt``
+    leaves them out), and that band gets no scale or offset.
+    """
+    data = np.ones((3, 4, 4), dtype="int16")
+    img_a = write_raster(tmp_path / "a.tif", data, nodata=-9999)
+    img_b = write_raster(
+        tmp_path / "b.tif", data * 2, nodata=-9999, origin=(500040.0, 5200000.0)
+    )
+    # Band 1: the same; band 2: the same scale and unit, different offsets;
+    # band 3: no scaling, and a unit only in b.
+    _set_band_scaling(
+        img_a, (0.0001, 0.001, 1.0), (-0.1, 0.0, 0.0), ("reflectance", "K", None)
+    )
+    _set_band_scaling(
+        img_b, (0.0001, 0.001, 1.0), (-0.1, 5.0, 0.0), ("reflectance", "K", "m")
+    )
+
+    mosaic_vrt = tmp_path / "mosaic.vrt"
+    iu_vrt.create_mosaic_images_vrt([img_a, img_b], str(mosaic_vrt), add_alpha=True)
+    assert _band_scaling(mosaic_vrt) == (
+        (0.0001, 1.0, 1.0, 1.0),
+        (-0.1, 0.0, 0.0, 0.0),
+        ("reflectance", "K", None, None),
+    )
+    np.testing.assert_array_equal(
+        _read(mosaic_vrt, 2), np.hstack([data[1], data[1] * 2])
+    )
+
+    iu_vrt.create_mosaic_images_vrt([img_a, img_b], str(mosaic_vrt), band_list=[2, 1])
+    assert _band_scaling(mosaic_vrt) == (
+        (1.0, 0.0001),
+        (0.0, -0.1),
+        ("K", "reflectance"),
+    )
+
+    iu_vrt.create_mosaic_images_vrt([img_a], str(mosaic_vrt))
+    assert _band_scaling(mosaic_vrt) == _band_scaling(img_a)
+
+
 @pytest.mark.parametrize(
     "interp_method, vrt_name",
     [
