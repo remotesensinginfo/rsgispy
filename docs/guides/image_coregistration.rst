@@ -313,7 +313,11 @@ agree with it:
   reselects the points within ``residual_thres`` of it until the set stops
   changing, so the inliers are exactly the points that agree with the final
   model. It copes with a large proportion of outliers. Set ``rnd_seed`` for
-  reproducible results.
+  reproducible results. It draws ``max_trials`` samples (default 1000);
+  ``stop_probability=0.99`` stops it once, with that probability, one of the
+  samples is made only of inliers (the standard RANSAC count, from the
+  largest set found so far), usually after a few tens of samples. The
+  diagnostics give the number drawn (``n_trials``).
 * ``OUTLIER_METHOD_RESIDUAL`` fits all the points and removes the worst point
   until every residual is below ``residual_thres``. It then reselects the
   points within ``residual_thres`` of the final model, as RANSAC does, so a
@@ -328,8 +332,8 @@ Choose ``residual_thres`` from the accuracy you need and the pixel size: one
 pixel is a good start; lower it when the tie points are precise (the
 tutorial pair uses 10 m, half of its 20 m pixels).
 With ``return_model=True`` the function also returns diagnostics: the number
-of input points, inliers and outliers, and the RMSE and maximum residual of
-the inliers (map units). The inliers have an extra ``residual`` column. They
+of input points, inliers and outliers, the RMSE and maximum residual of the
+inliers (map units), and the number of RANSAC samples drawn. The inliers have an extra ``residual`` column. They
 are saved here as a CSV file, which can be passed (like the data frame) to the
 warping functions.
 
@@ -342,7 +346,7 @@ warping functions.
 .. code-block:: text
 
    {'n_input': 26, 'n_inliers': 25, 'n_outliers': 1, 'rmse': 4.26,
-    'max_residual': 6.90}
+    'max_residual': 6.90, 'n_trials': 1000}
 
 One tie point disagrees with the affine model by more than 10 m and is
 removed; the other 25 fit it with an RMSE of 4.3 m (about a fifth of a
