@@ -127,6 +127,9 @@ cloudmask = [
     "segmentation-models-pytorch>=0.3",
     "torch>=2.0",
 ]
+torch = [
+    "torch>=2.0",
+]
 jupyter = [
     "ipywidgets>=8.0",
 ]

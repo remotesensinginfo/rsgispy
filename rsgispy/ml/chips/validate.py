@@ -17,6 +17,7 @@ from rsgispy.ml.chips.dataset import ChipDataset, PathLike, as_dataset
 from rsgispy.ml.chips.grid import check_native_crs, is_on_grid, make_chip_id
 from rsgispy.ml.chips.pairing import pair_labels, variant_ranges
 from rsgispy.ml.chips.spec import parse_version
+from rsgispy.ml.chips.splits import split_leakage
 
 __all__ = ["validate_chip_dataset", "repair_chip_index", "CHECKS"]
 
@@ -35,6 +36,8 @@ CHECKS: Dict[str, Tuple[str, str]] = {
     "grid": ("error", "A chip box is not on the grid, or its size disagrees with its box."),
     "input_res": ("error", "A chip extent is not a whole number of pixels of an input or target."),
     "split": ("error", "A split value is not train, validate or test."),
+    "split_leakage": ("warning", "Active chips in different splits overlap, touch or share a "
+                      "group_id (see check_split_leakage)."),
     "active": ("error", "active is not 0 or 1."),
     "input_ref": ("error", "A chip_inputs row refers to an unknown chip, input or step."),
     "acq_period": ("error", "An acquisition period is not valid (bad date, or end before start)."),
@@ -209,6 +212,21 @@ def _check_chips(con, ds: ChipDataset, issues: _Issues) -> pd.DataFrame:
         if _isnull(row.active) or int(row.active) not in (0, 1):
             issues.add("active", layer, chip_id, f"active is {row.active!r}, not 0 or 1.")
     return df
+
+
+_LEAKAGE_BLOCKERS = ("layer_missing", "column_missing", "required_value", "crs")
+"""Checks whose errors leave the chip boxes unusable for the leakage check."""
+
+
+def _check_leakage(ds: ChipDataset, issues: _Issues) -> None:
+    if any(row["check"] in _LEAKAGE_BLOCKERS and row["layer"] in (None, _schema.CHIPS_LAYER)
+           for row in issues.rows):
+        return
+    for row in split_leakage(ds, 0.0).itertuples(index=False):
+        what = f"share group '{row.group_id}'" if row.reason == "group" else row.reason
+        issues.add("split_leakage", _schema.CHIPS_LAYER, row.chip_id_a,
+                   f"Chips '{row.chip_id_a}' ({row.split_a}) and '{row.chip_id_b}' ({row.split_b}) "
+                   f"are in different splits but {what}.")
 
 
 def _valid_date(val: Any) -> bool:
@@ -511,6 +529,8 @@ def validate_chip_dataset(
         targets = _check_targets(con, ds, present, chip_ids, issues, check_files)
         if present.get(_schema.LABEL_EDITS_LAYER):
             _check_edits(con, ds, targets, issues)
+    if present.get(_schema.CHIPS_LAYER):
+        _check_leakage(ds, issues)
     _check_reviews(ds, targets, issues)
     if check_content:
         _check_review_content(ds, targets, issues)

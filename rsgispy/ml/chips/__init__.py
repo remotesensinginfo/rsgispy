@@ -26,8 +26,14 @@ The format is specified in :doc:`/formats/chip_dataset`.
   :func:`import_labels`, :func:`derive_chip_targets`, and for parallel and
   HPC runs :func:`write_chip_records` and :func:`collect_chip_records`.
 * Selecting and reading: :func:`select_chips`, :func:`select_labels`,
-  :func:`select_samples`, :func:`read_chip` and :func:`read_sample`; the
-  pairing rules are in :mod:`rsgispy.ml.chips.pairing`.
+  :func:`select_samples`, :func:`read_chip`, :func:`read_sample` and
+  :func:`iter_samples`; the pairing rules are in
+  :mod:`rsgispy.ml.chips.pairing`.
+* Splits and statistics: :func:`assign_splits`, :func:`check_split_leakage`,
+  :func:`calc_norm_stats`, :func:`read_norm_stats` and
+  :func:`norm_stats_to_scaler`.
+* Training: :class:`TorchChipDataset` (needs ``torch``; imported when first
+  used).
 * Review: :func:`set_review_status`, :func:`set_label_validity`,
   :func:`sync_reviews`, :func:`apply_label_edits`,
   :func:`calc_label_agreement`, :func:`reset_stale_reviews`,
@@ -81,6 +87,7 @@ from rsgispy.ml.chips.extract import (
 )
 from rsgispy.ml.chips.labels import derive_chip_targets
 from rsgispy.ml.chips.reader import (
+    iter_samples,
     read_chip,
     read_sample,
     select_chips,
@@ -100,7 +107,23 @@ from rsgispy.ml.chips.review import (
     sync_reviews,
     write_qgis_styles,
 )
+from rsgispy.ml.chips.splits import assign_splits, check_split_leakage
+from rsgispy.ml.chips.stats import calc_norm_stats, norm_stats_to_scaler, read_norm_stats
 from rsgispy.ml.chips.validate import repair_chip_index, validate_chip_dataset
+
+_LAZY = {"TorchChipDataset": "rsgispy.ml.chips.torch"}
+"""Names imported when first used (so ``torch`` is not imported with the package)."""
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        import importlib  # pylint: disable=import-outside-toplevel
+
+        value = getattr(importlib.import_module(_LAZY[name]), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -141,6 +164,13 @@ __all__ = [
     "select_samples",
     "read_chip",
     "read_sample",
+    "iter_samples",
+    "assign_splits",
+    "check_split_leakage",
+    "calc_norm_stats",
+    "read_norm_stats",
+    "norm_stats_to_scaler",
+    "TorchChipDataset",
     "set_review_status",
     "set_label_validity",
     "sync_reviews",

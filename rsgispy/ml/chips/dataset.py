@@ -467,7 +467,8 @@ def target_spec_from_class_img(
 def write_format_files(out_dir: PathLike) -> List[str]:
     """
     Write the files of the format specifications that are generated from the
-    code: the JSON Schema of ``dataset.json`` and the SQL of ``chips.gpkg``.
+    code: the JSON Schemas of ``dataset.json`` and of the normalisation
+    statistics files, and the SQL of ``chips.gpkg``.
     The copies in ``docs/formats/`` are checked against these by the tests.
 
     :param out_dir: Output folder (the sub-folder ``chip_dataset/`` is
@@ -486,6 +487,9 @@ def write_format_files(out_dir: PathLike) -> List[str]:
             _schema.dataset_json_schema()
         ),
         os.path.join("chip_dataset", "chips_gpkg.sql"): _schema.chips_gpkg_sql(),
+        os.path.join("chip_dataset", "norm_stats.schema.json"): _schema.to_json_text(
+            _schema.norm_stats_json_schema()
+        ),
     }
     paths = []
     for rel, text in files.items():

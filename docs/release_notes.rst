@@ -98,6 +98,29 @@ Added
     in the index: labels coloured by status, a status drop-down, date
     pickers, temporal properties on the validity period and the reviewer
     filled in from the QGIS user name.
+  * :func:`~rsgispy.ml.chips.assign_splits` assigns chips to the training,
+    validation and test splits (and cross-validation folds) in groups, so the
+    same place never appears in two splits: overlapping, touching and nearby
+    chips share a group, and so do the chips in the same equal-area spatial
+    block. The assignment can be stratified by a target's classes or values,
+    and keeps existing splits when chips are added.
+    :func:`~rsgispy.ml.chips.check_split_leakage` (and a new
+    ``split_leakage`` check of :func:`~rsgispy.ml.chips.validate_chip_dataset`)
+    finds chips in different splits that overlap, touch, lie within a buffer
+    or share a group.
+  * :func:`~rsgispy.ml.chips.calc_norm_stats` computes per-band
+    normalisation statistics of an input over the training samples (mean,
+    standard deviation, range, percentiles, median and MAD) and writes them
+    into the dataset, tied to its version and the selection used;
+    :func:`~rsgispy.ml.chips.norm_stats_to_scaler` turns them into a fitted
+    :class:`~rsgispy.ml.scaling.FeatureScaler` for inference. The statistics
+    file format is part of the chip dataset specification.
+  * :func:`~rsgispy.ml.chips.iter_samples` reads samples one by one, and
+    :class:`~rsgispy.ml.chips.TorchChipDataset` is a PyTorch dataset of them
+    (normalised with the statistics, with a new label variant drawn at each
+    read for temporal augmentation). ``torch`` is optional: install it with
+    the new ``torch`` extra (``pip install "rsgispy[torch]"``); it is imported
+    only when the dataset class is used.
 
 0.6.0
 -----

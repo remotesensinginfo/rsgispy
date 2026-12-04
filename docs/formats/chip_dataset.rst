@@ -793,7 +793,7 @@ when the parent changes, and is not reviewed separately.
 ``split`` and ``sampling``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``split`` records how the splits of the chips were assigned:
+``split`` records how the splits of the chips were assigned (`Splits`_):
 
 .. list-table:: ``split``
    :name: chip-dataset-fields-split
@@ -824,7 +824,7 @@ when the parent changes, and is not reviewed separately.
      - object
      - no
      -
-     - Split name to share of the groups.
+     - Split name to share of the chips.
    * - ``n_folds``
      - integer
      - no
@@ -1950,6 +1950,272 @@ directly: copy the automated label to ``labels/<target>/final/<label_id>.tif``,
 edit the copy, set ``label_path`` to it and set the status to ``corrected``. A
 label raster that changes after its review makes the review stale.
 
+Splits
+------
+
+Each chip is in at most one split, ``train``, ``validate`` or ``test`` (the
+``split`` column of ``chips``; NULL means not assigned), and all the labels
+and samples of a chip are in its split. So that the same place never appears
+in two splits:
+
+* chips that overlap or touch (their native boxes are less than 1 mm apart)
+  must be in the same split;
+* all the chips with the same ``group_id`` must be in the same split.
+
+:func:`~rsgispy.ml.chips.validate_chip_dataset` warns about active chips that
+break these rules (``split_leakage``), and
+:func:`~rsgispy.ml.chips.check_split_leakage` lists them, optionally with a
+buffer. ``fold`` numbers cross-validation folds from 0; chips in ``test`` have
+no fold. ``split`` in ``dataset.json`` records how the splits were made
+(:ref:`chip-dataset-fields-split`).
+
+:func:`~rsgispy.ml.chips.assign_splits` assigns the active chips as follows:
+
+1. **Groups.** Chips that overlap, touch or lie within ``buffer`` metres of
+   each other join one group. With ``method="spatial_block"``, so do the
+   chips whose centres fall in the same block: a square of ``block_size``
+   metres in ``block_crs`` (by default EPSG:6933, an equal-area CRS, so the
+   blocks have the same area everywhere), counted from the CRS origin. A group
+   made of blocks is named after its first block (``<column>_<row>``); with
+   ``method="random"`` a group is named after its first chip.
+2. **Strata.** With ``stratify_target``, each group gets a stratum from that
+   target's labels (all but the rejected ones): for a categorical target the
+   rarest class present in the group (the class present in the fewest
+   groups), and for a continuous target the quartile of the group's mean
+   value; a group without labels is in the stratum ``none``.
+3. **Assignment.** Within each stratum, the groups are taken in a random order
+   (``rnd_seed``), and each goes to the split that is furthest below its share
+   of the stratum's chips (``ratios``). The shares of chips therefore come
+   close to the ratios, within about the size of one group.
+4. **Folds.** With ``n_folds``, the groups not in ``test`` are assigned to the
+   folds in the same way, with equal shares.
+
+Chips that already have a split keep it unless ``overwrite`` is set, and a
+new chip that joins their group gets their split. With ``method="manual"``
+the splits are left as they are (for example, set by hand in QGIS); only
+``group_id`` and the method are recorded.
+
+Normalisation statistics
+------------------------
+
+A normalisation statistics file, ``stats/<name>.json``, holds per-band
+statistics of one input over a recorded selection of chip images. It is
+written by :func:`~rsgispy.ml.chips.calc_norm_stats`, listed by name in
+``stats`` in ``dataset.json``, and normalises the inputs in training
+(:class:`~rsgispy.ml.chips.TorchChipDataset`) and in inference, as a
+:class:`~rsgispy.ml.scaling.FeatureScaler` built by
+:func:`~rsgispy.ml.chips.norm_stats_to_scaler`.
+
+* The statistics are of the valid pixels (`Valid pixels of an input chip`_)
+  of each data band (not the quality band), with an input's time steps pooled.
+  With ``apply_scale``, each band's ``scale`` and ``offset`` were applied
+  first.
+* ``count``, ``min``, ``max``, ``mean`` and ``std`` use every valid pixel.
+  ``percentile_values``, ``median`` and ``mad`` use ``n_sampled`` pixels:
+  all of them, or ``max_pxls`` drawn uniformly at random. Percentiles use
+  linear interpolation (NumPy's default).
+* An *image* is one variant of the input for one chip (with all its time
+  steps). Each image is counted once, however many samples use it.
+  ``images_sha256`` is the SHA-256 of the image keys
+  (``<chip_id>_v<variant>``), sorted by chip id and then variant number and
+  joined with newlines (UTF-8, no final newline), so two files can be checked
+  for the same images.
+* The statistics belong to ``dataset_version`` and to the ``selection``: a new
+  version of the dataset, or another selection, needs new statistics.
+
+.. list-table:: Normalisation statistics file
+   :name: chip-stats-fields-norm-stats
+   :header-rows: 1
+   :widths: 18 14 8 12 48
+
+   * - Field
+     - Type
+     - Required
+     - Default
+     - Meaning
+   * - ``type``
+     - string
+     - yes
+     -
+     - Always ``"rsgispy_chip_norm_stats"``.
+   * - ``schema_version``
+     - string
+     - yes
+     -
+     - Version of the chip dataset format.
+   * - ``dataset_id``
+     - string
+     - yes
+     -
+     - Id of the dataset.
+   * - ``dataset_version``
+     - string
+     - yes
+     -
+     - Version of the dataset.
+   * - ``created``
+     - string
+     - yes
+     -
+     - When the statistics were computed (ISO 8601, UTC).
+   * - ``input``
+     - string
+     - yes
+     -
+     - The input.
+   * - ``apply_scale``
+     - boolean
+     - yes
+     -
+     - Whether the bands' ``scale`` and ``offset`` were applied before the statistics were computed.
+   * - ``selection``
+     - object
+     - yes
+     -
+     - How the chip images were selected.
+   * - ``n_chips``
+     - integer
+     - yes
+     -
+     - Number of chips read.
+   * - ``n_images``
+     - integer
+     - yes
+     -
+     - Number of chip images read: one per chip and variant.
+   * - ``images_sha256``
+     - string
+     - yes
+     -
+     - SHA-256 of the image keys (``<chip_id>_v<variant>``), sorted, one per line.
+   * - ``percentiles``
+     - array
+     - yes
+     -
+     - The percentiles computed.
+   * - ``bands``
+     - array
+     - yes
+     -
+     - Statistics of each data band, in the input's band order.
+   * - ``provenance``
+     - object
+     - yes
+     -
+     - rsgispy version and the function that wrote the file.
+
+.. list-table:: ``selection``
+   :name: chip-stats-fields-selection
+   :header-rows: 1
+   :widths: 18 14 8 12 48
+
+   * - Field
+     - Type
+     - Required
+     - Default
+     - Meaning
+   * - ``target``
+     - string
+     - no
+     -
+     - Target whose labels chose the images (none: every complete variant of the chips).
+   * - ``splits``
+     - array
+     - no
+     -
+     - Splits of the chips (none: every chip).
+   * - ``statuses``
+     - array
+     - no
+     -
+     - Statuses of the labels (none: every status).
+   * - ``variants``
+     - string (``all``, ``random``, ``nearest``)
+     - yes
+     -
+     - Variant policy.
+   * - ``max_chips``
+     - integer
+     - no
+     -
+     - Most chips read.
+   * - ``max_pxls``
+     - integer
+     - no
+     -
+     - Most pixels kept for the percentiles, median and MAD.
+   * - ``rnd_seed``
+     - integer
+     - no
+     -
+     - Random seed.
+
+.. list-table:: ``bands`` items
+   :name: chip-stats-fields-band
+   :header-rows: 1
+   :widths: 18 14 8 12 48
+
+   * - Field
+     - Type
+     - Required
+     - Default
+     - Meaning
+   * - ``name``
+     - string
+     - yes
+     -
+     - Band name.
+   * - ``count``
+     - integer
+     - yes
+     -
+     - Number of valid pixels (over every time step).
+   * - ``min``
+     - number
+     - yes
+     -
+     - Minimum.
+   * - ``max``
+     - number
+     - yes
+     -
+     - Maximum.
+   * - ``mean``
+     - number
+     - yes
+     -
+     - Mean.
+   * - ``std``
+     - number
+     - yes
+     -
+     - Standard deviation (of the population: ``ddof`` = 0).
+   * - ``n_sampled``
+     - integer
+     - yes
+     -
+     - Number of pixels used for ``percentile_values``, ``median`` and ``mad``.
+   * - ``percentile_values``
+     - array
+     - yes
+     -
+     - Value at each of ``percentiles``.
+   * - ``median``
+     - number
+     - yes
+     -
+     - Median.
+   * - ``mad``
+     - number
+     - yes
+     -
+     - Median absolute deviation from the median (not scaled).
+
+The JSON Schema of a statistics file is also generated from rsgispy's code:
+
+.. literalinclude:: chip_dataset/norm_stats.schema.json
+   :language: json
+
 What makes a dataset valid
 --------------------------
 
@@ -2006,6 +2272,9 @@ is valid when there are no errors; warnings point to likely problems.
    * - ``split``
      - error
      - A split value is not train, validate or test.
+   * - ``split_leakage``
+     - warning
+     - Active chips in different splits overlap, touch or share a group_id (see check_split_leakage).
    * - ``active``
      - error
      - active is not 0 or 1.
