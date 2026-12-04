@@ -8,6 +8,7 @@ import json
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 from shapely.geometry import Point
 
@@ -585,3 +586,218 @@ def test_area_accuracy_commission_omission_are_percentage_rates(tmp_path):
     # The previous proportions of total area are kept under explicit keys.
     assert stats["commission_area_prop"] == pytest.approx([0.12, 0.08])
     assert stats["omission_area_prop"] == pytest.approx([0.08, 0.12])
+
+
+def _pts_gdf(ref_vals, cls_vals) -> gpd.GeoDataFrame:
+    """Accuracy points with reference ('ref') and classified ('cls') labels."""
+    return gpd.GeoDataFrame(
+        {"ref": ref_vals, "cls": cls_vals},
+        geometry=[Point(500005.0, 5599995.0)] * len(ref_vals),
+        crs="EPSG:32630",
+    )
+
+
+def _labels_from_counts(counts, names):
+    """Reference and classified labels for counts[map class][reference class]."""
+    ref_vals, cls_vals = [], []
+    for map_name, row in zip(names, counts):
+        for ref_name, n_pts in zip(names, row):
+            ref_vals += [ref_name] * int(n_pts)
+            cls_vals += [map_name] * int(n_pts)
+    return ref_vals, cls_vals
+
+
+def test_area_accuracy_conf_interval_olofsson_example(tmp_path):
+    """The area-weighted accuracy CI is Olofsson et al. (2014) eq. 5."""
+    # Olofsson et al. (2014) Table 8; map areas of 200,000, 150,000,
+    # 3,200,000 and 6,450,000 pixels as 4, 3, 64 and 129 pixels.
+    names = ["Deforestation", "Forest gain", "Stable forest", "Stable non-forest"]
+    counts = np.array(
+        [[66, 0, 5, 4], [0, 55, 8, 12], [1, 0, 153, 11], [2, 1, 9, 313]]
+    )
+    cls_arr = np.full(200, 4, dtype=np.uint8)
+    cls_arr[:4] = 1
+    cls_arr[4:7] = 2
+    cls_arr[7:71] = 3
+    img_path = str(tmp_path / "map.tif")
+    _write_raster(img_path, cls_arr.reshape(10, 20))
+    lut = dict(zip((1, 2, 3, 4), names))
+    stats = rcam.calc_acc_stats_img(
+        _pts_gdf(*_labels_from_counts(counts, names)), None, "ref", "cls",
+        img_path, lut, use_pbar=False,
+    )
+    # Deforestation: 21,158 ha of 10,000,000 pixels of 0.09 ha (the paper).
+    assert stats["est_prop_cls_area"][0] * 1e7 * 0.09 == pytest.approx(21158, abs=1)
+    w_map = np.array([0.02, 0.015, 0.32, 0.645])
+    n_map = counts.sum(axis=1)
+    users = np.diag(counts) / n_map
+    qm = stats["quantity_metrics"]
+    assert qm["Proportion Correct (C)"] == pytest.approx(0.9465119, abs=1e-7)
+    se_oa = np.sqrt(np.sum(w_map**2 * users * (1 - users) / (n_map - 1)))
+    assert se_oa == pytest.approx(0.0094304, abs=1e-7)
+    assert qm["C Conf Interval"] == pytest.approx(
+        [z_val * se_oa for z_val in (1.64, 1.96, 2.33, 2.58)]
+    )
+
+    # A mapped class with a single sample point: the variance is undefined.
+    cls_arr2 = np.ones((10, 10), dtype=np.uint8)
+    cls_arr2[:, 5:] = 2
+    img_path2 = str(tmp_path / "map2.tif")
+    _write_raster(img_path2, cls_arr2)
+    one_pt = rcam.calc_acc_stats_img(
+        _pts_gdf(["A"] * 4 + ["B"] * 2, ["A"] * 5 + ["B"]), None, "ref", "cls",
+        img_path2, {1: "A", 2: "B"}, use_pbar=False,
+    )
+    assert np.isnan(one_pt["quantity_metrics"]["C Conf Interval"]).all()
+
+
+def test_area_accuracy_requires_points_in_every_mapped_class(tmp_path):
+    """A mapped class without classified points raises; the bootstrap
+    resamples within the mapped classes, so none of them is left empty."""
+    cls_arr = np.ones((10, 10), dtype=np.uint8)
+    cls_arr[:, 6:9] = 2
+    cls_arr[:, 9] = 3  # A 60 %, B 30 %, C 10 % of the map
+    img_path = str(tmp_path / "map.tif")
+    _write_raster(img_path, cls_arr)
+    lut = {1: "A", 2: "B", 3: "C"}
+    # No point is classified as C, but one reference point is C.
+    ref_vals = ["A"] * 8 + ["B", "C", "A"] + ["B"] * 8 + ["C"]
+    cls_vals = ["A"] * 10 + ["B"] * 10
+    with pytest.raises(rsgispy.RSGISPyException, match="classified as them: C"):
+        rcam.calc_acc_stats_img(
+            _pts_gdf(ref_vals, cls_vals), None, "ref", "cls", img_path, lut,
+            use_pbar=False,
+        )
+
+    # C has 5 of 100 points, all correct, so its estimated proportion is the
+    # mapped 0.1 in every bootstrap sample (most samples of 20 random points
+    # would have no C point).
+    ref_vals = ["A"] * 40 + ["B"] * 5 + ["B"] * 45 + ["A"] * 5 + ["C"] * 5
+    cls_vals = ["A"] * 45 + ["B"] * 50 + ["C"] * 5
+    boot = rcam.calc_acc_stats_img_bootstrap_conf(
+        _pts_gdf(ref_vals, cls_vals), None, "ref", "cls", img_path, lut,
+        bootstrap_n=200, rnd_seed=5, use_pbar=False,
+    )
+    assert boot["C"]["est_prop_cls_area"]["99th"] == pytest.approx([0.1, 0.1])
+    assert sum(
+        boot[name]["est_prop_cls_area"]["mean"] for name in ("A", "B", "C")
+    ) == pytest.approx(1.0)
+
+
+def test_ptonly_bootstrap_leaves_out_undefined_class_metrics():
+    """Bootstrap samples without a class do not count as 0 % accuracy for it."""
+    # Every point is correct; C has 3 of 100 points, so most bootstrap
+    # samples of 20 points (sample_frac=0.2) contain no C point.
+    ref_vals = ["A"] * 60 + ["B"] * 37 + ["C"] * 3
+    boot = rcam.calc_acc_stats_ptonly_bootstrap_conf(
+        _pts_gdf(ref_vals, ref_vals), None, "ref", "cls",
+        bootstrap_n=200, rnd_seed=7, use_pbar=False,
+    )
+    for metric, val in (
+        ("user_accuracy", 100.0),
+        ("producer_accuracy", 100.0),
+        ("commission", 0.0),
+        ("omission", 0.0),
+        ("precision", 1.0),
+        ("recall", 1.0),
+        ("f1-score", 1.0),
+    ):
+        assert boot["C"][metric]["mean"] == pytest.approx(val)
+        assert boot["C"][metric]["99th"] == pytest.approx([val, val])
+    for avg_key in ("macro avg", "weighted avg"):
+        for metric in ("precision", "recall", "f1-score"):
+            assert boot[avg_key][metric]["99th"] == pytest.approx([1.0, 1.0])
+
+    # A class that is never classified has no user's accuracy (NaN, not 0).
+    boot_d = rcam.calc_acc_stats_ptonly_bootstrap_conf(
+        _pts_gdf(["A"] * 50 + ["B"] * 49 + ["D"], ["A"] * 50 + ["B"] * 50),
+        None, "ref", "cls", bootstrap_n=50, rnd_seed=1, use_pbar=False,
+    )
+    assert np.isnan(boot_d["D"]["user_accuracy"]["mean"])
+    assert np.isnan(boot_d["D"]["commission"]["95th"]).all()
+
+
+def test_acc_stats_ignore_samples_without_labels(tmp_path):
+    """Samples with no reference or classified label are left out, with a warning."""
+    ref_vals = ["A", "A", "B", "B", "A", "B", None, np.nan, "", "A"]
+    cls_vals = ["A", "A", "B", "B", "A", "A", "A", "B", "A", " "]
+    pts = _pts_gdf(ref_vals, cls_vals)
+    with pytest.warns(UserWarning, match="4 of 10 samples"):
+        stats = rcam.calc_acc_stats_ptonly(pts, None, "ref", "cls")
+    assert stats["accuracy"] == pytest.approx(5 / 6)
+    assert stats["confusion_matrix"] == [[3, 1], [0, 2]]
+    for bad_name in ("", " ", "None", "nan"):
+        assert bad_name not in stats
+
+    cls_arr = np.ones((10, 10), dtype=np.uint8)
+    cls_arr[:, 6:] = 2
+    img_path = str(tmp_path / "map.tif")
+    _write_raster(img_path, cls_arr)
+    with pytest.warns(UserWarning, match="4 of 10 samples"):
+        img_stats = rcam.calc_acc_stats_img(
+            pts, None, "ref", "cls", img_path, {1: "A", 2: "B"}, use_pbar=False
+        )
+    assert img_stats["accuracy"] == pytest.approx(5 / 6)
+    assert img_stats["class_area"] == {"A": 6000.0, "B": 4000.0}
+
+
+def test_acc_stats_match_int_and_float_labels(tmp_path):
+    """Whole-number float labels (e.g., 2.0) match integer labels (2)."""
+    ref_vals = [1, 1, 2, 2, 1, 2]
+    cls_vals = [1.0, 1.0, 2.0, 2.0, 1.0, 1.0]
+    stats = rcam.calc_acc_stats_ptonly(_pts_gdf(ref_vals, cls_vals), None, "ref", "cls")
+    assert stats["accuracy"] == pytest.approx(5 / 6)
+    assert "1" in stats and "2" in stats and "1.0" not in stats
+
+    # An integer column with a null is read back from a GeoPackage as float.
+    gpkg = str(tmp_path / "pts.gpkg")
+    _pts_gdf(
+        ref_vals + [1], pd.array([1, 1, 2, 2, 1, 1, None], dtype="Int64")
+    ).to_file(gpkg, layer="pts")
+    with pytest.warns(UserWarning, match="1 of 7 samples"):
+        gpkg_stats = rcam.calc_acc_stats_ptonly(gpkg, "pts", "ref", "cls")
+    assert gpkg_stats["accuracy"] == pytest.approx(5 / 6)
+
+    cls_arr = np.ones((10, 10), dtype=np.uint8)
+    cls_arr[:, 6:] = 2
+    img_path = str(tmp_path / "map.tif")
+    _write_raster(img_path, cls_arr)
+    img_stats = rcam.calc_acc_stats_img(
+        _pts_gdf(ref_vals, cls_vals), None, "ref", "cls", img_path,
+        {1: "1", 2: "2"}, use_pbar=False,
+    )
+    assert img_stats["class_area"] == {"1": 6000.0, "2": 4000.0}
+    assert img_stats["accuracy"] == pytest.approx(5 / 6)
+
+
+def test_calc_acc_stats_img_non_latin_class_names(tmp_path):
+    """Names that only differ in non-ASCII characters keep their own areas."""
+    cls_arr = np.ones((10, 10), dtype=np.uint8)
+    cls_arr[:, 8:] = 2  # 80 % 'Лес', 20 % 'Вода'
+    img_path = str(tmp_path / "map.tif")
+    _write_raster(img_path, cls_arr)
+    ref_vals = ["Лес"] * 8 + ["Вода"] * 2 + ["Лес"] + ["Вода"] * 9
+    cls_vals = ["Лес"] * 10 + ["Вода"] * 10
+    stats = rcam.calc_acc_stats_img(
+        _pts_gdf(ref_vals, cls_vals), None, "ref", "cls", img_path,
+        {1: "Лес", 2: "Вода"}, use_pbar=False,
+    )
+    assert stats["class_area"] == {"Вода": 2000.0, "Лес": 8000.0}
+    # Classes sort as ['Вода', 'Лес'] (W = 0.2, 0.8; user's acc. 0.9, 0.8).
+    assert stats["est_prop_cls_area"] == pytest.approx(
+        [0.2 * 0.9 + 0.8 * 0.2, 0.8 * 0.8 + 0.2 * 0.1]
+    )
+
+    # A name without its non-ASCII characters matches a single LUT name...
+    clean = rcam.calc_acc_stats_img(
+        _pts_gdf(["Wald-Flche"] * 3 + ["Wasser"], ["Wald-Flche"] * 2 + ["Wasser"] * 2),
+        None, "ref", "cls", img_path, {1: "Wald-Fläche", 2: "Wasser"}, use_pbar=False,
+    )
+    assert clean["class_area"] == {"Wald-Flche": 8000.0, "Wasser": 2000.0}
+    # ... but not one that matches several.
+    with pytest.raises(rsgispy.RSGISPyException, match="Fort"):
+        rcam.calc_acc_stats_img(
+            _pts_gdf(["Fort", "Lac", "Fort"], ["Fort", "Fort", "Lac"]),
+            None, "ref", "cls", img_path, {1: "Forêt", 2: "Forét", 3: "Lac"},
+            use_pbar=False,
+        )

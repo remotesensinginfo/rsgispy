@@ -526,3 +526,41 @@ def test_calc_confidence_reliability(tmp_path):
         cam.calc_confidence_reliability(gdf, None, "ref", conf_img, cls_img, n_bins=0)
     with pytest.raises(rsgispy.RSGISPyException, match="missing"):
         cam.calc_confidence_reliability(gdf, None, "missing", conf_img, cls_img)
+
+
+def test_calc_confidence_reliability_uses_band_nodata(tmp_path):
+    """No-data is read for the chosen band (a VRT can have one per band)."""
+    conf = np.full((2, 2, 4), 0.9, dtype=np.float32)
+    conf[1, 0, :] = -2.0  # no-data of band 2 on the first row
+    _write(tmp_path / "conf2.tif", conf)
+    bands_xml = "".join(
+        f'<VRTRasterBand dataType="Float32" band="{band}">'
+        f"<NoDataValue>{nodata}</NoDataValue><SimpleSource>"
+        '<SourceFilename relativeToVRT="1">conf2.tif</SourceFilename>'
+        f"<SourceBand>{band}</SourceBand></SimpleSource></VRTRasterBand>"
+        for band, nodata in ((1, -1.0), (2, -2.0))
+    )
+    vrt = tmp_path / "conf2.vrt"
+    vrt.write_text(
+        '<VRTDataset rasterXSize="4" rasterYSize="2"><SRS>EPSG:32630</SRS>'
+        "<GeoTransform>500000, 10, 0, 5600000, 0, -10</GeoTransform>"
+        f"{bands_xml}</VRTDataset>"
+    )
+    cls_img = _write(tmp_path / "cls2.tif", np.ones((2, 4), dtype=np.uint8), nodata=0)
+    gdf = gpd.GeoDataFrame(
+        {"ref": [1] * 8},
+        geometry=[
+            Point(500005.0 + 10 * c, 5599995.0 - 10 * r) for r in range(2) for c in range(4)
+        ],
+        crs="EPSG:32630",
+    )
+    rel = cam.calc_confidence_reliability(
+        gdf, None, "ref", str(vrt), cls_img, conf_img_band=2
+    )
+    assert rel.attrs["n_pts"] == 4
+    assert int(rel.loc[0, "n_pts"]) == 0
+    assert rel.attrs["mean_abs_gap"] == pytest.approx(0.1, abs=1e-6)
+    with pytest.raises(rsgispy.RSGISPyException, match="Band 3"):
+        cam.calc_confidence_reliability(
+            gdf, None, "ref", str(vrt), cls_img, conf_img_band=3
+        )
