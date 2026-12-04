@@ -1158,3 +1158,148 @@ def test_find_image_offset_across_utm_zones(tmp_path):
     )
     assert res2["x_offset_pxl"] == pytest.approx(0.0, abs=0.15)
     assert res2["y_offset_pxl"] == pytest.approx(0.0, abs=0.15)
+
+
+# Raster outputs: band metadata and in-place updates
+# ---------------------------------------------------------------------------
+
+_SCALE_OFFSET_UNITS = ((0.0001, 0.001), (-0.1, 0.0), ("reflectance", "K"))
+
+
+def _write_scaled_raster(path, origin_x=500000.0, **creation_options):
+    """Two-band int16 raster with band scales, offsets and units."""
+    arr = _make_textured_array(128, 128, seed=7)
+    data = np.stack([arr * 10.0, arr * 5.0]).astype(np.int16)
+    write_raster(
+        path, data, nodata=-9999.0, crs="EPSG:32630", origin=(origin_x, 5200000.0),
+        pixel_size=10.0, **creation_options,
+    )
+    with rasterio.open(path, "r+") as dst:
+        dst.scales, dst.offsets, dst.units = _SCALE_OFFSET_UNITS
+    return path
+
+
+def _scale_offset_units(path):
+    with rasterio.open(path) as src:
+        return src.scales, src.offsets, src.units
+
+
+def test_outputs_keep_band_scale_offset_units(tmp_path):
+    """Copies keep band scale, offset and units (GeoTIFF and COG outputs)."""
+    flt_img = _write_scaled_raster(str(tmp_path / "flt_scaled.tif"))
+
+    for fmt in ("GTIFF", "COG"):
+        out_img = str(tmp_path / f"shifted_{fmt}.tif")
+        imreg_shift.apply_offset_to_image(
+            flt_img, out_img, x_offset=10.0, gdalformat=fmt, calc_stats=False
+        )
+        assert _scale_offset_units(out_img) == _SCALE_OFFSET_UNITS
+
+    tie_df = pd.DataFrame(
+        {
+            "ref_x": [500100.0, 501100.0, 500100.0, 501100.0],
+            "ref_y": [5199900.0, 5199900.0, 5198900.0, 5198900.0],
+            "flt_pxl_x": [10.0, 110.0, 10.0, 110.0],
+            "flt_pxl_y": [10.0, 10.0, 110.0, 110.0],
+        }
+    )
+    gcp_img = str(tmp_path / "gcps.tif")
+    imreg_warp.gcp_to_gdal(flt_img, gcp_img, tie_df, calc_stats=False)
+    assert _scale_offset_units(gcp_img) == _SCALE_OFFSET_UNITS
+
+    ref_img = _write_scaled_raster(str(tmp_path / "ref_scaled.tif"))
+    shift_img = str(tmp_path / "shift_header.tif")
+    tie_df["flt_x"] = tie_df["ref_x"] + 20.0
+    tie_df["flt_y"] = tie_df["ref_y"]
+    imreg_warp.warp_with_tie_points(
+        ref_img, flt_img, shift_img, tie_df, transform_type=imreg.TRANSFORM_SHIFT,
+        match_ref_grid=False, calc_stats=False, use_pbar=False,
+    )
+    assert _scale_offset_units(shift_img) == _SCALE_OFFSET_UNITS
+
+
+def test_apply_offset_in_place_updates_header(tmp_path):
+    """In place, a transform or nodata change edits the header, not the pixels."""
+    import os
+
+    from rsgispy.imageprocess import is_cog_layout
+
+    img = _write_scaled_raster(str(tmp_path / "img.tif"), compress="lzw")
+    with rasterio.open(img) as src:
+        data = src.read()
+        orig_transform = src.transform
+    inode = os.stat(img).st_ino
+    imreg_shift.apply_offset_to_image(img, img, x_offset=20.0, y_offset=-10.0, calc_stats=False)
+    imreg_shift.apply_offset_to_image(img, img, no_data_val=-1, calc_stats=False)
+    assert os.stat(img).st_ino == inode
+    with rasterio.open(img) as src:
+        assert src.transform.almost_equals(
+            rasterio.Affine.translation(20.0, -10.0) @ orig_transform
+        )
+        assert src.nodata == -1
+        assert src.compression == rasterio.enums.Compression.lzw
+        np.testing.assert_array_equal(src.read(), data)
+    assert _scale_offset_units(img) == _SCALE_OFFSET_UNITS
+    assert sorted(os.listdir(tmp_path)) == ["img.tif"]
+
+    cog = str(tmp_path / "img_cog.tif")
+    imreg_shift.apply_offset_to_image(img, cog, gdalformat="COG", calc_stats=False)
+    assert is_cog_layout(cog)
+    imreg_shift.apply_offset_to_image(cog, cog, x_offset=-20.0, calc_stats=False)
+    assert is_cog_layout(cog)
+    with rasterio.open(cog) as src:
+        assert src.transform.almost_equals(
+            rasterio.Affine.translation(0.0, -10.0) @ orig_transform
+        )
+        np.testing.assert_array_equal(src.read(), data)
+    assert sorted(os.listdir(tmp_path)) == ["img.tif", "img_cog.tif"]
+
+
+def test_apply_offset_in_place_full_rewrite(tmp_path, monkeypatch):
+    """In place, a full rewrite replaces the file only once the new one is written."""
+    import os
+
+    import rsgispy.imageregistration._helpers as imreg_helpers
+    from rsgispy.imageprocess import is_cog_layout
+
+    img = _write_scaled_raster(str(tmp_path / "img.tif"))
+    with rasterio.open(img) as src:
+        data = src.read()
+        orig_transform = src.transform
+    imreg_shift.apply_offset_to_image(
+        img, img, x_offset=20.0, datatype=rsgispy.TYPE_32FLOAT, calc_stats=False
+    )
+    with rasterio.open(img) as src:
+        assert src.dtypes == ("float32", "float32")
+        assert src.transform.c == pytest.approx(orig_transform.c + 20.0)
+        np.testing.assert_array_equal(src.read(), data.astype(np.float32))
+    assert _scale_offset_units(img) == _SCALE_OFFSET_UNITS
+    assert sorted(os.listdir(tmp_path)) == ["img.tif"]
+
+    cog = str(tmp_path / "img_cog.tif")
+    imreg_shift.apply_offset_to_image(img, cog, gdalformat="COG", calc_stats=False)
+    imreg_shift.apply_offset_to_image(
+        cog, cog, x_offset=-20.0, datatype=rsgispy.TYPE_64FLOAT, gdalformat="COG",
+        calc_stats=False,
+    )
+    assert is_cog_layout(cog)
+    with rasterio.open(cog) as src:
+        assert src.dtypes == ("float64", "float64")
+        assert src.transform.almost_equals(orig_transform)
+        np.testing.assert_array_equal(src.read(), data.astype(np.float64))
+    assert sorted(os.listdir(tmp_path)) == ["img.tif", "img_cog.tif"]
+
+    # If the rewrite fails before the new file is moved into place, the input
+    # is left unchanged and the temporary files are removed.
+    def _fail(*args, **kwargs):
+        raise OSError("simulated failure")
+
+    monkeypatch.setattr(imreg_helpers, "_replace_dataset_files", _fail)
+    with pytest.raises(OSError, match="simulated failure"):
+        imreg_shift.apply_offset_to_image(
+            img, img, x_offset=5.0, datatype=rsgispy.TYPE_16INT, calc_stats=False
+        )
+    with rasterio.open(img) as src:
+        assert src.dtypes == ("float32", "float32")
+        assert src.transform.c == pytest.approx(orig_transform.c + 20.0)
+    assert sorted(os.listdir(tmp_path)) == ["img.tif", "img_cog.tif"]

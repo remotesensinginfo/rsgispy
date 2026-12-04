@@ -292,6 +292,11 @@ def apply_offset_to_image(
     Apply a linear X, Y translation offset to the image geotransform header
     without resampling pixel values.
 
+    ``output_img`` may be ``input_img``. If the data type and format are
+    unchanged, only the header is then updated in place (a COG is rebuilt, as
+    GDAL can't edit one in place); otherwise the new file is written next to
+    it and replaces it once complete.
+
     :param input_img: Path to the input raster image.
     :param output_img: Path to the output shifted raster image.
     :param x_offset: X offset to add to the image origin (in map units by
