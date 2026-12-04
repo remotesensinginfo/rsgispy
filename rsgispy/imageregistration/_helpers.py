@@ -404,8 +404,9 @@ def copy_raster_with_updates(
 ) -> Optional[float]:
     """
     Stream-copy ``in_path`` to ``out_path`` with optional updated transform,
-    output datatype, nodata value, or embedded GCPs. Returns the output
-    nodata value. The output uses the creation options of
+    output datatype, nodata value, or embedded GCPs, keeping the band
+    descriptions, scales, offsets, units, colour tables and metadata. Returns
+    the output nodata value. The output uses the creation options of
     :func:`rsgispy.imageprocess.get_gdal_img_creation_opts` for ``gdalformat``;
     a COG output is written through a temporary GeoTIFF
     (:class:`rsgispy.imageprocess.StagedOutput`), and an existing COG that
@@ -480,6 +481,14 @@ def copy_raster_with_updates(
                         dst.write_colormap(b_idx, cmap)
                 except ValueError:
                     pass
+                unit = src.units[b_idx - 1]
+                if unit:
+                    dst.set_band_unit(b_idx, unit)
+            if any(val != 1.0 for val in src.scales) or any(
+                val != 0.0 for val in src.offsets
+            ):
+                dst.scales = src.scales
+                dst.offsets = src.offsets
             ds_tags = src.tags()
             if ds_tags:
                 dst.update_tags(**ds_tags)

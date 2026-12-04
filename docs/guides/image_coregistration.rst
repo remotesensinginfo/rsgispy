@@ -200,7 +200,10 @@ Step 2 — Applying a whole-image shift
 
 :func:`rsgispy.imageregistration.shift.apply_offset_to_image` adds the offset
 to the image origin in the file header; the pixel values are not resampled,
-so the operation is instant and lossless. The shifted image is then no longer
+so the operation is instant and lossless. The output keeps the band names,
+scale and offset, units, colour tables and metadata of the input. (Warping
+with :func:`rsgispy.imageutils.warp.gdal_warp`, as the resampling functions
+below do, does not keep the scale, offset and units.) The shifted image is then no longer
 on the reference pixel grid (unless the shift is a whole number of pixels);
 resample it with :func:`rsgispy.imageutils.warp.resample_img_to_match` if the
 grids must match.

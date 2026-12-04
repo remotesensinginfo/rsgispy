@@ -470,3 +470,59 @@ def test_imageregistration_errors(tmp_path):
         imreg_shift.find_image_offset(r1, r1, metric_type="unknown_metric")
     with pytest.raises(rsgispy.RSGISPyException):
         imreg_warp.warp_with_gcps(r1, r1, str(tmp_path / "out.tif"))
+
+
+# ---------------------------------------------------------------------------
+# Raster outputs: band metadata and in-place updates
+# ---------------------------------------------------------------------------
+
+_SCALE_OFFSET_UNITS = ((0.0001, 0.001), (-0.1, 0.0), ("reflectance", "K"))
+
+
+def _write_scaled_raster(path, origin_x=500000.0, **kwargs):
+    """Two-band int16 raster with band scales, offsets and units."""
+    arr = _make_textured_array(128, 128, seed=7)
+    data = np.stack([arr * 10.0, arr * 5.0]).astype(np.int16)
+    _write_raster(path, data, origin_x=origin_x, **kwargs)
+    with rasterio.open(path, "r+") as dst:
+        dst.scales, dst.offsets, dst.units = _SCALE_OFFSET_UNITS
+    return path
+
+
+def _scale_offset_units(path):
+    with rasterio.open(path) as src:
+        return src.scales, src.offsets, src.units
+
+
+def test_outputs_keep_band_scale_offset_units(tmp_path):
+    """Copies keep band scale, offset and units (GeoTIFF and COG outputs)."""
+    flt_img = _write_scaled_raster(str(tmp_path / "flt_scaled.tif"))
+
+    for fmt in ("GTIFF", "COG"):
+        out_img = str(tmp_path / f"shifted_{fmt}.tif")
+        imreg_shift.apply_offset_to_image(
+            flt_img, out_img, x_offset=10.0, gdalformat=fmt, calc_stats=False
+        )
+        assert _scale_offset_units(out_img) == _SCALE_OFFSET_UNITS
+
+    tie_df = pd.DataFrame(
+        {
+            "ref_x": [500100.0, 501100.0, 500100.0, 501100.0],
+            "ref_y": [5199900.0, 5199900.0, 5198900.0, 5198900.0],
+            "flt_pxl_x": [10.0, 110.0, 10.0, 110.0],
+            "flt_pxl_y": [10.0, 10.0, 110.0, 110.0],
+        }
+    )
+    gcp_img = str(tmp_path / "gcps.tif")
+    imreg_warp.gcp_to_gdal(flt_img, gcp_img, tie_df, calc_stats=False)
+    assert _scale_offset_units(gcp_img) == _SCALE_OFFSET_UNITS
+
+    ref_img = _write_scaled_raster(str(tmp_path / "ref_scaled.tif"))
+    shift_img = str(tmp_path / "shift_header.tif")
+    tie_df["flt_x"] = tie_df["ref_x"] + 20.0
+    tie_df["flt_y"] = tie_df["ref_y"]
+    imreg_warp.warp_with_tie_points(
+        ref_img, flt_img, shift_img, tie_df, transform_type=imreg.TRANSFORM_SHIFT,
+        match_ref_grid=False, calc_stats=False, use_pbar=False,
+    )
+    assert _scale_offset_units(shift_img) == _SCALE_OFFSET_UNITS
