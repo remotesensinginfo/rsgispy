@@ -163,13 +163,24 @@ def _warp_source_vrt(
     ``new_transform``, or that has ``gcps`` (in ``gcp_crs``) in place of a
     geotransform and CRS, as a GeoTIFF copy with GCPs has. A warp then reads
     the pixel values from ``img_path`` itself, so no full copy is written.
-    Returns ``out_vrt``.
+    The bands keep their scale, offset and units. Returns ``out_vrt``.
     """
     with rasterio.open(img_path, "r") as src:
         n_bands = src.count
+        scales, offsets, units = src.scales, src.offsets, src.units
     create_vrt_band_subset(img_path, out_vrt, list(range(1, n_bands + 1)))
     tree = ET.parse(out_vrt)
     root = tree.getroot()
+    # The VRT has no band scale, offset or units: add them, so that the warp
+    # copies them to its output.
+    for band_elem in root.findall("VRTRasterBand"):
+        bidx = int(band_elem.get("band")) - 1
+        if offsets[bidx] != 0.0:
+            ET.SubElement(band_elem, "Offset").text = repr(float(offsets[bidx]))
+        if scales[bidx] != 1.0:
+            ET.SubElement(band_elem, "Scale").text = repr(float(scales[bidx]))
+        if units[bidx]:
+            ET.SubElement(band_elem, "UnitType").text = units[bidx]
     if new_transform is not None:
         gt_elem = root.find("GeoTransform")
         if gt_elem is None:
