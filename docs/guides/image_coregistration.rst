@@ -257,9 +257,15 @@ Choosing the parameters:
 * ``pixel_gap`` — sets the number of tie points. Aim for tens to hundreds of
   points spread over the whole image; more are only useful for polynomial or
   thin-plate spline models.
-* ``threshold`` — the minimum correlation of an accepted match (default 0.4
-  for template matching). Raise it (e.g. 0.6–0.8) to reject poor matches early
-  when the images are similar; lower it for images from different sensors.
+* ``threshold`` — the minimum score of an accepted match: by default 0.4 for
+  template matching with correlation or (normalised) mutual information, and
+  0.15 for phase correlation. Raise it (e.g. 0.6–0.8) to reject poor matches
+  early when the images are similar; lower it for images from different
+  sensors. Distance metrics (``METRIC_EUCLIDEAN``, ``METRIC_MANHATTAN``,
+  ``METRIC_SQDIFF``) are minimised and in the image's units, so by default no
+  threshold is applied to them; give a maximum distance to filter matches.
+  ``METRIC_PHASE_CORR`` is not a template-matching metric: use
+  ``TIE_METHOD_PHASE_CORR`` instead.
 
 The result is a pandas ``DataFrame`` with one row per tie point: the
 map coordinates in the reference (``ref_x``, ``ref_y``) and floating

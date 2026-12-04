@@ -470,3 +470,87 @@ def test_imageregistration_errors(tmp_path):
         imreg_shift.find_image_offset(r1, r1, metric_type="unknown_metric")
     with pytest.raises(rsgispy.RSGISPyException):
         imreg_warp.warp_with_gcps(r1, r1, str(tmp_path / "out.tif"))
+
+
+# ---------------------------------------------------------------------------
+# Template matching: thresholds, metrics and search-window edges
+# ---------------------------------------------------------------------------
+
+
+def _make_gain_offset_pair(tmp_path):
+    """Floating = 1.1 * reference + 5 + noise, offset 3 px east and 2 px south."""
+    arr = _make_textured_array(128, 128, seed=21)
+    rng = np.random.default_rng(4)
+    flt_arr = 1.1 * arr.astype(np.float64) + 5.0 + rng.normal(0.0, 1.0, arr.shape)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt_gain.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, flt_arr.astype(np.float32), origin_x=500030.0, origin_y=5199980.0)
+    return ref_img, flt_img
+
+
+@pytest.mark.parametrize(
+    "metric", [rsgispy.METRIC_EUCLIDEAN, rsgispy.METRIC_MANHATTAN, rsgispy.METRIC_SQDIFF]
+)
+def test_template_distance_metric_default_threshold(tmp_path, metric):
+    """Minimised metrics apply no score threshold by default."""
+    ref_img, flt_img = _make_gain_offset_pair(tmp_path)
+    tie_df = imreg_tp.generate_tie_points(
+        ref_img,
+        flt_img,
+        method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        metric_type=metric,
+        pixel_gap=24,
+        win_size=32,
+        search_area=6,
+        use_pbar=False,
+    )
+    assert len(tie_df) >= 9
+    if metric != rsgispy.METRIC_MANHATTAN:
+        # (The L1 distance is nearly flat here: the +5 bias exceeds most local
+        # differences, so Manhattan matches are not accurate on this pair.)
+        np.testing.assert_allclose(tie_df["dx_map"], -30.0, atol=2.5)
+        np.testing.assert_allclose(tie_df["dy_map"], 20.0, atol=2.5)
+
+
+def test_coregister_images_distance_metric_default_threshold(tmp_path):
+    """coregister_images succeeds with a distance metric and the default threshold."""
+    ref_img, flt_img = _make_gain_offset_pair(tmp_path)
+    out_img = str(tmp_path / "registered.tif")
+    summary = imreg_warp.coregister_images(
+        ref_img,
+        flt_img,
+        out_img,
+        tie_method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        transform_type=imreg.TRANSFORM_SHIFT,
+        metric_type=rsgispy.METRIC_EUCLIDEAN,
+        pixel_gap=24,
+        win_size=32,
+        search_area=6,
+        rnd_seed=0,
+        calc_stats=False,
+        use_pbar=False,
+    )
+    assert summary["n_inliers"] >= 9
+    with rasterio.open(ref_img) as r_src, rasterio.open(out_img) as o_src:
+        assert o_src.transform.almost_equals(r_src.transform)
+        out_arr = o_src.read(1).astype(np.float64)
+        ref_arr = r_src.read(1).astype(np.float64)
+    # The registered floating image (1.1 * ref + 5 + noise) lines up with the
+    # reference away from the edges.
+    inner = (slice(8, -8), slice(8, -8))
+    resid = out_arr[inner] - (1.1 * ref_arr[inner] + 5.0)
+    assert float(np.sqrt(np.mean(resid**2))) < 3.0
+
+
+def test_template_matching_rejects_phase_corr_metric(tmp_path):
+    """METRIC_PHASE_CORR is not a template metric: the error points to the method."""
+    ref_img, flt_img = _make_gain_offset_pair(tmp_path)
+    with pytest.raises(rsgispy.RSGISPyException, match="TIE_METHOD_PHASE_CORR"):
+        imreg_tp.generate_tie_points(
+            ref_img,
+            flt_img,
+            method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+            metric_type=rsgispy.METRIC_PHASE_CORR,
+            use_pbar=False,
+        )

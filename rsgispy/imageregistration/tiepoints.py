@@ -255,9 +255,13 @@ def generate_tie_points(
     :param search_area: Search radius in pixels around each candidate point
                         (Default = ``15``).
     :param threshold: Minimum (or maximum for distance metrics) match score
-                      threshold. Defaults to ``0.15`` for
+                      threshold. ``None`` (default) uses ``0.15`` for
                       :data:`TIE_METHOD_PHASE_CORR` and ``0.4`` for
-                      :data:`TIE_METHOD_TEMPLATE_MATCH`.
+                      :data:`TIE_METHOD_TEMPLATE_MATCH` with correlation or
+                      (normalised) mutual information. Distance metrics
+                      (Euclidean, Manhattan, squared difference) are in the
+                      image's units, so ``None`` applies no threshold to them;
+                      give a maximum distance to filter matches.
     :param sd_ref_thres: Minimum reference patch standard deviation (Default = ``1.0``).
     :param sd_flt_thres: Minimum floating patch standard deviation (Default = ``1.0``).
     :param sub_pxl_res: Sub-pixel precision divisor (e.g., ``4`` -> ``0.25``
@@ -265,6 +269,9 @@ def generate_tie_points(
     :param metric_type: Similarity/distance metric for
                         :data:`TIE_METHOD_TEMPLATE_MATCH`
                         (Default = :data:`rsgispy.METRIC_CORRELATION`).
+                        :data:`rsgispy.METRIC_PHASE_CORR` is not accepted for
+                        template matching: use
+                        ``method=TIE_METHOD_PHASE_CORR`` instead.
     :param output_type: Output text format constant ``TYPE_*`` when writing a
                         plain text GCP file (Default = :data:`TYPE_RSGIS_IMG2MAP`).
     :param hist_bins: Histogram bins for mutual information metrics (Default = ``64``).
@@ -307,10 +314,23 @@ def generate_tie_points(
         )
 
     metric_id, _, maximise = resolve_metric_type(metric_type)
-    if threshold is None:
-        thres_val = 0.15 if method_key == TIE_METHOD_PHASE_CORR else 0.4
-    else:
+    if method_key == TIE_METHOD_TEMPLATE_MATCH and metric_id == rsgispy.METRIC_PHASE_CORR:
+        raise rsgispy.RSGISPyException(
+            "METRIC_PHASE_CORR can't be used for template matching. For phase "
+            "correlation use method=TIE_METHOD_PHASE_CORR ('phase_correlation'); "
+            "otherwise choose another METRIC_* for template matching."
+        )
+    thres_val: Optional[float]
+    if threshold is not None:
         thres_val = float(threshold)
+    elif method_key == TIE_METHOD_PHASE_CORR:
+        thres_val = 0.15
+    elif maximise:
+        thres_val = 0.4
+    else:
+        # Distance metrics (Euclidean, Manhattan, squared difference) are in
+        # the image's units, so no default suits every image pair.
+        thres_val = None
 
     with rasterio.open(ref_path, "r") as ref_src, rasterio.open(
         flt_path, "r"
@@ -424,10 +444,11 @@ def generate_tie_points(
             if matched is None:
                 continue
             dy, dx, score = matched
-            if maximise and score < thres_val:
-                continue
-            if not maximise and score > thres_val:
-                continue
+            if thres_val is not None:
+                if maximise and score < thres_val:
+                    continue
+                if not maximise and score > thres_val:
+                    continue
 
         ref_x, ref_y = ov_transform @ (float(c_c) + 0.5, float(r_c) + 0.5)
         ref_pxl_x, ref_pxl_y = ~ref_transform @ (ref_x, ref_y)
