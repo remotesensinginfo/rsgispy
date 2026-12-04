@@ -498,15 +498,16 @@ Performance and large datasets
   (image area / ``pixel_gap²``) times the window and search area. A few
   hundred to a few thousand candidates are enough for most models: increase
   ``pixel_gap`` for large images. Template matching uses a compiled kernel
-  when ``numba`` is installed (for mutual information and for windows that
-  contain no data; correlation on complete windows is vectorised with numpy
-  either way). The tie points are calculated on a single band
-  read into memory over the overlap; for very large images, generate the tie
-  points on a reduced resolution copy. The warping functions use the tie
-  points' floating image *pixel* coordinates (``flt_pxl_x``, ``flt_pxl_y``),
-  so before warping the full resolution image, recalculate them from the map
-  coordinates (``flt_x``, ``flt_y``) with the full image's transform (e.g.
-  ``~src.transform * (flt_x, flt_y)`` with rasterio).
+  for every metric when ``numba`` is installed; without it, numpy evaluates
+  one row of search positions at a time (one position at a time for mutual
+  information and for windows that contain no data). The tie points are
+  calculated on a single band read into memory over the overlap; for very
+  large images, generate the tie points on a reduced resolution copy. The
+  warping functions use the tie points' floating image *pixel* coordinates
+  (``flt_pxl_x``, ``flt_pxl_y``), so before warping the full resolution
+  image, recalculate them from the map coordinates (``flt_x``, ``flt_y``)
+  with the full image's transform (e.g. ``~src.transform * (flt_x, flt_y)``
+  with rasterio).
 * **Warping** — the warps use GDAL, multi-threaded by default
   (``use_multi_threaded=True``), and write compressed outputs according to
   :mod:`rsgispy.imageutils.envopts`. Set ``calc_stats=False`` for

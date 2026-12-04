@@ -504,3 +504,41 @@ def test_numpy_shift_search_temporaries_stay_small(monkeypatch):
         assert np.unravel_index(np.nanargmax(surface), surface.shape) == (1, 0)
         assert peak < ref.nbytes / 2
 
+
+def test_numpy_template_search_temporaries_stay_small():
+    """
+    P2: without numba, the template surface of a patch without nodata is
+    computed one search row at a time, so the temporary arrays hold about
+    (2 * sa + 1) * win**2 values rather than (2 * sa + 1)**2 * win**2.
+    """
+    import tracemalloc
+
+    from rsgispy._numba import disable_numba
+
+    rng = np.random.default_rng(5)
+    win, sa = 48, 12
+    flt = rng.normal(size=(win + 2 * sa, win + 2 * sa)).cumsum(0).cumsum(1)
+    ref = flt[sa + 1:sa + 1 + win, sa - 2:sa - 2 + win].copy()
+    ref_m = np.ones(ref.shape, dtype=bool)
+    flt_m = np.ones(flt.shape, dtype=bool)
+    all_positions_bytes = (2 * sa + 1) ** 2 * win * win * 8
+    for metric_id in (
+        rsgispy.METRIC_EUCLIDEAN,
+        rsgispy.METRIC_SQDIFF,
+        rsgispy.METRIC_MANHATTAN,
+        rsgispy.METRIC_CORRELATION,
+    ):
+        with disable_numba():
+            tracemalloc.start()
+            try:
+                res = imreg_tp._match_template_patch(
+                    ref, flt, ref_m, flt_m, sa, metric_id,
+                    metric_id == rsgispy.METRIC_CORRELATION, 4, 32,
+                )
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        assert res is not None
+        assert abs(res[0] + 1.0) <= 0.25 and abs(res[1] - 2.0) <= 0.25
+        assert peak < all_positions_bytes / 4
+

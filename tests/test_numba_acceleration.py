@@ -688,6 +688,78 @@ def test_shift_surface_kernel_equals_gathered_metric(metric_id):
     np.testing.assert_array_equal(surf, exp)
 
 
+def _all_positions_template_surface(ref_patch, flt_search, metric_id, hist_bins):
+    """
+    The template surface of a patch without nodata over every search position
+    at once (the code before P2); index ``[yi, xi]`` is the shift
+    ``(yi - sa, xi - sa)``.
+    """
+    from rsgispy.tools.stats import calc_similarity_metric
+
+    windows = sliding_window_view(flt_search, ref_patch.shape)
+    if metric_id == 4:
+        r0 = ref_patch - float(np.mean(ref_patch))
+        w0 = windows - np.mean(windows, axis=(2, 3), keepdims=True)
+        denom = np.sqrt(float(np.sum(r0 * r0)) * np.maximum(np.sum(w0 * w0, axis=(2, 3)), 0.0))
+        num = np.sum(w0 * r0[None, None], axis=(2, 3))
+        surface = np.where(denom > 1e-12, num / np.where(denom > 1e-12, denom, 1.0), 0.0)
+    elif metric_id in (1, 2):
+        diff = windows - ref_patch[None, None]
+        surface = np.mean(diff * diff, axis=(2, 3))
+        if metric_id == 1:
+            surface = np.sqrt(surface)
+    elif metric_id == 3:
+        surface = np.mean(np.abs(windows - ref_patch[None, None]), axis=(2, 3))
+    else:
+        surface = np.array(
+            [
+                [
+                    calc_similarity_metric(
+                        ref_patch.ravel(), win.ravel(), metric_id=metric_id, hist_bins=hist_bins
+                    )
+                    for win in row
+                ]
+                for row in windows
+            ]
+        )
+    return surface[::-1, ::-1]
+
+
+@pytest.mark.parametrize("metric_id", [1, 2, 3, 4, 5, 6])
+def test_full_window_template_surface_matches_all_positions(metric_id):
+    """
+    P2: for a patch without nodata, the NumPy surface computed one search row
+    at a time and the compiled template kernel (which the no-nodata path now
+    uses when numba is available) both give the surface of the search over
+    every position at once.
+    """
+    from rsgispy.imageregistration._kernels import template_surface_kernel
+    from rsgispy.imageregistration.tiepoints import _full_window_surface
+
+    rng = np.random.default_rng(80 + metric_id)
+    for _ in range(4):
+        win_h, win_w = (int(v) for v in rng.integers(6, 14, 2))
+        sa = int(rng.integers(1, 5))
+        base = rng.normal(size=(win_h + 2 * sa + 4, win_w + 2 * sa + 4)).cumsum(0)
+        flt = base[: win_h + 2 * sa, : win_w + 2 * sa]
+        ref = base[sa + 1: sa + 1 + win_h, sa: sa + win_w] + rng.normal(0, 0.1, (win_h, win_w))
+        exp = _all_positions_template_surface(ref, flt, metric_id, 32)
+        np.testing.assert_allclose(
+            _full_window_surface(ref, flt, sa, metric_id, 32), exp, rtol=1e-12, atol=1e-12
+        )
+        surf = template_surface_kernel(
+            np.ascontiguousarray(ref),
+            np.ascontiguousarray(flt),
+            np.ones(ref.shape, dtype=bool),
+            np.ones(flt.shape, dtype=bool),
+            sa,
+            metric_id,
+            0,
+            32,
+        )
+        np.testing.assert_allclose(surf, exp, rtol=1e-12, atol=1e-12)
+
+
 @needs_numba
 def test_stat_mode_kernel_matches_numpy():
     from rsgispy.imagefilter._helpers import _stat_mode_numpy, stat_mode
