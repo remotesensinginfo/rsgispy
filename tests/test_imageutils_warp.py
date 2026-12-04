@@ -653,3 +653,57 @@ def test_gdal_warp_per_band_nodata_alpha_covers_all_bands(tmp_path):
         alpha = ds.read(3)
     assert alpha[0, 1] == 0
     assert alpha[0, 0] > 0 and alpha[1, 1] > 0 and alpha[1, 0] > 0
+
+
+def test_gdal_warp_band_scale_offset_units(tmp_path):
+    """
+    Band scale, offset and units follow gdalwarp (GDAL 3.13): from a single
+    source all three are copied, following src_bands (also with -ot, an alpha
+    band or a COG output, where gdalwarp drops the units or, with -srcband,
+    leaves them in source order); no_metadata drops the units only; a mosaic
+    gets no scale or offset and the units all its sources share.
+    """
+    data = np.arange(2 * 8 * 8, dtype=np.int16).reshape(2, 8, 8)
+
+    def make(name, x0, scales, offsets, units):
+        path = tmp_path / name
+        write_raster(path, data, origin=(x0, 5200000.0))
+        with rasterio.open(path, "r+") as ds:
+            ds.scales, ds.offsets, ds.units = scales, offsets, units
+        return str(path)
+
+    def meta(path):
+        with rasterio.open(path) as ds:
+            return ds.scales, ds.offsets, ds.units
+
+    a_img = make("a.tif", 500000.0, (0.01, 0.02), (-5.0, -10.0), ("K1", "K2"))
+    b_img = make("b.tif", 500080.0, (0.01, 0.02), (-5.0, -10.0), ("K1", "K2"))
+    c_img = make("c.tif", 500080.0, (0.02, 0.04), (-1.0, -2.0), ("K1", "W2"))
+    a_meta = ((0.01, 0.02), (-5.0, -10.0), ("K1", "K2"))
+
+    for name, kwargs in (
+        ("w.tif", {}),
+        ("w_ot.tif", {"datatype": rsgispy.TYPE_32FLOAT}),
+        ("w_cog.tif", {"gdalformat": "COG"}),
+    ):
+        out = str(tmp_path / name)
+        iu_warp.gdal_warp(a_img, out, **kwargs)
+        assert meta(out) == a_meta, name
+    out = str(tmp_path / "w_alpha.tif")
+    iu_warp.gdal_warp(a_img, out, dst_alpha=True)
+    assert meta(out) == (
+        (0.01, 0.02, 1.0), (-5.0, -10.0, 0.0), ("K1", "K2", None)
+    )
+    out = str(tmp_path / "w_swap.tif")
+    iu_warp.gdal_warp(a_img, out, src_bands=[2, 1])
+    assert meta(out) == ((0.02, 0.01), (-10.0, -5.0), ("K2", "K1"))
+    out = str(tmp_path / "w_nomd.tif")
+    iu_warp.gdal_warp(a_img, out, no_metadata=True)
+    assert meta(out) == ((0.01, 0.02), (-5.0, -10.0), (None, None))
+
+    out = str(tmp_path / "mosaic_same.tif")
+    iu_warp.gdal_warp([a_img, b_img], out)
+    assert meta(out) == ((1.0, 1.0), (0.0, 0.0), ("K1", "K2"))
+    out = str(tmp_path / "mosaic_diff.tif")
+    iu_warp.gdal_warp([a_img, c_img], out)
+    assert meta(out) == ((1.0, 1.0), (0.0, 0.0), ("K1", None))
