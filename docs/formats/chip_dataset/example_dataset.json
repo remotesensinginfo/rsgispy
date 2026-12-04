@@ -1,0 +1,90 @@
+{
+  "type": "rsgispy_chip_dataset",
+  "schema_version": "1.0.0",
+  "id": "gmw_mangrove_chips",
+  "title": "GMW mangrove training chips",
+  "version": "1.0.0",
+  "created": "2026-12-04T10:00:00Z",
+  "updated": "2026-12-04T10:00:00Z",
+  "license": "CC-BY-4.0",
+  "index": "chips.gpkg",
+  "index_crs": "EPSG:4326",
+  "grid": {"res": 10.0, "origin": [0.0, 0.0], "snap": 60.0,
+           "chip_width": 256, "chip_height": 256, "halo": 0},
+  "inputs": {
+    "s2": {
+      "description": "Sentinel-2 L2A dry-season median composite",
+      "collection": "sentinel-2-c1-l2a",
+      "res": 10.0, "resampling": "bilinear",
+      "dtype": "uint16", "nodata": 0, "steps": 1, "required": true,
+      "bands": [
+        {"name": "B02", "common_name": "blue",  "center_wavelength": 0.490, "scale": 0.0001, "offset": -0.1},
+        {"name": "B03", "common_name": "green", "center_wavelength": 0.560, "scale": 0.0001, "offset": -0.1},
+        {"name": "B04", "common_name": "red",   "center_wavelength": 0.665, "scale": 0.0001, "offset": -0.1},
+        {"name": "B08", "common_name": "nir",   "center_wavelength": 0.842, "scale": 0.0001, "offset": -0.1}
+      ]
+    },
+    "s1": {
+      "description": "Sentinel-1 GRD backscatter, dry and wet season",
+      "res": 10.0, "resampling": "bilinear", "dtype": "float32", "nodata": -9999,
+      "steps": ["dry", "wet"], "required": false,
+      "bands": [{"name": "VV", "unit": "dB"}, {"name": "VH", "unit": "dB"}]
+    },
+    "palsar": {
+      "description": "JAXA ALOS PALSAR annual mosaics (25 m), resampled to 10 m",
+      "res": 10.0, "resampling": "bilinear", "dtype": "float32", "nodata": -9999,
+      "steps": 1, "required": false,
+      "bands": [{"name": "HH", "unit": "dB"}, {"name": "HV", "unit": "dB"}]
+    }
+  },
+  "targets": {
+    "mangrove": {
+      "task": "segmentation",
+      "dtype": "uint8", "nodata": 255, "ignore_value": 255,
+      "res": 10.0, "resampling": "nearest", "max_time_gap": 0,
+      "classes": [
+        {"value": 0, "name": "other",    "colour": "#cccccc"},
+        {"value": 1, "name": "mangrove", "colour": "#1b7837"}
+      ],
+      "auto_sources": {
+        "gmw_v3_2010": {
+          "title": "Global Mangrove Watch v3.0 (2010)",
+          "uri": "/data/gmw/gmw_v3_2010.vrt", "version": "3.0",
+          "valid_start": "2010-01-01", "valid_end": "2010-12-31",
+          "class_map": {"1": 1, "*": 0}
+        },
+        "gmw_v4_2020": {
+          "title": "Global Mangrove Watch v4.0 (2020)",
+          "uri": "/data/gmw/gmw_v4_2020.vrt", "version": "4.0",
+          "valid_start": "2020-01-01", "valid_end": "2020-12-31",
+          "class_map": {"1": 1, "*": 0}
+        }
+      }
+    },
+    "mangrove_fraction": {
+      "task": "chip_regression", "unit": "fraction", "valid_range": [0, 1],
+      "derived_from": {"target": "mangrove", "method": "class_fraction", "class": 1}
+    },
+    "canopy_height": {
+      "task": "pixel_regression", "dtype": "float32", "nodata": -9999,
+      "unit": "m", "valid_range": [0, 60], "res": 10.0, "resampling": "average",
+      "agreement_tolerance": 2.0, "max_time_gap": 180,
+      "auto_sources": {
+        "lidar_chm_2021": {"title": "Airborne LiDAR CHM (1 m)",
+                           "uri": "/data/lidar/chm_1m.vrt",
+                           "valid_start": "2021-03-14", "valid_end": "2021-03-14"}
+      }
+    }
+  },
+  "split": {"method": "spatial_block", "block_size": 50000, "block_crs": "EPSG:6933",
+            "ratios": {"train": 0.7, "validate": 0.15, "test": 0.15},
+            "n_folds": null, "stratify_target": "mangrove", "rnd_seed": 42},
+  "sampling": {"design": "stratified_random",
+               "strata_source": "GMW v4.0 2020 mangrove / non-mangrove",
+               "description": "Equal allocation per stratum within 5 km of the coast."},
+  "accepted_statuses": ["confirmed", "corrected"],
+  "stats": {"s2_train": "stats/s2_train_v1.0.0.json"},
+  "history": [{"version": "1.0.0", "date": "2026-12-04", "notes": "First release."}],
+  "provenance": {"rsgispy_version": "0.7.0", "created_by": "create_chip_dataset"},
+  "user": {}
+}

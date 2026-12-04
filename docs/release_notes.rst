@@ -1,6 +1,49 @@
 Release notes
 =============
 
+0.7.0
+-----
+
+Added
+~~~~~
+
+* **CNN training-chip datasets** (:mod:`rsgispy.ml.chips`). A chip dataset is
+  a folder holding a description file (``dataset.json``), a chip index
+  (``chips.gpkg``) and, optionally, chip rasters. The index records each
+  chip's box in its native CRS, the input imagery for the chip, the reference
+  label of each target with the period the label is valid for, and whether
+  each label has been checked. One format supports semantic segmentation,
+  pixel regression, chip classification (single and multi-label) and chip
+  regression, and datasets can span many UTM zones and the antimeridian.
+
+  * The format is specified in a new **Format Specifications** part of the
+    documentation (:doc:`formats/index`, :doc:`formats/chip_dataset`), with a
+    JSON Schema for ``dataset.json`` and the SQL of the chip index, both
+    generated from the code (:func:`rsgispy.ml.chips.dataset_json_schema`,
+    :func:`rsgispy.ml.chips.write_format_files`) and checked by tests.
+  * :func:`~rsgispy.ml.chips.create_chip_dataset`,
+    :func:`~rsgispy.ml.chips.open_chip_dataset`,
+    :func:`~rsgispy.ml.chips.add_input`, :func:`~rsgispy.ml.chips.add_target`
+    and :func:`~rsgispy.ml.chips.target_spec_from_class_img` create and
+    extend datasets; the spec classes
+    (:class:`~rsgispy.ml.chips.DatasetSpec` and others) read, validate and
+    write ``dataset.json`` and keep fields they do not know.
+  * :func:`~rsgispy.ml.chips.add_chips`,
+    :func:`~rsgispy.ml.chips.chips_from_aoi`,
+    :func:`~rsgispy.ml.chips.chips_from_points` and
+    :func:`~rsgispy.ml.chips.chips_from_polygons` add chips on the dataset
+    grid, each in its own UTM zone by default, with deterministic chip ids
+    (``<epsg>_<ix>_<iy>``). Footprints that cross the antimeridian are split
+    into two-part MultiPolygons.
+  * The chip index is a GeoPackage that can be reviewed and edited in QGIS.
+    SQLite triggers stored in it log every change of a label's status or
+    validity period in ``review_log`` (once per change, including QGIS
+    saves) and reject unknown statuses, malformed or reversed periods and
+    overlapping periods.
+  * :func:`~rsgispy.ml.chips.validate_chip_dataset` checks a dataset against
+    the specification and :func:`~rsgispy.ml.chips.repair_chip_index`
+    re-creates indexes and triggers dropped by tools that rewrite layers.
+
 0.6.0
 -----
 
