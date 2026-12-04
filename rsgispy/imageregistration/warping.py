@@ -5,6 +5,7 @@ co-registration for :mod:`rsgispy.imageregistration`.
 
 import os
 import tempfile
+import warnings
 from typing import Any, Dict, Optional, Tuple, Union
 
 import geopandas as gpd
@@ -26,6 +27,7 @@ from rsgispy.imageregistration import (
     TRANSFORM_SHIFT,
     TRANSFORM_SIMILARITY,
     TRANSFORM_TPS,
+    TYPE_RSGIS_IMG2MAP,
 )
 from rsgispy.imageregistration._helpers import (
     copy_raster_with_updates,
@@ -775,7 +777,15 @@ def coregister_images(
     out_gcp_file: Optional[Union[str, os.PathLike]] = None,
     rnd_seed: Optional[int] = None,
     *,
+    ref_no_data: Optional[float] = None,
+    flt_no_data: Optional[float] = None,
+    hist_bins: int = 64,
     min_valid_frac: float = 0.8,
+    coord_space: str = "map",
+    max_trials: int = 1000,
+    refine_gcps: Optional[Union[float, Tuple[float, Optional[int]]]] = None,
+    use_multi_threaded: bool = True,
+    gcp_output_type: int = TYPE_RSGIS_IMG2MAP,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
     no_data_val: Optional[float] = None,
@@ -816,15 +826,38 @@ def coregister_images(
     :param sub_pxl_res: Sub-pixel refinement factor.
     :param metric_type: Similarity metric for :data:`TIE_METHOD_TEMPLATE_MATCH`
                         (Default = :data:`rsgispy.METRIC_CORRELATION`).
-    :param residual_thres: Maximum map-unit residual for inlier tie points.
+    :param residual_thres: Maximum residual of an inlier tie point about the
+                           outlier filter's model, in ``coord_space`` units:
+                           map units of the reference CRS for ``'map'`` (e.g.
+                           metres for UTM, but degrees for a geographic CRS),
+                           reference pixels for ``'pixel'`` (Default =
+                           ``2.0``). A :class:`UserWarning` is issued when it
+                           is more than 10 reference pixels.
     :param interp_method: Resampling method ``rsgispy.INTERP_*``.
     :param match_ref_grid: Resample onto ``in_ref_img`` grid (Default = ``True``).
     :param out_gcp_file: Optional path to save filtered inlier tie points.
     :param rnd_seed: Optional RNG seed for reproducible RANSAC sampling.
+    :param ref_no_data: Optional no-data override for ``in_ref_img`` when
+                        matching tie points.
+    :param flt_no_data: Optional no-data override for ``in_float_img`` when
+                        matching tie points.
+    :param hist_bins: Histogram bins for the mutual information metrics
+                      (Default = ``64``).
     :param min_valid_frac: Minimum fraction of valid pixels in the windows of a
                            candidate tie point (see
                            :func:`~rsgispy.imageregistration.tiepoints.generate_tie_points`;
                            Default = ``0.8``).
+    :param coord_space: Coordinates in which the outlier filter fits its model
+                        and measures the residuals: ``'map'`` (Default) or
+                        ``'pixel'`` (floating to reference pixel coordinates).
+    :param max_trials: Maximum RANSAC iterations (Default = ``1000``).
+    :param refine_gcps: Optional GCP outlier removal by ``gdal_warp``: a
+                        tolerance, or ``(tolerance, min_gcps)``.
+    :param use_multi_threaded: Enable multi-threaded warping (Default = ``True``).
+    :param gcp_output_type: Format constant ``TYPE_*`` of ``out_gcp_file`` when
+                            it is a plain text GCP file (Default =
+                            :data:`TYPE_RSGIS_IMG2MAP`); CSV, Parquet and
+                            vector files are chosen by the extension.
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
     :param datatype: Optional ``rsgispy.TYPE_*`` output data type (``None``
                      preserves input pixel dtype).
@@ -853,6 +886,31 @@ def coregister_images(
         )
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    ref_path = os.fspath(in_ref_img)
+    ensure_file_exists(ref_path, label="Reference image")
+    space_key = coord_space.strip().lower()
+    if space_key not in ("map", "pixel"):
+        raise rsgispy.RSGISPyException(
+            f"coord_space must be 'map' or 'pixel' (got '{coord_space}')."
+        )
+    with rasterio.open(ref_path, "r") as ref_src:
+        ref_crs = ref_src.crs
+        ref_pxl_size = float(max(ref_src.res))
+    if space_key == "pixel":
+        thres_pxls = float(residual_thres)
+    else:
+        thres_pxls = float(residual_thres) / ref_pxl_size if ref_pxl_size > 0 else 0.0
+    if thres_pxls > 10.0:
+        warnings.warn(
+            f"residual_thres={residual_thres:g} is {thres_pxls:.3g} reference pixels "
+            f"(coord_space='{space_key}'), so tie points that far from the model "
+            "are kept as inliers. With coord_space='map' it is in the map units of "
+            "the reference CRS (degrees for a geographic CRS); pass a smaller "
+            "value, or coord_space='pixel' for a threshold in reference pixels.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     tie_df = generate_tie_points(
         in_ref_img=in_ref_img,
         in_float_img=in_float_img,
@@ -868,6 +926,9 @@ def coregister_images(
         sd_flt_thres=sd_flt_thres,
         sub_pxl_res=sub_pxl_res,
         metric_type=metric_type,
+        hist_bins=hist_bins,
+        ref_no_data=ref_no_data,
+        flt_no_data=flt_no_data,
         use_pbar=use_pbar,
         min_valid_frac=min_valid_frac,
     )
@@ -890,14 +951,16 @@ def coregister_images(
         method=outlier_method,
         model=filter_model,
         residual_thres=residual_thres,
+        coord_space=coord_space,
+        max_trials=max_trials,
         rnd_seed=rnd_seed,
         return_model=True,
     )
 
     if out_gcp_file is not None:
-        with rasterio.open(in_ref_img, "r") as ref_src:
-            ref_crs = ref_src.crs
-        write_tie_points_file(inliers_df, out_gcp_file, crs=ref_crs)
+        write_tie_points_file(
+            inliers_df, out_gcp_file, output_type=gcp_output_type, crs=ref_crs
+        )
 
     warp_info = warp_with_tie_points(
         in_ref_img=in_ref_img,
@@ -907,6 +970,8 @@ def coregister_images(
         interp_method=interp_method,
         transform_type=transform_type,
         match_ref_grid=match_ref_grid,
+        refine_gcps=refine_gcps,
+        use_multi_threaded=use_multi_threaded,
         gdalformat=gdalformat,
         datatype=datatype,
         no_data_val=no_data_val,

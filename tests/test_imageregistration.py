@@ -3,6 +3,7 @@ Unit tests for rsgispy.imageregistration.
 """
 
 import importlib.util
+import warnings
 
 import geopandas as gpd
 import numpy as np
@@ -680,3 +681,144 @@ def test_coregister_images_passes_min_valid_frac(tmp_path, monkeypatch):
             ref_img, flt_img, str(tmp_path / "out.tif"), min_valid_frac=0.55, use_pbar=False
         )
     assert seen["min_valid_frac"] == 0.55
+
+
+def test_coregister_images_passes_arguments_on(tmp_path, monkeypatch):
+    """
+    E1: ``coregister_images`` passes the no-data overrides, ``hist_bins``,
+    ``coord_space``, ``max_trials``, ``refine_gcps``, ``use_multi_threaded``
+    and the GCP file format on to the step functions; their defaults are the
+    values used before.
+    """
+    seen = {}
+
+    def spy(name, func):
+        def wrapper(*args, **kwargs):
+            seen[name] = kwargs
+            return func(*args, **kwargs)
+
+        monkeypatch.setattr(imreg_warp, name, wrapper)
+
+    for name in ("generate_tie_points", "filter_tie_points_outliers", "write_tie_points_file"):
+        spy(name, getattr(imreg_warp, name))
+    spy("warp_with_tie_points", imreg_warp.warp_with_tie_points)
+
+    arr = _make_textured_array(140, 140, seed=55)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500020.0, origin_y=5199970.0)
+    common = dict(pixel_gap=30, win_size=40, search_area=8, rnd_seed=0, use_pbar=False)
+
+    gcps_default = tmp_path / "gcps_default.txt"
+    imreg_warp.coregister_images(
+        ref_img, flt_img, str(tmp_path / "out1.tif"), out_gcp_file=str(gcps_default),
+        calc_stats=False, **common
+    )
+    assert {k: seen["generate_tie_points"][k] for k in (
+        "ref_no_data", "flt_no_data", "hist_bins", "min_valid_frac")} == {
+        "ref_no_data": None, "flt_no_data": None, "hist_bins": 64, "min_valid_frac": 0.8}
+    assert seen["filter_tie_points_outliers"]["coord_space"] == "map"
+    assert seen["filter_tie_points_outliers"]["max_trials"] == 1000
+    assert seen["warp_with_tie_points"]["refine_gcps"] is None
+    assert seen["warp_with_tie_points"]["use_multi_threaded"] is True
+    assert seen["write_tie_points_file"]["output_type"] == imreg.TYPE_RSGIS_IMG2MAP
+    assert gcps_default.read_text().startswith("#")
+
+    def fake_warp(*args, **kwargs):
+        seen["warp_with_tie_points"] = kwargs
+        return {"transform_type": "affine", "output_img": kwargs["output_img"]}
+
+    monkeypatch.setattr(imreg_warp, "warp_with_tie_points", fake_warp)
+    gcps_envi = tmp_path / "gcps_envi.txt"
+    summary = imreg_warp.coregister_images(
+        ref_img,
+        flt_img,
+        str(tmp_path / "out2.tif"),
+        tie_method=imreg.TIE_METHOD_TEMPLATE_MATCH,
+        metric_type=rsgispy.METRIC_MUTUAL_INFO,
+        residual_thres=0.5,
+        out_gcp_file=str(gcps_envi),
+        ref_no_data=-1.0,
+        flt_no_data=-2.0,
+        hist_bins=32,
+        coord_space="pixel",
+        max_trials=200,
+        refine_gcps=(3.0, 4),
+        use_multi_threaded=False,
+        gcp_output_type=imreg.TYPE_ENVI_IMG2MAP,
+        **common,
+    )
+    assert summary["n_inliers"] >= 4
+    gen_kw = seen["generate_tie_points"]
+    assert (gen_kw["ref_no_data"], gen_kw["flt_no_data"], gen_kw["hist_bins"]) == (-1.0, -2.0, 32)
+    assert seen["filter_tie_points_outliers"]["coord_space"] == "pixel"
+    assert seen["filter_tie_points_outliers"]["max_trials"] == 200
+    assert seen["warp_with_tie_points"]["refine_gcps"] == (3.0, 4)
+    assert seen["warp_with_tie_points"]["use_multi_threaded"] is False
+    assert seen["write_tie_points_file"]["output_type"] == imreg.TYPE_ENVI_IMG2MAP
+    assert gcps_envi.read_text().startswith(";")
+
+
+class _StopAfterChecks(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "crs, res, origin, residual_thres, coord_space, warns",
+    [
+        ("EPSG:4326", 0.0001, (-3.0, 52.0), 2.0, "map", True),
+        ("EPSG:32630", 10.0, (500000.0, 5200000.0), 2.0, "map", False),
+        ("EPSG:32630", 10.0, (500000.0, 5200000.0), 100.0, "map", False),
+        ("EPSG:32630", 10.0, (500000.0, 5200000.0), 101.0, "map", True),
+        ("EPSG:32630", 0.1, (500000.0, 5200000.0), 2.0, "map", True),
+        ("EPSG:32630", 10.0, (500000.0, 5200000.0), 5.0, "pixel", False),
+        ("EPSG:32630", 10.0, (500000.0, 5200000.0), 20.0, "pixel", True),
+    ],
+)
+def test_coregister_images_warns_on_large_residual_thres(
+    tmp_path, monkeypatch, crs, res, origin, residual_thres, coord_space, warns
+):
+    """
+    E1: ``residual_thres`` is in map units (``coord_space='map'``); a value of
+    more than 10 reference pixels (e.g. the default 2.0 for a geographic CRS,
+    about 2 degrees) gives a warning before the tie points are generated.
+    """
+
+    def stop(*args, **kwargs):
+        raise _StopAfterChecks()
+
+    monkeypatch.setattr(imreg_warp, "generate_tie_points", stop)
+    ref_img = str(tmp_path / "ref.tif")
+    _write_raster(
+        ref_img, _make_textured_array(16, 16), origin_x=origin[0], origin_y=origin[1],
+        res=res, crs=crs,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(_StopAfterChecks):
+            imreg_warp.coregister_images(
+                ref_img, ref_img, str(tmp_path / "out.tif"), residual_thres=residual_thres,
+                coord_space=coord_space, use_pbar=False,
+            )
+    thres_warnings = [
+        w for w in caught
+        if issubclass(w.category, UserWarning) and "residual_thres" in str(w.message)
+    ]
+    assert len(thres_warnings) == (1 if warns else 0)
+    if warns:
+        assert thres_warnings[0].filename == __file__
+
+
+def test_coregister_images_checks_coord_space_first(tmp_path, monkeypatch):
+    """E1: an unknown ``coord_space`` is rejected before any matching."""
+
+    def stop(*args, **kwargs):
+        raise _StopAfterChecks()
+
+    monkeypatch.setattr(imreg_warp, "generate_tie_points", stop)
+    ref_img, flt_img = _shifted_pair(tmp_path)
+    with pytest.raises(rsgispy.RSGISPyException, match="coord_space"):
+        imreg_warp.coregister_images(
+            ref_img, flt_img, str(tmp_path / "out.tif"), coord_space="metres", use_pbar=False
+        )

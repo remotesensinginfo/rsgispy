@@ -305,7 +305,11 @@ agree with it:
 
 Choose ``residual_thres`` from the accuracy you need and the pixel size: one
 pixel is a good start; lower it when the tie points are precise (the
-tutorial pair uses 10 m, half of its 20 m pixels).
+tutorial pair uses 10 m, half of its 20 m pixels). It is in the map units of
+the reference CRS: degrees for a geographic CRS such as EPSG:4326, where the
+default of 2.0 keeps almost every point. With ``coord_space='pixel'`` the
+model is fitted to the pixel coordinates and ``residual_thres`` is in
+reference pixels.
 With ``return_model=True`` the function also returns diagnostics: the number
 of input points, inliers and outliers, and the RMSE and maximum residual of
 the inliers (map units). The inliers have an extra ``residual`` column. They
@@ -407,7 +411,13 @@ diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, and the
 model, ``rmse_model``) with the warp's ``transform_type`` and
 ``output_img``. Use it in batch processing once you have chosen the
 parameters with the step-by-step functions; ``out_gcp_file`` saves the inlier
-tie points for checking.
+tie points for checking. The parameters of the steps are keyword arguments:
+``ref_no_data`` / ``flt_no_data``, ``hist_bins`` and ``min_valid_frac`` for
+the tie points, ``coord_space`` and ``max_trials`` for the outlier filter,
+``refine_gcps`` and ``use_multi_threaded`` for the warp, and
+``gcp_output_type`` for the format of a text ``out_gcp_file``. A warning is
+issued when ``residual_thres`` is more than 10 reference pixels (e.g. the
+default 2.0 with a geographic CRS).
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
