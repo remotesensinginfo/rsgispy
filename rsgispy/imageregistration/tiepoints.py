@@ -797,6 +797,18 @@ def _resolve_coord_columns(
     )
 
 
+def _mad_cut(res: np.ndarray, residual_thres: float, mad_scale: float) -> float:
+    """
+    The MAD method's residual cut: the median of ``res`` plus ``mad_scale``
+    times their median absolute deviation (scaled by 1.4826 to estimate a
+    standard deviation, and at least 1e-6), but no more than
+    ``residual_thres``.
+    """
+    med = float(np.median(res))
+    mad = float(np.median(np.abs(res - med))) * 1.4826
+    return min(residual_thres, med + mad_scale * max(mad, 1e-6))
+
+
 def _refine_consensus_set(
     mask: np.ndarray,
     src_x: np.ndarray,
@@ -807,13 +819,15 @@ def _refine_consensus_set(
     residual_thres: float,
     min_pts: int,
     max_iter: int = 20,
+    mad_scale: Optional[float] = None,
 ) -> np.ndarray:
     """
-    Refine a RANSAC consensus set: refit the model on the set, reselect every
-    point within ``residual_thres`` of it, and repeat until the set stops
-    changing (at most ``max_iter`` times). A reselection that would leave fewer
-    than ``min_pts`` points, or a set that can't be fitted, stops the
-    refinement and keeps the current set.
+    Refine a consensus set: refit the model on the set, reselect every point
+    within the cut of it, and repeat until the set stops changing (at most
+    ``max_iter`` times). The cut is ``residual_thres``, or with ``mad_scale``
+    the MAD cut of the set's residuals (:func:`_mad_cut`). A reselection that
+    would leave fewer than ``min_pts`` points, or a set that can't be fitted,
+    stops the refinement and keeps the current set.
 
     :return: The refined inlier mask.
     """
@@ -828,7 +842,12 @@ def _refine_consensus_set(
         except np.linalg.LinAlgError:
             break
         px, py = evaluate_geometric_model(model, src_x, src_y)
-        new_mask = np.hypot(px - dst_x, py - dst_y) <= residual_thres
+        res = np.hypot(px - dst_x, py - dst_y)
+        if mad_scale is None:
+            cut = residual_thres
+        else:
+            cut = _mad_cut(res[idx], residual_thres, mad_scale)
+        new_mask = res <= cut
         if int(np.count_nonzero(new_mask)) < min_pts or np.array_equal(new_mask, mask):
             break
         mask = new_mask
@@ -861,6 +880,15 @@ def filter_tie_points_outliers(
     points). The kept points are therefore those within ``residual_thres`` of
     the returned model.
 
+    The residual and MAD methods fit the model to all the points and drop the
+    point with the largest residual, refitting each time, until every
+    remaining point is within the cut: ``residual_thres``, or for MAD the
+    median of the residuals plus ``mad_scale`` times their median absolute
+    deviation (times 1.4826), if that is smaller. They then reselect the
+    points in the same way as RANSAC, with the MAD cut recomputed from the
+    reselected points' residuals, so a point dropped while the outliers still
+    pulled the model is kept if it is within the cut of the returned model.
+
     :param tie_points: Input tie-point :class:`pandas.DataFrame`,
                        :class:`geopandas.GeoDataFrame`, or file path.
     :param out_gcp_file: Optional output file path (``None`` returns DataFrame).
@@ -877,7 +905,10 @@ def filter_tie_points_outliers(
                         (default) or ``'pixel'``.
     :param max_trials: Maximum RANSAC sampling iterations (Default = ``1000``).
     :param min_samples: Optional override for RANSAC sample size per trial.
-    :param mad_scale: MAD multiplier when ``method=OUTLIER_METHOD_MAD``
+    :param mad_scale: MAD multiplier when ``method=OUTLIER_METHOD_MAD``: the
+                      cut is the median residual plus ``mad_scale`` times
+                      1.4826 times the median absolute deviation of the
+                      residuals, at most ``residual_thres``
                       (Default = ``3.0``).
     :param output_type: Output format constant ``TYPE_*`` when writing a plain
                         text GCP file (Default = :data:`TYPE_RSGIS_IMG2MAP`).
@@ -1001,15 +1032,26 @@ def filter_tie_points_outliers(
             px, py = evaluate_geometric_model(cur_model, src_x[cur_idx], src_y[cur_idx])
             res = np.hypot(px - dst_x[cur_idx], py - dst_y[cur_idx])
             if method_key == OUTLIER_METHOD_MAD:
-                med = float(np.median(res))
-                mad = float(np.median(np.abs(res - med))) * 1.4826
-                cut = min(residual_thres, med + mad_scale * max(mad, 1e-6))
+                cut = _mad_cut(res, residual_thres, mad_scale)
             else:
                 cut = residual_thres
             worst_pos = int(np.argmax(res))
             if res[worst_pos] <= cut:
                 break
             inlier_mask[cur_idx[worst_pos]] = False
+        # Points dropped while the outliers still pulled the model may be
+        # within the cut of the final one: reselect, as for RANSAC.
+        inlier_mask = _refine_consensus_set(
+            inlier_mask,
+            src_x,
+            src_y,
+            dst_x,
+            dst_y,
+            model_key,
+            residual_thres,
+            req_samples,
+            mad_scale=mad_scale if method_key == OUTLIER_METHOD_MAD else None,
+        )
 
     final_model = fit_geometric_model(
         src_x[inlier_mask],

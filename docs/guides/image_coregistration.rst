@@ -315,10 +315,14 @@ agree with it:
   model. It copes with a large proportion of outliers. Set ``rnd_seed`` for
   reproducible results.
 * ``OUTLIER_METHOD_RESIDUAL`` fits all the points and removes the worst point
-  until every residual is below ``residual_thres``.
+  until every residual is below ``residual_thres``. It then reselects the
+  points within ``residual_thres`` of the final model, as RANSAC does, so a
+  good point removed while the outliers still pulled the model comes back.
 * ``OUTLIER_METHOD_MAD`` is like the residual method but with a threshold
   based on the median absolute deviation of the residuals, which adapts to
-  the data.
+  the data: the median plus ``mad_scale`` (default 3) times the MAD (scaled
+  by 1.4826), at most ``residual_thres``. The threshold is recomputed from
+  the reselected points, so the reselection can also remove points.
 
 Choose ``residual_thres`` from the accuracy you need and the pixel size: one
 pixel is a good start; lower it when the tie points are precise (the

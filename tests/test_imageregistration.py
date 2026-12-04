@@ -661,6 +661,66 @@ def test_ransac_inliers_match_final_model(seed):
     pd.testing.assert_frame_equal(again, inliers)
 
 
+def _corner_outlier_tie_points(seed, n_pts=100, n_outliers=30, shift=20.0):
+    """
+    Affine tie points (noise sigma 0.6) whose outliers are the points nearest
+    one corner, all shifted by about ``shift`` in x. They pull a least-squares
+    fit, so some good points far from them get larger residuals than they do.
+    """
+    rng = np.random.default_rng(seed)
+    fx = rng.uniform(0.0, 1000.0, n_pts)
+    fy = rng.uniform(0.0, 1000.0, n_pts)
+    rx = 1.001 * fx + 0.002 * fy + 5.0 + rng.normal(0.0, 0.6, n_pts)
+    ry = -0.002 * fx + 0.999 * fy - 3.0 + rng.normal(0.0, 0.6, n_pts)
+    out_idx = np.argsort(-(fx + fy))[:n_outliers]
+    rx[out_idx] += shift + rng.normal(0.0, 2.0, n_outliers)
+    return pd.DataFrame({"ref_x": rx, "ref_y": ry, "flt_x": fx, "flt_y": fy})
+
+
+def _mad_cut(res, residual_thres, mad_scale):
+    med = np.median(res)
+    mad = np.median(np.abs(res - med)) * 1.4826
+    return min(residual_thres, med + mad_scale * max(mad, 1e-6))
+
+
+@pytest.mark.parametrize(
+    "method, mad_scale",
+    [(imreg.OUTLIER_METHOD_RESIDUAL, 3.0), (imreg.OUTLIER_METHOD_MAD, 1.5)],
+)
+@pytest.mark.parametrize("seed", range(20))
+def test_residual_and_mad_inliers_match_final_model(seed, method, mad_scale):
+    """
+    The residual and MAD filters keep exactly the points within their cut of
+    the final model, so a point dropped while the outliers skewed the model
+    comes back (before, 7 of these seeds lost such points with the residual
+    method and 6 with MAD). The MAD cut is min(residual_thres, median +
+    mad_scale * 1.4826 * MAD) of the kept points' residuals; mad_scale=1.5
+    makes it the smaller in most seeds.
+    """
+    tie_df = _corner_outlier_tie_points(seed)
+    inliers, diag = imreg_tp.filter_tie_points_outliers(
+        tie_df,
+        method=method,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        mad_scale=mad_scale,
+        return_model=True,
+    )
+    kept = inliers["residual"].to_numpy()
+    if method == imreg.OUTLIER_METHOD_MAD:
+        cut = _mad_cut(kept, 1.5, mad_scale)
+    else:
+        cut = 1.5
+    assert (kept <= cut).all()
+    px, py = imreg_tp.evaluate_geometric_model(
+        diag["model"], tie_df["flt_x"].to_numpy(), tie_df["flt_y"].to_numpy()
+    )
+    res_all = np.hypot(px - tie_df["ref_x"].to_numpy(), py - tie_df["ref_y"].to_numpy())
+    # No excluded point is within the cut of the final model.
+    assert int(np.count_nonzero(res_all <= cut)) == diag["n_inliers"]
+    np.testing.assert_allclose(np.sort(res_all[res_all <= cut]), np.sort(kept))
+
+
 # ---------------------------------------------------------------------------
 # find_image_offset: offsets in the floating image's pixels and CRS
 # ---------------------------------------------------------------------------
