@@ -83,6 +83,82 @@ Chips
 
 .. autofunction:: rsgispy.ml.chips.chips_from_polygons
 
+.. autofunction:: rsgispy.ml.chips.chips_from_class_sample
+
+Inputs
+------
+
+.. autofunction:: rsgispy.ml.chips.assign_input_sources
+
+.. autofunction:: rsgispy.ml.chips.extract_input_chips
+
+Labels
+------
+
+.. autofunction:: rsgispy.ml.chips.extract_auto_labels
+
+.. autofunction:: rsgispy.ml.chips.import_labels
+
+.. autofunction:: rsgispy.ml.chips.derive_chip_targets
+
+Parallel and HPC runs
+---------------------
+
+Functions that work chip by chip take ``chip_ids``, ``n_jobs`` and
+``write_index``. With ``n_jobs`` > 1, worker processes read and write the chip
+files and the calling process writes the index, so the result does not depend
+on ``n_jobs``. On a cluster, split the chips into batches (e.g. 500 chips per
+job) and run each job with ``write_index=False``: it writes its chip files and
+returns the index records, which the job saves with
+:func:`~rsgispy.ml.chips.write_chip_records`. A final job writes them all into
+the index in one transaction with
+:func:`~rsgispy.ml.chips.collect_chip_records`.
+
+.. code:: python
+
+    from rsgispy.ml.chips import (collect_chip_records, extract_input_chips,
+                                  select_chips, write_chip_records)
+
+    ids = list(select_chips("my_chips")["chip_id"])
+    batch = ids[job_id * 500:(job_id + 1) * 500]
+    recs = extract_input_chips("my_chips", "s2", chip_ids=batch, write_index=False)
+    write_chip_records(recs, f"records/s2_{job_id:04d}.json")
+
+    # the final job
+    collect_chip_records("my_chips", "records/*.json")
+
+.. autofunction:: rsgispy.ml.chips.write_chip_records
+
+.. autofunction:: rsgispy.ml.chips.collect_chip_records
+
+Selecting and reading
+---------------------
+
+.. autofunction:: rsgispy.ml.chips.select_chips
+
+.. autofunction:: rsgispy.ml.chips.select_labels
+
+.. autofunction:: rsgispy.ml.chips.select_samples
+
+.. autofunction:: rsgispy.ml.chips.read_chip
+
+.. autofunction:: rsgispy.ml.chips.read_sample
+
+Pairing acquisitions with labels
+--------------------------------
+
+.. automodule:: rsgispy.ml.chips.pairing
+   :members:
+
+Content hashes
+--------------
+
+.. autofunction:: rsgispy.ml.chips.array_sha256
+
+.. autofunction:: rsgispy.ml.chips.value_sha256
+
+.. autofunction:: rsgispy.ml.chips.file_sha256
+
 Checks
 ------
 

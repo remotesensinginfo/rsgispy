@@ -15,6 +15,7 @@ import rsgispy
 from rsgispy.ml.chips import _gpkg, _schema
 from rsgispy.ml.chips.dataset import ChipDataset, PathLike, as_dataset
 from rsgispy.ml.chips.grid import check_native_crs, is_on_grid, make_chip_id
+from rsgispy.ml.chips.pairing import pair_labels, variant_ranges
 from rsgispy.ml.chips.spec import parse_version
 
 __all__ = ["validate_chip_dataset", "repair_chip_index", "CHECKS"]
@@ -37,6 +38,7 @@ CHECKS: Dict[str, Tuple[str, str]] = {
     "active": ("error", "active is not 0 or 1."),
     "input_ref": ("error", "A chip_inputs row refers to an unknown chip, input or step."),
     "acq_period": ("error", "An acquisition period is not valid (bad date, or end before start)."),
+    "variant_steps": ("warning", "A variant of an input with several steps lacks some steps."),
     "label_ref": ("error", "A label refers to an unknown chip."),
     "label_id": ("error", "A label id is not <chip_id>_<k> or not unique."),
     "label_period": ("error", "A validity period is missing, reversed, malformed or overlapping."),
@@ -45,6 +47,8 @@ CHECKS: Dict[str, Tuple[str, str]] = {
     "auto_source": ("error", "An auto source is not defined for the target."),
     "edit_ref": ("error", "A label edit refers to an unknown target or label, or has no value."),
     "file_missing": ("error", "A referenced file does not exist."),
+    "temporal_mismatch": ("warning", "A label of an active chip has acquisitions of a required "
+                          "input, but none in its validity period."),
 }
 """Check name to (level, description). Later phases add review and content checks."""
 
@@ -208,7 +212,8 @@ def _valid_date(val: Any) -> bool:
     return True
 
 
-def _check_inputs(con, ds: ChipDataset, chip_ids: set, issues: _Issues, check_files: bool) -> None:
+def _check_inputs(con, ds: ChipDataset, chip_ids: set, issues: _Issues,
+                  check_files: bool) -> pd.DataFrame:
     layer = _schema.CHIP_INPUTS_TABLE
     df = _gpkg.read_table(con, layer)
     _required_nulls(df, layer, _schema.CHIP_INPUTS_COLUMNS, "chip_id", issues)
@@ -237,6 +242,15 @@ def _check_inputs(con, ds: ChipDataset, chip_ids: set, issues: _Issues, check_fi
                 checked_paths[path] = _path_exists(path)
             if not checked_paths[path]:
                 issues.add("file_missing", layer, item, f"'{row.path}' does not exist.")
+    for name, inp in ds.spec.inputs.items():
+        if inp.n_steps < 2:
+            continue
+        ranges = variant_ranges(df[df["input"] == name], inp.n_steps)
+        for row in ranges[~ranges["complete"]].itertuples(index=False):
+            issues.add("variant_steps", layer, f"{row.chip_id}/{name}/{row.variant}",
+                       f"Variant {row.variant} of input '{name}' lacks some of its "
+                       f"{inp.n_steps} steps.")
+    return df
 
 
 def _path_exists(path: Optional[str]) -> bool:
@@ -321,11 +335,63 @@ def _check_edits(con, ds: ChipDataset, targets: Dict[str, pd.DataFrame], issues:
                            level="warning")
 
 
+def _temporal_mismatches(ds: ChipDataset, inputs: pd.DataFrame, active: set,
+                         targets: Dict[str, pd.DataFrame]) -> Dict[str, List[str]]:
+    """Target to the labels of active chips with no matching acquisition of a required input."""
+    out: Dict[str, List[str]] = {}
+    req = ds.spec.required_inputs
+    if not req:
+        return out
+    ranges = {name: variant_ranges(inputs[inputs["input"] == name], ds.spec.inputs[name].n_steps)
+              for name in req}
+    for name, df in targets.items():
+        labels = df[df["chip_id"].isin(active)]
+        labels = labels[labels["valid_start"].map(_valid_date) & labels["valid_end"].map(_valid_date)]
+        labels = labels[labels["valid_end"] >= labels["valid_start"]]
+        flagged: set = set()
+        for inp in req:
+            # only chips that have acquisitions of the input: a chip with none
+            # has no imagery yet, which is not a mismatch of dates
+            have = set(ranges[inp].loc[ranges[inp]["complete"], "chip_id"])
+            cands = labels[labels["chip_id"].isin(have)]
+            if cands.empty:
+                continue
+            pairs = pair_labels(cands[["label_id", "chip_id", "valid_start", "valid_end"]],
+                                ranges, [inp], variants="nearest",
+                                max_time_gap=ds.spec.targets[name].max_time_gap)
+            flagged |= set(cands["label_id"]) - set(pairs["label_id"])
+        out[name] = sorted(flagged)
+    return out
+
+
+def _write_flags(ds: ChipDataset, flagged: Dict[str, List[str]], flag: str) -> None:
+    """Add ``flag`` to the qa_flags of the flagged labels and remove it from the others."""
+    with _gpkg.open_index(ds.index_path) as con, _gpkg.transaction(con):
+        for name, label_ids in flagged.items():
+            layer = _schema.target_layer(name)
+            rows = _gpkg.read_table(con, layer, columns=["label_id", "qa_flags"], geometry=False)
+            bad = set(label_ids)
+            updates = []
+            for row in rows.itertuples(index=False):
+                flags = [] if _isnull(row.qa_flags) else [
+                    f.strip() for f in str(row.qa_flags).split(",") if f.strip()]
+                has = flag in flags
+                if row.label_id in bad and not has:
+                    flags.append(flag)
+                elif row.label_id not in bad and has:
+                    flags = [f for f in flags if f != flag]
+                else:
+                    continue
+                updates.append({"label_id": row.label_id, "qa_flags": ",".join(flags) or None})
+            _gpkg.update_rows(con, layer, "label_id", updates)
+
+
 def validate_chip_dataset(
     ds: Union[ChipDataset, PathLike],
     *,
     check_files: bool = True,
     check_content: bool = False,
+    update_flags: bool = False,
 ) -> pd.DataFrame:
     """
     Check a chip dataset against the format specification
@@ -341,6 +407,9 @@ def validate_chip_dataset(
     :param check_files: Check that referenced files exist (Default = ``True``).
     :param check_content: Also read label files to check content rules
                           (Default = ``False``).
+    :param update_flags: Write the ``temporal_mismatch`` QA flag into the
+                         ``qa_flags`` of the labels found, and remove it from
+                         the others (Default = ``False``).
     :return: A DataFrame with the columns ``level`` (``error`` or
              ``warning``), ``check``, ``layer``, ``item`` and ``message``.
 
@@ -360,11 +429,24 @@ def validate_chip_dataset(
         if present.get(_schema.CHIPS_LAYER):
             chips = _check_chips(con, ds, issues)
             chip_ids = set(chips["chip_id"].dropna())
+        inputs = None
         if present.get(_schema.CHIP_INPUTS_TABLE):
-            _check_inputs(con, ds, chip_ids, issues, check_files)
+            inputs = _check_inputs(con, ds, chip_ids, issues, check_files)
         targets = _check_targets(con, ds, present, chip_ids, issues, check_files)
         if present.get(_schema.LABEL_EDITS_LAYER):
             _check_edits(con, ds, targets, issues)
+    flagged: Dict[str, List[str]] = {}
+    if inputs is not None and present.get(_schema.CHIPS_LAYER):
+        active = set(chips.loc[chips["active"] == 1, "chip_id"])
+        flagged = _temporal_mismatches(ds, inputs, active, targets)
+        for name, label_ids in flagged.items():
+            for label_id in label_ids:
+                issues.add("temporal_mismatch", _schema.target_layer(name), label_id,
+                           f"Label '{label_id}' has no matching acquisition of the required "
+                           f"input(s) {', '.join(ds.spec.required_inputs)}.")
+    if update_flags:
+        ds.require_writable()
+        _write_flags(ds, flagged, "temporal_mismatch")
     return issues.frame()
 
 

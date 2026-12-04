@@ -3,6 +3,7 @@ Adding chips to a dataset: from a table of native boxes, by tiling areas of
 interest, around points, or over polygons.
 """
 
+import os
 import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -33,6 +34,7 @@ __all__ = [
     "chips_from_aoi",
     "chips_from_points",
     "chips_from_polygons",
+    "chips_from_class_sample",
 ]
 
 _BOX_COLS = ("proj_xmin", "proj_ymin", "proj_xmax", "proj_ymax")
@@ -517,3 +519,111 @@ def chips_from_polygons(
         warnings.filterwarnings("ignore", message=".*duplicate chip.*")
         return add_chips(ds, pd.DataFrame(rows))
 
+
+
+def chips_from_class_sample(
+    ds: Union[ChipDataset, PathLike],
+    class_img: str,
+    n_smpls: int,
+    *,
+    classes: Optional[Sequence[int]] = None,
+    alloc: str = "equal",
+    img_band: int = 1,
+    no_data_val: Optional[float] = None,
+    crs: Union[str, int] = "utm",
+    rnd_seed: Optional[int] = None,
+) -> int:
+    """
+    Add chips centred on a stratified random sample of the pixels of a class
+    image (e.g. an existing land cover map), so rare classes are well
+    represented. Each chip records its ``stratum`` (the class value of its
+    centre pixel) and ``incl_prob``, the inclusion probability of that pixel
+    under the design (``n_h / N_h``: the samples over the pixels of the
+    class), which :func:`estimate_auto_label_accuracy` uses to weight
+    accuracy estimates. If ``dataset.json`` has no ``sampling``, it is set to
+    ``stratified_random`` with the image as ``strata_source``.
+
+    Points closer together than a chip can fall in the same chip; such chips
+    are added once (with a warning).
+
+    :param ds: The dataset (or its folder).
+    :param class_img: The class image.
+    :param n_smpls: Total number of samples.
+    :param classes: Only sample these class values (Default = every value
+                    that is not nodata).
+    :param alloc: ``"equal"`` (the same number per class) or
+                  ``"proportional"`` (in proportion to the class areas)
+                  (Default = ``"equal"``).
+    :param img_band: Band of the class image (Default = 1).
+    :param no_data_val: Nodata value (Default = the image's).
+    :param crs: ``"utm"`` (the zone of each point) or a projected CRS
+                (Default = ``"utm"``).
+    :param rnd_seed: Random seed.
+    :return: The number of chips added.
+
+    .. code:: python
+
+        from rsgispy.ml.chips import chips_from_class_sample
+
+        n = chips_from_class_sample("my_chips", "gmw_v4_2020_aoi.tif", 2000,
+                                    classes=[0, 1], rnd_seed=42)
+    """
+    # pylint: disable=too-many-arguments,too-many-locals,import-outside-toplevel
+    import rasterio.transform
+
+    from rsgispy.classification.classrefpts import _compute_stratified_allocations
+    from rsgispy.imageprocess import read_raster_band
+    from rsgispy.ml.chips.spec import SamplingSpec
+    from rsgispy.tools._ml_data import resolve_rng
+
+    ds = as_dataset(ds)
+    ds.require_writable()
+    if alloc not in ("equal", "proportional"):
+        raise rsgispy.RSGISPyException(f"alloc must be 'equal' or 'proportional', not {alloc!r}.")
+    if int(n_smpls) < 1:
+        raise rsgispy.RSGISPyException("n_smpls must be at least 1.")
+    data, img_crs, img_trans, valid = read_raster_band(class_img, img_band, no_data_val)
+    if img_crs is None:
+        raise rsgispy.RSGISPyException(f"'{class_img}' has no CRS.")
+    if classes is not None:
+        valid &= np.isin(data, list(classes))
+    rows, cols = np.nonzero(valid)
+    if rows.size == 0:
+        raise rsgispy.RSGISPyException(f"'{class_img}' has no pixels of the classes to sample.")
+    vals = data[rows, cols]
+    cls_vals, cls_counts = np.unique(vals, return_counts=True)
+    _, n_per_cls, _ = _compute_stratified_allocations(cls_vals, cls_counts, int(n_smpls),
+                                                      alloc == "equal", None)
+    rng = resolve_rng(rnd_seed)
+    pick_rows, pick_cols, pick_vals, probs = [], [], [], []
+    for cls_val, cls_count in zip(cls_vals, cls_counts, strict=True):
+        n_pick = int(n_per_cls[cls_val])
+        if n_pick <= 0:
+            continue
+        idx = rng.choice(np.flatnonzero(vals == cls_val), size=n_pick, replace=False)
+        pick_rows.append(rows[idx])
+        pick_cols.append(cols[idx])
+        pick_vals.append(vals[idx])
+        probs.append(np.full(n_pick, n_pick / float(cls_count)))
+    p_rows = np.concatenate(pick_rows)
+    p_cols = np.concatenate(pick_cols)
+    p_vals = np.concatenate(pick_vals)
+    p_prob = np.concatenate(probs)
+    xs, ys = rasterio.transform.xy(img_trans, p_rows, p_cols, offset="center")
+    to_ll = pyproj.Transformer.from_crs(img_crs, "EPSG:4326", always_xy=True)
+    lons, lats = to_ll.transform(np.asarray(xs), np.asarray(ys))
+    out_rows: List[Dict[str, Any]] = []
+    for lon, lat, val, prob in zip(lons, lats, p_vals, p_prob, strict=True):
+        code = native_crs_for_lonlat(crs, float(lon), float(lat))
+        trans = pyproj.Transformer.from_crs("EPSG:4326", code, always_xy=True)
+        x, y = trans.transform(float(lon), float(lat))
+        bx = box_for_centre(x, y, ds.spec.grid)
+        row = _rows_for_boxes(code, np.asarray([bx]), {"stratum": str(int(val)),
+                                                        "incl_prob": float(prob)})[0]
+        out_rows.append(row)
+    n_added = add_chips(ds, pd.DataFrame(out_rows))
+    if ds.spec.sampling is None:
+        ds.spec = ds.spec.replace(sampling=SamplingSpec(
+            "stratified_random", strata_source=os.path.basename(os.fspath(class_img))))
+        ds.save_spec()
+    return n_added
