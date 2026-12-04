@@ -43,6 +43,39 @@ Added
   * :func:`~rsgispy.ml.chips.validate_chip_dataset` checks a dataset against
     the specification and :func:`~rsgispy.ml.chips.repair_chip_index`
     re-creates indexes and triggers dropped by tools that rewrite layers.
+    It flags labels with imagery but none in their validity period
+    (``temporal_mismatch``), and can write that flag into the labels.
+  * :func:`~rsgispy.ml.chips.assign_input_sources` attaches mosaics, scenes
+    (matched by footprint) or per-chip sources to chips, each acquisition as
+    a dated *variant*; :func:`~rsgispy.ml.chips.extract_input_chips` reads
+    each chip's box, warping sources that are not on the chip's grid, and
+    records ``valid_frac``, ``cloud_frac`` (from a quality band) and a content
+    hash. Chips can stay virtual or be written as chip GeoTIFFs; both read
+    back to the same arrays. Inputs can have their own pixel size (e.g. 10 m
+    and 20 m bands).
+  * :func:`~rsgispy.ml.chips.extract_auto_labels` extracts labels from
+    existing products (with class mapping, colour tables and label
+    statistics; the validity period comes from the product),
+    :func:`~rsgispy.ml.chips.import_labels` adds labels made elsewhere and
+    :func:`~rsgispy.ml.chips.derive_chip_targets` computes chip-level targets
+    (majority, presence, class fractions, mean, median) from pixel targets.
+    :func:`~rsgispy.ml.chips.chips_from_class_sample` places chips on a
+    stratified random sample of a class image, recording strata and
+    inclusion probabilities.
+  * Per-chip work runs in parallel (``n_jobs``) or as HPC batch jobs:
+    ``write_index=False`` returns index records that
+    :func:`~rsgispy.ml.chips.write_chip_records` saves and
+    :func:`~rsgispy.ml.chips.collect_chip_records` writes in one transaction,
+    giving the same index as a serial run.
+  * :func:`~rsgispy.ml.chips.select_chips`,
+    :func:`~rsgispy.ml.chips.select_labels` and
+    :func:`~rsgispy.ml.chips.select_samples` select places, labels and
+    training samples; samples pair each label with acquisitions inside its
+    validity period (widened by ``max_time_gap``), choosing variants with the
+    ``all``, ``random`` or ``nearest`` policy
+    (:mod:`rsgispy.ml.chips.pairing`). :func:`~rsgispy.ml.chips.read_chip`
+    and :func:`~rsgispy.ml.chips.read_sample` read them as arrays with valid
+    masks and metadata.
 
 0.6.0
 -----

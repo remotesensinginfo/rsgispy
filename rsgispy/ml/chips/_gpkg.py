@@ -12,7 +12,7 @@ import contextlib
 import os
 import sqlite3
 import struct
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -432,26 +432,30 @@ def insert_rows(
 def update_rows(
     con: sqlite3.Connection,
     table: str,
-    key_col: str,
+    key_col: Union[str, Sequence[str]],
     records: Sequence[Mapping[str, Any]],
 ) -> int:
     """
     Update rows in place (inside the caller's transaction). Each record holds
-    the key column and the columns to set.
+    the key column(s) and the columns to set.
 
+    :param key_col: The key column, or several columns that together
+                    identify a row.
     :return: Number of rows changed.
     """
+    keys = [key_col] if isinstance(key_col, str) else list(key_col)
+    where = " AND ".join(f"{_schema.quote_ident(k)} = ?" for k in keys)
     n_changed = 0
     for rec in records:
-        cols = [col for col in rec if col != key_col]
+        cols = [col for col in rec if col not in keys]
         if not cols:
             continue
         sql = (
             f"UPDATE {_schema.quote_ident(table)} SET "
             + ", ".join(f"{_schema.quote_ident(c)} = ?" for c in cols)
-            + f" WHERE {_schema.quote_ident(key_col)} = ?"
+            + f" WHERE {where}"
         )
-        cur = con.execute(sql, [_py_value(rec[c]) for c in cols] + [_py_value(rec[key_col])])
+        cur = con.execute(sql, [_py_value(rec[c]) for c in cols] + [_py_value(rec[k]) for k in keys])
         n_changed += cur.rowcount
     return n_changed
 

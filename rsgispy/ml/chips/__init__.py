@@ -19,14 +19,26 @@ The format is specified in :doc:`/formats/chip_dataset`.
   :func:`add_input`, :func:`add_target`, :func:`target_spec_from_class_img`
   and the :class:`ChipDataset` handle.
 * Chips: :func:`add_chips`, :func:`chips_from_aoi`,
-  :func:`chips_from_points` and :func:`chips_from_polygons`.
+  :func:`chips_from_points`, :func:`chips_from_polygons` and
+  :func:`chips_from_class_sample`.
+* Inputs and labels: :func:`assign_input_sources`,
+  :func:`extract_input_chips`, :func:`extract_auto_labels`,
+  :func:`import_labels`, :func:`derive_chip_targets`, and for parallel and
+  HPC runs :func:`write_chip_records` and :func:`collect_chip_records`.
+* Selecting and reading: :func:`select_chips`, :func:`select_labels`,
+  :func:`select_samples`, :func:`read_chip` and :func:`read_sample`; the
+  pairing rules are in :mod:`rsgispy.ml.chips.pairing`.
+* Content hashes: :func:`array_sha256`, :func:`value_sha256` and
+  :func:`file_sha256`.
 * Checks: :func:`validate_chip_dataset` and :func:`repair_chip_index`.
 """
 
+from rsgispy.ml.chips._hash import array_sha256, file_sha256, value_sha256
 from rsgispy.ml.chips._schema import SCHEMA_VERSION, dataset_json_schema
 from rsgispy.ml.chips.create import (
     add_chips,
     chips_from_aoi,
+    chips_from_class_sample,
     chips_from_points,
     chips_from_polygons,
 )
@@ -52,6 +64,22 @@ from rsgispy.ml.chips.spec import (
     TargetSpec,
     read_dataset_spec,
     write_dataset_spec,
+)
+from rsgispy.ml.chips.extract import (
+    assign_input_sources,
+    collect_chip_records,
+    extract_auto_labels,
+    extract_input_chips,
+    import_labels,
+    write_chip_records,
+)
+from rsgispy.ml.chips.labels import derive_chip_targets
+from rsgispy.ml.chips.reader import (
+    read_chip,
+    read_sample,
+    select_chips,
+    select_labels,
+    select_samples,
 )
 from rsgispy.ml.chips.validate import repair_chip_index, validate_chip_dataset
 
@@ -81,6 +109,22 @@ __all__ = [
     "chips_from_aoi",
     "chips_from_points",
     "chips_from_polygons",
+    "chips_from_class_sample",
+    "assign_input_sources",
+    "extract_input_chips",
+    "extract_auto_labels",
+    "import_labels",
+    "derive_chip_targets",
+    "write_chip_records",
+    "collect_chip_records",
+    "select_chips",
+    "select_labels",
+    "select_samples",
+    "read_chip",
+    "read_sample",
+    "array_sha256",
+    "value_sha256",
+    "file_sha256",
     "validate_chip_dataset",
     "repair_chip_index",
 ]

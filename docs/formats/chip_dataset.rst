@@ -711,6 +711,15 @@ Each automated label source (``auto_sources``):
   values written as strings; ``"*"`` maps every value not listed; a ``null``
   value maps to the target's nodata. Without a ``class_map`` values are
   copied unchanged.
+* A ``class_map`` is applied to the raw source values, including the
+  source's nodata value, which is also the value of pixels outside the source
+  (0 if the source has no nodata value). So ``{"1": 1, "*": 0}`` turns a
+  mangrove map whose non-mangrove pixels are nodata into a two-class label.
+  Without a ``class_map``, the source's nodata pixels and the pixels outside
+  the source become the target's nodata.
+* A chip-level target with an auto source gets the majority class (chip
+  classification), the classes present (multi-label) or the mean (regression)
+  of the valid pixels of the mapped source.
 
 A chip-level target computed from a pixel target (``derived_from``):
 
@@ -1072,7 +1081,7 @@ them. Readers must ignore columns they do not know.
      - REAL
      - no
      -
-     - Fraction of pixels valid in all required inputs.
+     - Valid fraction of the chip: the lowest, over the required inputs, of the best variant's ``valid_frac``.
    * - ``qa_flags``
      - TEXT
      - no
@@ -1175,24 +1184,69 @@ edges for large chips), for display and spatial queries.
      - REAL
      - no
      -
-     - Fraction of valid pixels.
+     - Share of the chip's pixels that are valid.
    * - ``cloud_frac``
      - REAL
      - no
      -
-     - Fraction of cloud pixels (from the input's mask).
+     - Share of the chip's pixels whose quality value is a ``cloud_values`` value.
    * - ``data_sha256``
      - TEXT
      - no
      -
-     - Content hash of the extracted array.
+     - Array hash of the data bands as read (without the quality band).
 
 * The combination (``chip_id``, ``input``, ``step``, ``variant``) is unique.
 * ``path`` is the raster a reader uses: the chip file once extracted, and
   otherwise the same as ``source_path`` (a virtual chip).
 * For an input with several time steps, one variant is a complete set of
   steps; the variant's acquisition range runs from the earliest step start to
-  the latest step end.
+  the latest step end. A variant that lacks a step is not used.
+
+Reading a raster reference
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Every raster reference (``path`` in ``chip_inputs``, ``label_path`` and
+``auto_label_path`` in a target layer, and an auto source's ``uri``) is read
+the same way:
+
+* The chip's box is read in the chip's native CRS at the pixel size of the
+  input or target (its ``res``, default ``grid.res``). The box must be a whole
+  number of those pixels.
+* When the raster is on the chip's grid (the same CRS and pixel size, and
+  corners a whole number of pixels apart) the box is read as a window, so the
+  values are copied unchanged. Otherwise the box is warped onto the chip's
+  grid with the input's or target's ``resampling``; ``resampled`` records
+  which happened when an input chip was extracted.
+* The raster's nodata pixels, and pixels outside the raster, get the nodata
+  value of the input or target (its ``nodata``, else the raster's). Values
+  are then converted to ``dtype``, if it is given.
+* An input's source raster has exactly the input's ``bands``, in order (a
+  VRT can select and order the bands of a product). An auto source is read
+  from its ``band``; a pixel regression target with several outputs reads
+  ``n_outputs`` bands from ``band``.
+
+A materialised chip is written from the array read from its source, so
+readers get exactly the same values from the chip file as from the source.
+
+Valid pixels of an input chip
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A pixel of an input chip is valid when none of the data bands is nodata (the
+band's ``nodata``, else the input's, else the raster's) or NaN and, if the
+input has a quality band, its quality value is not one of
+``invalid_values``.
+
+* ``valid_frac`` is the share of the chip's pixels that are valid.
+* ``cloud_frac`` is the share of the chip's pixels whose quality value is one
+  of ``cloud_values``; it is NULL when the input has no ``cloud_values``.
+* ``data_sha256`` is the array hash (:doc:`index`) of the data bands as read,
+  without the quality band: shape ``(bands, height, width)``, in the stored
+  data type.
+* ``chips.valid_frac`` is computed from these: for each required input, the
+  best complete variant (a variant with several steps counts its worst step);
+  the chip's value is the lowest over the required inputs. It is NULL while a
+  required input has no variant with a known ``valid_frac``.
 
 ``target_<name>``
 ~~~~~~~~~~~~~~~~~
@@ -1681,7 +1735,11 @@ Readers choose variants with one of these policies:
   the label's period.
 
 The other inputs always use their matching variant whose middle is closest in
-time to the first input's. Ties go to the lower variant number.
+time to the first input's. Ties go to the lower variant number. Only complete
+variants are used.
+
+A sample is identified by its **sample key**, ``<label_id>_v<variant>``, where
+``variant`` is the first input's variant (e.g. ``32750_40256_901248_1_v2``).
 
 Example
 ~~~~~~~
@@ -1888,6 +1946,9 @@ is valid when there are no errors; warnings point to likely problems.
    * - ``acq_period``
      - error
      - An acquisition period is not valid (bad date, or end before start).
+   * - ``variant_steps``
+     - warning
+     - A variant of an input with several steps lacks some steps.
    * - ``label_ref``
      - error
      - A label refers to an unknown chip.
@@ -1912,6 +1973,9 @@ is valid when there are no errors; warnings point to likely problems.
    * - ``file_missing``
      - error
      - A referenced file does not exist.
+   * - ``temporal_mismatch``
+     - warning
+     - A label of an active chip has acquisitions of a required input, but none in its validity period.
 
 Versioning and compatibility
 ----------------------------

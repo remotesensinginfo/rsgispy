@@ -161,7 +161,8 @@ CHIPS_COLUMNS: Tuple[Column, ...] = (
     _c("stratum", "TEXT", False, "Sampling stratum."),
     _c("incl_prob", "REAL", False, "Inclusion probability under the sampling design."),
     _c("region", "TEXT", False, "Reporting unit, such as a country or ecoregion."),
-    _c("valid_frac", "REAL", False, "Fraction of pixels valid in all required inputs."),
+    _c("valid_frac", "REAL", False, "Valid fraction of the chip: the lowest, over the required "
+       "inputs, of the best variant's ``valid_frac``."),
     _c("qa_flags", "TEXT", False, "Comma-separated QA flags."),
     _c("active", "INTEGER", True, "1 = in use; 0 excludes the chip from every target.", 1),
     _c("exclude_reason", "TEXT", False, "Why the chip is inactive."),
@@ -181,9 +182,10 @@ CHIP_INPUTS_COLUMNS: Tuple[Column, ...] = (
     _c("source_id", "TEXT", False, "Scene or STAC item id(s)."),
     _c("source_version", "TEXT", False, "Processing baseline or collection version."),
     _c("resampled", "INTEGER", False, "1 if the data were warped onto the chip grid."),
-    _c("valid_frac", "REAL", False, "Fraction of valid pixels."),
-    _c("cloud_frac", "REAL", False, "Fraction of cloud pixels (from the input's mask)."),
-    _c("data_sha256", "TEXT", False, "Content hash of the extracted array."),
+    _c("valid_frac", "REAL", False, "Share of the chip's pixels that are valid."),
+    _c("cloud_frac", "REAL", False, "Share of the chip's pixels whose quality value is a "
+       "``cloud_values`` value."),
+    _c("data_sha256", "TEXT", False, "Array hash of the data bands as read (without the quality band)."),
 )
 
 TARGET_COMMON_COLUMNS: Tuple[Column, ...] = (
@@ -262,6 +264,16 @@ REVIEW_LOG_FID = "log_id"
 def target_layer(name: str) -> str:
     """Return the layer name of a target: ``target_<name>``."""
     return f"{TARGET_PREFIX}{name}"
+
+
+def input_chip_relpath(input_name: str, chip_id: str, step: int, variant: int) -> str:
+    """Path of an extracted input chip: ``inputs/<input>/<chip_id>_s<step>_v<variant>.tif``."""
+    return f"inputs/{input_name}/{chip_id}_s{int(step)}_v{int(variant)}.tif"
+
+
+def label_relpath(target: str, label_id: str, *, final: bool = False) -> str:
+    """Path of a label chip: ``labels/<target>/auto/<label_id>.tif`` (or ``final/``)."""
+    return f"labels/{target}/{'final' if final else 'auto'}/{label_id}.tif"
 
 
 def target_columns(task: str) -> Tuple[Column, ...]:
