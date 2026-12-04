@@ -62,7 +62,7 @@ Covers `rsgispy.imagecalibration.*`, `rsgispy.imageregistration.*`, `rsgispy.cha
   - `fit_geometric_model(src_x, src_y, dst_x, dst_y, model='affine') -> Dict[str, Any]`
   - `evaluate_geometric_model(model_dict, src_x, src_y) -> (x_pred, y_pred)`
 - **`warping`**:
-  - `gcp_to_gdal(input_img, output_img, in_gcp_file, gcp_epsg=None, *, gcp_crs=None, ...)`
+  - `gcp_to_gdal(input_img, output_img, in_gcp_file, gcp_epsg=None, *, gcp_crs=None, ref_img=None, ...)` (any tie-point layout: `flt_pxl_*` derived from `flt_x/flt_y` (GCP CRS) or RSGISLib `shift_pxl_*`; image-to-image `ref_pxl_*` need `ref_img`; GCP CRS: `gcp_crs` > `gcp_epsg` > `ref_img` CRS > `input_img` CRS)
   - `add_vec_pts_as_gcps_to_img(input_img, output_img, vec_file, vec_lyr=None, gcp_x_col='x_match', gcp_y_col='y_match', gcp_z_col=None, gcp_epsg=None, *, ...)`
   - `warp_with_gcps(in_ref_img, in_process_img, output_img, interp_method=1, use_tps=False, use_poly=True, poly_order=3, use_multi_threaded=True, refine_gcps=None, *, ...)`
   - `warp_with_tie_points(in_ref_img, in_float_img, output_img, tie_points, interp_method=1, transform_type='affine', poly_order=1, use_tps=False, match_ref_grid=True, refine_gcps=None, use_multi_threaded=True, *, ...) -> Dict[str, Any]`

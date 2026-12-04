@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyproj
 import rasterio
 from rasterio.control import GroundControlPoint
 from rasterio.transform import Affine
@@ -441,11 +442,112 @@ def write_tie_points_file(
                 )
 
 
+def _crs_transformer(src_crs: Any, dst_crs: Any) -> Optional[pyproj.Transformer]:
+    """
+    Return an ``always_xy`` transformer from ``src_crs`` to ``dst_crs``, or
+    ``None`` when either is unknown or they are the same CRS.
+    """
+    if src_crs is None or dst_crs is None:
+        return None
+    src = pyproj.CRS.from_user_input(src_crs)
+    dst = pyproj.CRS.from_user_input(dst_crs)
+    if src == dst:
+        return None
+    return pyproj.Transformer.from_crs(src, dst, always_xy=True)
+
+
+def _has_cols(tie_df: pd.DataFrame, *cols: str) -> bool:
+    return set(cols).issubset(tie_df.columns)
+
+
+def _xy(tie_df: pd.DataFrame, x_col: str, y_col: str) -> Tuple[np.ndarray, np.ndarray]:
+    return (
+        tie_df[x_col].to_numpy(dtype=np.float64),
+        tie_df[y_col].to_numpy(dtype=np.float64),
+    )
+
+
+def complete_tie_point_coords(
+    tie_df: pd.DataFrame,
+    flt_transform: Affine,
+    flt_crs: Any = None,
+    map_crs: Any = None,
+    ref_transform: Optional[Affine] = None,
+    ref_crs: Any = None,
+) -> pd.DataFrame:
+    """
+    Fill in the coordinate columns a tie-point table is missing (in place).
+
+    ``ref_x/ref_y`` and ``flt_x/flt_y`` are map coordinates in ``map_crs`` (the
+    reference or GCP CRS); ``flt_pxl_x/flt_pxl_y`` are 0-based pixel/line
+    coordinates in the floating image (``flt_transform``, ``flt_crs``). Map
+    coordinates are transformed between ``map_crs`` and ``flt_crs`` when they
+    differ. In order:
+
+    * ``ref_x/ref_y`` from ``ref_pxl_x/ref_pxl_y`` with ``ref_transform``
+      (in ``ref_crs``, default ``map_crs``);
+    * ``flt_pxl_x/flt_pxl_y`` from ``flt_x/flt_y``;
+    * ``flt_pxl_x/flt_pxl_y`` from RSGISLib pixel shifts
+      (``shift_pxl_x/shift_pxl_y``): the floating-image pixel of
+      ``(ref_x, ref_y)`` minus the shift;
+    * ``flt_x/flt_y`` from ``flt_pxl_x/flt_pxl_y``.
+
+    :return: ``tie_df``, with the derived columns added.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    if ref_crs is None:
+        ref_crs = map_crs
+    if (
+        ref_transform is not None
+        and not _has_cols(tie_df, "ref_x", "ref_y")
+        and _has_cols(tie_df, "ref_pxl_x", "ref_pxl_y")
+    ):
+        rx, ry = ref_transform @ _xy(tie_df, "ref_pxl_x", "ref_pxl_y")
+        to_map = _crs_transformer(ref_crs, map_crs)
+        if to_map is not None:
+            rx, ry = to_map.transform(rx, ry)
+        tie_df["ref_x"] = np.asarray(rx, dtype=np.float64)
+        tie_df["ref_y"] = np.asarray(ry, dtype=np.float64)
+
+    to_flt = _crs_transformer(map_crs, flt_crs)
+    inv_flt = ~flt_transform
+    if not _has_cols(tie_df, "flt_pxl_x", "flt_pxl_y"):
+        if _has_cols(tie_df, "flt_x", "flt_y"):
+            fx, fy = _xy(tie_df, "flt_x", "flt_y")
+            if to_flt is not None:
+                fx, fy = to_flt.transform(fx, fy)
+            px, py = inv_flt @ (np.asarray(fx), np.asarray(fy))
+            tie_df["flt_pxl_x"] = np.asarray(px, dtype=np.float64)
+            tie_df["flt_pxl_y"] = np.asarray(py, dtype=np.float64)
+        elif _has_cols(tie_df, "shift_pxl_x", "shift_pxl_y", "ref_x", "ref_y"):
+            rx, ry = _xy(tie_df, "ref_x", "ref_y")
+            if to_flt is not None:
+                rx, ry = to_flt.transform(rx, ry)
+            px, py = inv_flt @ (np.asarray(rx), np.asarray(ry))
+            sx, sy = _xy(tie_df, "shift_pxl_x", "shift_pxl_y")
+            tie_df["flt_pxl_x"] = np.asarray(px, dtype=np.float64) - sx
+            tie_df["flt_pxl_y"] = np.asarray(py, dtype=np.float64) - sy
+
+    if not _has_cols(tie_df, "flt_x", "flt_y") and _has_cols(
+        tie_df, "flt_pxl_x", "flt_pxl_y"
+    ):
+        fx, fy = flt_transform @ _xy(tie_df, "flt_pxl_x", "flt_pxl_y")
+        if to_flt is not None:
+            fx, fy = _crs_transformer(flt_crs, map_crs).transform(fx, fy)
+        tie_df["flt_x"] = np.asarray(fx, dtype=np.float64)
+        tie_df["flt_y"] = np.asarray(fy, dtype=np.float64)
+    return tie_df
+
+
 def df_to_gcps(tie_df: pd.DataFrame) -> List[GroundControlPoint]:
     """Convert tie-point DataFrame rows into ``rasterio`` ``GroundControlPoint`` objects."""
-    if not {"ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"}.issubset(tie_df.columns):
+    required = ["ref_x", "ref_y", "flt_pxl_x", "flt_pxl_y"]
+    missing = [col for col in required if col not in tie_df.columns]
+    if missing:
         raise rsgispy.RSGISPyException(
-            "Tie-point table must contain 'ref_x', 'ref_y', 'flt_pxl_x', and 'flt_pxl_y'."
+            "Tie-point table must contain 'ref_x', 'ref_y', 'flt_pxl_x', and "
+            f"'flt_pxl_y' (missing: {', '.join(missing)}; columns: "
+            f"{', '.join(map(str, tie_df.columns))})."
         )
     gcps: List[GroundControlPoint] = []
     has_z = "ref_z" in tie_df.columns

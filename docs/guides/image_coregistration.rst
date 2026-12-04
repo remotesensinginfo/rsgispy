@@ -263,8 +263,9 @@ Choosing the parameters:
 
 The result is a pandas ``DataFrame`` with one row per tie point: the
 map coordinates in the reference (``ref_x``, ``ref_y``) and floating
-(``flt_x``, ``flt_y``) images, the same in pixel coordinates
-(``ref_pxl_x`` …), the offset ``dx_map``/``dy_map`` (reference minus floating,
+(``flt_x``, ``flt_y``) images, both in the reference CRS even when the
+floating image has another CRS, the same as 0-based pixel coordinates in each
+image (``ref_pxl_x`` …), the offset ``dx_map``/``dy_map`` (reference minus floating,
 in map units) and ``dx_pxl``/``dy_pxl`` (pixels), and the match score
 ``metric``. Pass ``out_gcp_file`` to write the tie points to a file instead
 (CSV, Parquet, a vector layer such as GeoPackage, or the ENVI / RSGISLib GCP
@@ -438,7 +439,10 @@ there.
 
 GCPs stored in a text file (for example from ENVI or RSGISLib) or a table
 can be attached with :func:`rsgispy.imageregistration.warping.gcp_to_gdal`
-instead. Text files are recognised by their header comment, both those rsgispy
+instead. It accepts every layout listed here and derives the floating-image
+pixel coordinates it needs from map coordinates or from RSGISLib's pixel
+shifts. Image-to-image points (an ENVI image-to-image file) also need the
+reference image, passed as ``ref_img``, to give them map coordinates. Text files are recognised by their header comment, both those rsgispy
 writes and those RSGISLib and ENVI write. The 1-based image coordinates in
 RSGISLib and ENVI files are converted to GDAL's 0-based pixel/line on reading.
 A file without a recognised header is read as image-to-map (``ref_x``,

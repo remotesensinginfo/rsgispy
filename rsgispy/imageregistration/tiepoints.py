@@ -272,7 +272,20 @@ def generate_tie_points(
     :param flt_no_data: Optional nodata override for ``in_float_img``.
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
     :return: Tie-point :class:`pandas.DataFrame` if ``out_gcp_file`` is
-             ``None``, otherwise ``None``.
+             ``None``, otherwise ``None``. Its columns:
+
+             * ``ref_x``, ``ref_y``: the tie point's map coordinates in the
+               reference image (reference CRS);
+             * ``flt_x``, ``flt_y``: the map coordinates of the matching
+               location in the floating image, also in the **reference** CRS
+               (when the CRSs differ, the floating image is matched on the
+               reference grid);
+             * ``ref_pxl_x``, ``ref_pxl_y`` and ``flt_pxl_x``, ``flt_pxl_y``:
+               the same points as 0-based (GDAL) pixel/line coordinates in the
+               reference and floating images;
+             * ``dx_map``, ``dy_map``: ``ref - flt`` in map units, and
+               ``dx_pxl``, ``dy_pxl``: the same in reference pixels;
+             * ``metric``: the match score.
 
     .. code:: python
 
