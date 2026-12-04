@@ -1303,3 +1303,187 @@ def test_apply_offset_in_place_full_rewrite(tmp_path, monkeypatch):
         assert src.dtypes == ("float32", "float32")
         assert src.transform.c == pytest.approx(orig_transform.c + 20.0)
     assert sorted(os.listdir(tmp_path)) == ["img.tif", "img_cog.tif"]
+
+
+def test_numpy_shift_search_temporaries_stay_small(monkeypatch):
+    """
+    P1: the NumPy shift search builds the combined mask once per shift and
+    works through the overlap a few rows at a time, so its temporary arrays
+    stay far smaller than the image (the search of the whole overlap at once
+    held several image-sized copies per shift).
+    """
+    import tracemalloc
+
+    import rsgispy.imageregistration._helpers as imreg_helpers
+    from rsgispy._numba import disable_numba
+
+    rng = np.random.default_rng(3)
+    ref = rng.normal(size=(1, 600, 600)).cumsum(2)
+    flt = np.roll(ref, 1, axis=2) + rng.normal(0.0, 0.01, ref.shape)
+    ref_v = np.ones((600, 600), dtype=bool)
+    ref_v[::7, ::5] = False
+    flt_v = np.ones((600, 600), dtype=bool)
+    monkeypatch.setattr(imreg_helpers, "_SHIFT_BLOCK_PXLS", 4096)
+    for metric_id in (rsgispy.METRIC_CORRELATION, rsgispy.METRIC_MUTUAL_INFO):
+        with disable_numba():
+            tracemalloc.start()
+            try:
+                surface, _ = imreg_helpers.search_shift_surface(
+                    ref, flt, ref_v, flt_v, metric_id, True, 1, 1
+                )
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        assert np.unravel_index(np.nanargmax(surface), surface.shape) == (1, 0)
+        assert peak < ref.nbytes / 2
+
+
+def test_numpy_template_search_temporaries_stay_small():
+    """
+    P2: without numba, the template surface of a patch without nodata is
+    computed one search row at a time, so the temporary arrays hold about
+    (2 * sa + 1) * win**2 values rather than (2 * sa + 1)**2 * win**2.
+    """
+    import tracemalloc
+
+    from rsgispy._numba import disable_numba
+
+    rng = np.random.default_rng(5)
+    win, sa = 48, 12
+    flt = rng.normal(size=(win + 2 * sa, win + 2 * sa)).cumsum(0).cumsum(1)
+    ref = flt[sa + 1:sa + 1 + win, sa - 2:sa - 2 + win].copy()
+    ref_m = np.ones(ref.shape, dtype=bool)
+    flt_m = np.ones(flt.shape, dtype=bool)
+    all_positions_bytes = (2 * sa + 1) ** 2 * win * win * 8
+    for metric_id in (
+        rsgispy.METRIC_EUCLIDEAN,
+        rsgispy.METRIC_SQDIFF,
+        rsgispy.METRIC_MANHATTAN,
+        rsgispy.METRIC_CORRELATION,
+    ):
+        with disable_numba():
+            tracemalloc.start()
+            try:
+                res = imreg_tp._match_template_patch(
+                    ref, flt, ref_m, flt_m, sa, metric_id,
+                    metric_id == rsgispy.METRIC_CORRELATION, 4, 32,
+                )
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        assert res is not None
+        assert abs(res[0] + 1.0) <= 0.25 and abs(res[1] - 2.0) <= 0.25
+        assert peak < all_positions_bytes / 4
+
+
+def _vrt_warp_inputs(tmp_path, flt_crs: str):
+    """
+    A reference image and a two-band floating image (with nodata) whose
+    geotransform is off by (+23 m, -17 m), with tie points between them; the
+    floating image can be stored in another CRS (``flt_crs``).
+    """
+    import pyproj
+
+    arr = _make_textured_array(60, 70, seed=21)
+    ref_img = _write_raster(str(tmp_path / "ref.tif"), arr)
+    flt_arr = np.stack([arr, 2.0 * arr + 5.0])
+    flt_arr[:, :6, :9] = -9999.0
+    to_flt = pyproj.Transformer.from_crs("EPSG:32630", flt_crs, always_xy=True)
+    to_ref = pyproj.Transformer.from_crs(flt_crs, "EPSG:32630", always_xy=True)
+    org_x, org_y = to_flt.transform(500000.0 + 23.0, 5200000.0 - 17.0)
+    flt_img = _write_raster(
+        str(tmp_path / "flt.tif"), flt_arr, origin_x=org_x, origin_y=org_y, crs=flt_crs
+    )
+    with rasterio.open(ref_img) as ref_src, rasterio.open(flt_img) as flt_src:
+        ref_transform = ref_src.transform
+        flt_transform = flt_src.transform
+    cols, rows = np.meshgrid(np.arange(4.5, 70, 9.0), np.arange(4.5, 60, 9.0))
+    cols, rows = cols.ravel(), rows.ravel()
+    ref_x, ref_y = ref_transform @ (cols, rows)
+    flt_x, flt_y = to_ref.transform(*(flt_transform @ (cols, rows)))
+    tie_df = pd.DataFrame(
+        {
+            "ref_x": ref_x + 0.3 * np.sin(cols),
+            "ref_y": ref_y + 0.3 * np.cos(rows),
+            "flt_x": flt_x,
+            "flt_y": flt_y,
+            "flt_pxl_x": cols,
+            "flt_pxl_y": rows,
+        }
+    )
+    return ref_img, flt_img, tie_df
+
+
+@pytest.mark.parametrize(
+    "transform_type,match_ref_grid,flt_crs",
+    [
+        (imreg.TRANSFORM_SHIFT, True, "EPSG:32630"),
+        (imreg.TRANSFORM_SIMILARITY, True, "EPSG:32630"),
+        (imreg.TRANSFORM_AFFINE, True, "EPSG:32630"),
+        (imreg.TRANSFORM_AFFINE, False, "EPSG:32630"),
+        (imreg.TRANSFORM_POLY2, True, "EPSG:32630"),
+        (imreg.TRANSFORM_TPS, True, "EPSG:32630"),
+        (imreg.TRANSFORM_TPS, False, "EPSG:32630"),
+        (imreg.TRANSFORM_AFFINE, True, "EPSG:32631"),
+        (imreg.TRANSFORM_AFFINE, False, "EPSG:32631"),
+    ],
+)
+def test_warp_with_tie_points_reads_float_image_through_vrt(
+    tmp_path, monkeypatch, transform_type, match_ref_grid, flt_crs
+):
+    """
+    E8: the shift warp onto the reference grid and the GCP warps read the
+    floating image through a VRT that carries the shifted geotransform or
+    the GCPs, write no copy of it, and give the same output as the warp of a
+    GeoTIFF copy (the code before E8).
+    """
+    ref_img, flt_img, tie_df = _vrt_warp_inputs(tmp_path, flt_crs)
+    kwargs = dict(
+        transform_type=transform_type,
+        match_ref_grid=match_ref_grid,
+        calc_stats=False,
+        use_pbar=False,
+    )
+    copy_img = str(tmp_path / "from_copy.tif")
+    with monkeypatch.context() as patch:
+        patch.setattr(imreg_warp, "_keeps_pixel_type", lambda *args: False)
+        imreg_warp.warp_with_tie_points(ref_img, flt_img, copy_img, tie_df, **kwargs)
+
+    def _no_copy(*args, **kw):
+        raise AssertionError("the floating image was copied")
+
+    monkeypatch.setattr(imreg_warp, "apply_offset_to_image", _no_copy)
+    monkeypatch.setattr(imreg_warp, "gcp_to_gdal", _no_copy)
+    vrt_img = str(tmp_path / "from_vrt.tif")
+    imreg_warp.warp_with_tie_points(ref_img, flt_img, vrt_img, tie_df, **kwargs)
+    with rasterio.open(copy_img) as copy_src, rasterio.open(vrt_img) as vrt_src:
+        assert vrt_src.crs == copy_src.crs
+        assert vrt_src.transform == copy_src.transform
+        assert vrt_src.nodatavals == copy_src.nodatavals
+        assert vrt_src.dtypes == copy_src.dtypes
+        copy_arr = copy_src.read()
+        np.testing.assert_array_equal(vrt_src.read(), copy_arr)
+    assert np.count_nonzero(copy_arr[0] != -9999.0) > copy_arr[0].size // 2
+
+
+def test_warp_with_tie_points_copies_when_pixel_type_changes(tmp_path, monkeypatch):
+    """
+    E8: a ``datatype`` that changes the pixel type still makes the GeoTIFF
+    copy, whose NumPy conversion before the warp a VRT cannot reproduce.
+    """
+    ref_img, flt_img, tie_df = _vrt_warp_inputs(tmp_path, "EPSG:32630")
+    datatypes = []
+    gcp_to_gdal = imreg_warp.gcp_to_gdal
+
+    def _spy(*args, **kw):
+        datatypes.append(kw.get("datatype"))
+        return gcp_to_gdal(*args, **kw)
+
+    monkeypatch.setattr(imreg_warp, "gcp_to_gdal", _spy)
+    for datatype in (rsgispy.TYPE_32FLOAT, rsgispy.TYPE_16INT):
+        imreg_warp.warp_with_tie_points(
+            ref_img, flt_img, str(tmp_path / f"out_{datatype}.tif"), tie_df,
+            transform_type=imreg.TRANSFORM_AFFINE, datatype=datatype,
+            calc_stats=False, use_pbar=False,
+        )
+    assert datatypes == [rsgispy.TYPE_16INT]

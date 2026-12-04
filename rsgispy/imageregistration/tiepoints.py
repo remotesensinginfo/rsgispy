@@ -109,6 +109,57 @@ def _use_surface_kernel(
     )
 
 
+def _full_window_surface(
+    ref_patch: np.ndarray,
+    flt_search: np.ndarray,
+    search_area: int,
+    metric_id: int,
+    hist_bins: int,
+) -> np.ndarray:
+    """
+    NumPy template-matching surface of a patch and search area without
+    nodata. It is computed one search row at a time, so the temporary arrays
+    hold at most ``(2 * search_area + 1) * win_h * win_w`` values. Index
+    ``[yi, xi]`` is the shift ``(sy, sx) = (yi - search_area, xi - search_area)``.
+    """
+    win_h, win_w = ref_patch.shape
+    n_grid = 2 * search_area + 1
+    # windows[r_idx, c_idx] has its top-left corner at (sa - sy, sa - sx).
+    windows = sliding_window_view(flt_search, (win_h, win_w))
+    surface = np.full((n_grid, n_grid), np.nan, dtype=np.float64)
+    r0 = ref_patch - float(np.mean(ref_patch))
+    r_ss = float(np.sum(r0 * r0))
+    r_flat = ref_patch.ravel()
+    for r_idx in range(n_grid):
+        row_wins = windows[r_idx]
+        if metric_id == rsgispy.METRIC_CORRELATION:
+            w0 = row_wins - np.mean(row_wins, axis=(1, 2), keepdims=True)
+            w_ss = np.sum(w0 * w0, axis=(1, 2))
+            denom = np.sqrt(r_ss * np.maximum(w_ss, 0.0))
+            num = np.sum(w0 * r0[None, :, :], axis=(1, 2))
+            surface[r_idx] = np.where(
+                denom > 1e-12, num / np.where(denom > 1e-12, denom, 1.0), 0.0
+            )
+        elif metric_id in (rsgispy.METRIC_SQDIFF, rsgispy.METRIC_EUCLIDEAN):
+            diff = row_wins - ref_patch[None, :, :]
+            surface[r_idx] = np.mean(diff * diff, axis=(1, 2))
+            if metric_id == rsgispy.METRIC_EUCLIDEAN:
+                surface[r_idx] = np.sqrt(surface[r_idx])
+        elif metric_id == rsgispy.METRIC_MANHATTAN:
+            surface[r_idx] = np.mean(
+                np.abs(row_wins - ref_patch[None, :, :]), axis=(1, 2)
+            )
+        else:
+            for c_idx in range(n_grid):
+                surface[r_idx, c_idx] = calc_similarity_metric(
+                    r_flat,
+                    row_wins[c_idx].ravel(),
+                    metric_id=metric_id,
+                    hist_bins=hist_bins,
+                )
+    return surface[::-1, ::-1]
+
+
 def _match_template_patch(
     ref_patch: np.ndarray,
     flt_search: np.ndarray,
@@ -131,33 +182,17 @@ def _match_template_patch(
     sa = int(search_area)
     n_grid = 2 * sa + 1
 
-    # Fast vectorised path when patch and search area have no nodata pixels
     if np.all(ref_mask) and np.all(flt_mask):
-        # sliding_window_view shape: (2*sa+1, 2*sa+1, win_h, win_w)
-        # Note: index [r_idx, c_idx] corresponds to top-left (r_idx, c_idx) = (sa - sy, sa - sx)
-        windows = sliding_window_view(flt_search, (win_h, win_w))
+        # No nodata in the patch or the search area.
         if metric_id == rsgispy.METRIC_CORRELATION:
             r0 = ref_patch - float(np.mean(ref_patch))
-            r_ss = float(np.sum(r0 * r0))
-            if r_ss <= 1e-12:
-                return None
-            w_means = np.mean(windows, axis=(2, 3), keepdims=True)
-            w0 = windows - w_means
-            w_ss = np.sum(w0 * w0, axis=(2, 3))
-            denom = np.sqrt(r_ss * np.maximum(w_ss, 0.0))
-            num = np.sum(w0 * r0[None, None, :, :], axis=(2, 3))
-            surface = np.where(denom > 1e-12, num / np.where(denom > 1e-12, denom, 1.0), 0.0)
-        elif metric_id == rsgispy.METRIC_SQDIFF:
-            diff = windows - ref_patch[None, None, :, :]
-            surface = np.mean(diff * diff, axis=(2, 3))
-        elif metric_id == rsgispy.METRIC_EUCLIDEAN:
-            diff = windows - ref_patch[None, None, :, :]
-            surface = np.sqrt(np.mean(diff * diff, axis=(2, 3)))
-        elif metric_id == rsgispy.METRIC_MANHATTAN:
-            surface = np.mean(np.abs(windows - ref_patch[None, None, :, :]), axis=(2, 3))
-        elif _use_surface_kernel(metric_id, ref_patch, flt_search, ref_mask, flt_mask):
-            # Kernel returns the surface already in [yi, xi] (sy, sx) order;
-            # pre-flip so the shared flip below restores it.
+            if float(np.sum(r0 * r0)) <= 1e-12:
+                return None  # a flat reference patch cannot be matched
+        # The kernel gives NaN for a one-pixel window, where the NumPy
+        # distances are defined.
+        if ref_patch.size > 1 and _use_surface_kernel(
+            metric_id, ref_patch, flt_search, ref_mask, flt_mask
+        ):
             surface = template_surface_kernel(
                 np.ascontiguousarray(ref_patch, dtype=np.float64),
                 np.ascontiguousarray(flt_search, dtype=np.float64),
@@ -167,20 +202,11 @@ def _match_template_patch(
                 int(metric_id),
                 0,
                 int(hist_bins),
-            )[::-1, ::-1]
+            )
         else:
-            surface = np.full((n_grid, n_grid), np.nan, dtype=np.float64)
-            r_flat = ref_patch.ravel()
-            for r_idx in range(n_grid):
-                for c_idx in range(n_grid):
-                    surface[r_idx, c_idx] = calc_similarity_metric(
-                        r_flat,
-                        windows[r_idx, c_idx].ravel(),
-                        metric_id=metric_id,
-                        hist_bins=hist_bins,
-                    )
-        # Flip axes so index [yi, xi] corresponds to sy = yi - sa, sx = xi - sa
-        surface = surface[::-1, ::-1]
+            surface = _full_window_surface(
+                ref_patch, flt_search, sa, metric_id, hist_bins
+            )
     elif _use_surface_kernel(metric_id, ref_patch, flt_search, ref_mask, flt_mask):
         surface = template_surface_kernel(
             np.ascontiguousarray(ref_patch, dtype=np.float64),

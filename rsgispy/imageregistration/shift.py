@@ -275,6 +275,32 @@ def find_image_offset(
     return x_offset_pxl, y_offset_pxl
 
 
+def _offset_transform(
+    transform: Affine,
+    x_offset: float,
+    y_offset: float,
+    in_pxl_units: bool = False,
+) -> Affine:
+    """
+    ``transform`` with its origin moved by ``(x_offset, y_offset)``, in map
+    units or (``in_pxl_units``) in pixels of ``transform``.
+    """
+    if in_pxl_units:
+        dx_map = float(x_offset) * abs(transform.a)
+        dy_map = float(y_offset) * abs(transform.e)
+    else:
+        dx_map = float(x_offset)
+        dy_map = float(y_offset)
+    return Affine(
+        transform.a,
+        transform.b,
+        transform.c + dx_map,
+        transform.d,
+        transform.e,
+        transform.f + dy_map,
+    )
+
+
 def apply_offset_to_image(
     input_img: str,
     output_img: str,
@@ -338,14 +364,9 @@ def apply_offset_to_image(
     ensure_file_exists(in_path, label="Input image")
 
     with rasterio.open(in_path, "r") as src:
-        t = src.transform
-        if in_pxl_units:
-            dx_map = float(x_offset) * abs(t.a)
-            dy_map = float(y_offset) * abs(t.e)
-        else:
-            dx_map = float(x_offset)
-            dy_map = float(y_offset)
-        new_transform = Affine(t.a, t.b, t.c + dx_map, t.d, t.e, t.f + dy_map)
+        new_transform = _offset_transform(
+            src.transform, x_offset, y_offset, in_pxl_units
+        )
 
     nodata_val = copy_raster_with_updates(
         in_path,
