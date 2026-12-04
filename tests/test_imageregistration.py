@@ -2260,9 +2260,13 @@ def test_find_image_offset_pyramid_levels_checked(tmp_path):
     ) == imreg_shift.find_image_offset(ref_img, flt_img, **kwargs)
     small_ref, small_flt = _pyramid_pair(tmp_path, height=60, width=60, name="small")
     kwargs = dict(x_search=8, y_search=8, return_details=True)
-    assert imreg_shift.find_image_offset(
-        small_ref, small_flt, pyramid_levels=2, **kwargs
-    ) == imreg_shift.find_image_offset(small_ref, small_flt, **kwargs)
+    # The pair needs -11 pixels in X, beyond the +/-8 searched (B6).
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        pyr = imreg_shift.find_image_offset(small_ref, small_flt, pyramid_levels=2, **kwargs)
+    with pytest.warns(RuntimeWarning, match="edge of the search window"):
+        full = imreg_shift.find_image_offset(small_ref, small_flt, **kwargs)
+    assert pyr == full
+    assert pyr["at_search_limit"] is True
 
 
 @pytest.mark.parametrize("metric", [rsgispy.METRIC_CORRELATION, rsgispy.METRIC_MUTUAL_INFO])
@@ -2292,3 +2296,32 @@ def test_find_image_offset_pyramid_repeating_pattern(tmp_path, metric):
         )
         assert res["x_offset_pxl"] == pytest.approx(-3.0, abs=0.26)
         assert res["y_offset_pxl"] == pytest.approx(2.0, abs=0.26)
+
+
+def test_find_image_offset_pyramid_flags_search_limit(tmp_path):
+    """With pyramid_levels, a best shift on the edge of the search window is
+    flagged as in the full search (B6), and the details are the same."""
+    arr = _aperiodic_texture(128, 128, seed=11)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500080.0)  # needs -8 px
+    for x_search, at_limit in ((5, True), (10, False)):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            full = imreg_shift.find_image_offset(
+                ref_img, flt_img, x_search=x_search, y_search=5, return_details=True
+            )
+            pyr = imreg_shift.find_image_offset(
+                ref_img,
+                flt_img,
+                x_search=x_search,
+                y_search=5,
+                return_details=True,
+                pyramid_levels=2,
+            )
+        assert pyr == full
+        assert pyr["at_search_limit"] is at_limit
+        assert pyr["x_offset_pxl"] == pytest.approx(-5.0 if at_limit else -8.0, abs=0.25)
+        n_edge = sum("edge of the search window" in str(w.message) for w in caught)
+        assert n_edge == (2 if at_limit else 0)
