@@ -1395,6 +1395,29 @@ def test_warps_keep_band_scale_offset_units(tmp_path):
             )
             assert _scale_offset_units(out_img) == _SCALE_OFFSET_UNITS, out_img
 
+
+def test_warp_source_vrt_has_band_scale_offset_units_once(tmp_path):
+    """
+    The VRT that the warps read the floating image through has each band's
+    scale, offset and units once, as create_vrt_band_subset writes them:
+    _warp_source_vrt adds no second copy.
+    """
+    import xml.etree.ElementTree as ET
+
+    flt_img = _write_scaled_raster(str(tmp_path / "flt_scaled.tif"))
+    with rasterio.open(flt_img) as src:
+        new_transform = rasterio.Affine.translation(20.0, 0.0) @ src.transform
+    out_vrt = imreg_warp._warp_source_vrt(
+        flt_img, str(tmp_path / "flt.vrt"), new_transform=new_transform
+    )
+    counts = [
+        tuple(len(band.findall(tag)) for tag in ("Scale", "Offset", "UnitType"))
+        for band in ET.parse(out_vrt).getroot().findall("VRTRasterBand")
+    ]
+    # Band 2 has an offset of 0, which is not written.
+    assert counts == [(1, 1, 1), (1, 0, 1)]
+    assert _scale_offset_units(out_vrt) == _SCALE_OFFSET_UNITS
+
 def test_apply_offset_in_place_updates_header(tmp_path):
     """In place, a transform or nodata change edits the header, not the pixels."""
     import os
