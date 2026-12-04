@@ -336,8 +336,9 @@ recognised by its header. Two differences matter:
   the shift of the floating image in **floating-image pixels** (despite its
   "(E,N)" header). rsgispy's ``TYPE_RSGIS_MAPOFFS`` holds offsets in **map
   units** (``dx_map = ref_x - flt_x``). An RSGISLib file is read into
-  ``shift_pxl_x``/``shift_pxl_y`` columns, which the warping functions
-  convert using the floating image.
+  ``shift_pxl_x``/``shift_pxl_y`` columns, which the warping functions, and
+  ``filter_tie_points_outliers`` given ``flt_img``, convert using the
+  floating image.
 
 RSGISLib's ENVI image-to-image files give no map coordinates for the
 reference points, so ``gcp_to_gdal`` also needs the reference image

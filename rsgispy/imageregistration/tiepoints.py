@@ -32,6 +32,7 @@ from rsgispy.imageregistration import (
     TYPE_RSGIS_IMG2MAP,
 )
 from rsgispy.imageregistration._helpers import (
+    complete_tie_point_coords,
     crs_to_attr,
     find_surface_extremum,
     load_tie_points_table,
@@ -824,7 +825,9 @@ def _resolve_coord_columns(
             )
         raise rsgispy.RSGISPyException(
             "Map-space filtering requires 'flt_x', 'flt_y', 'ref_x', 'ref_y' "
-            "(or 'flt_pxl_x', 'flt_pxl_y', 'ref_x', 'ref_y') columns."
+            "(or 'flt_pxl_x', 'flt_pxl_y', 'ref_x', 'ref_y') columns. For a "
+            "table of floating-image pixel shifts ('shift_pxl_x', "
+            "'shift_pxl_y', e.g. an RSGISLib map-offset file), pass flt_img."
         )
     if space_key == "pixel":
         if {"flt_pxl_x", "flt_pxl_y", "ref_pxl_x", "ref_pxl_y"}.issubset(
@@ -845,7 +848,9 @@ def _resolve_coord_columns(
             )
         raise rsgispy.RSGISPyException(
             "Pixel-space filtering requires 'flt_pxl_x', 'flt_pxl_y', "
-            "'ref_pxl_x', and 'ref_pxl_y' columns."
+            "'ref_pxl_x', and 'ref_pxl_y' columns. For a table of "
+            "floating-image pixel shifts ('shift_pxl_x', 'shift_pxl_y', e.g. "
+            "an RSGISLib map-offset file), pass flt_img."
         )
     raise rsgispy.RSGISPyException(
         f"Unsupported coord_space '{coord_space}'. Use 'map' or 'pixel'."
@@ -903,6 +908,8 @@ def filter_tie_points_outliers(
     output_type: int = TYPE_RSGIS_IMG2MAP,
     rnd_seed: Optional[int] = None,
     return_model: bool = False,
+    *,
+    flt_img: Optional[Union[str, os.PathLike]] = None,
 ) -> Union[pd.DataFrame, Tuple[pd.DataFrame, Dict[str, Any]], None]:
     """
     Filter outlier tie points using RANSAC consensus or iterative residual
@@ -939,6 +946,15 @@ def filter_tie_points_outliers(
     :param rnd_seed: Optional RNG seed for reproducible RANSAC sampling.
     :param return_model: If ``True`` and ``out_gcp_file`` is ``None``, return
                          ``(filtered_df, diagnostics_dict)``.
+    :param flt_img: Optional floating image, for a table without floating
+                    coordinates, such as an RSGISLib map-offset file
+                    (``ref_x``, ``ref_y``, ``shift_pxl_x``, ``shift_pxl_y``).
+                    Its geotransform turns the pixel shifts into
+                    ``flt_pxl_x``/``flt_pxl_y`` and ``flt_x``/``flt_y``, as in
+                    :func:`~rsgispy.imageregistration.warping.gcp_to_gdal`,
+                    and these columns are added to the output. The map
+                    coordinates are taken to be in the table's CRS, or in the
+                    image's when the table has none (Default = ``None``).
     :return: Filtered :class:`pandas.DataFrame` (or tuple when
              ``return_model=True``), or ``None`` if ``out_gcp_file`` is set.
 
@@ -961,6 +977,17 @@ def filter_tie_points_outliers(
 
     if len(tie_df) == 0:
         raise rsgispy.RSGISPyException("Input tie_points table is empty.")
+    if flt_img is not None:
+        flt_path = os.fspath(flt_img)
+        ensure_file_exists(flt_path, label="Floating image")
+        with rasterio.open(flt_path) as flt_src:
+            flt_transform, flt_crs = flt_src.transform, flt_src.crs
+        complete_tie_point_coords(
+            tie_df,
+            flt_transform,
+            flt_crs=flt_crs,
+            map_crs=src_crs if src_crs is not None else flt_crs,
+        )
 
     method_key = method.strip().lower()
     if method_key not in (
