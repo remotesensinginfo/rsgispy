@@ -11,8 +11,16 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 import pyproj
+
+try:
+    import pyarrow.parquet as pq
+
+    HAVE_PYARROW = True
+except ImportError:
+    pq = None
+    HAVE_PYARROW = False
+
 import rasterio
 from rasterio.control import GroundControlPoint
 from rasterio.transform import Affine
@@ -676,6 +684,9 @@ def read_tie_points_file(in_gcp_file: Union[str, os.PathLike]) -> pd.DataFrame:
     lower_path = path_str.lower().strip()
 
     if is_geoparquet_file(path_str):
+        rsgispy.check_optional_dep(
+            HAVE_PYARROW, "read_tie_points_file", "pyarrow", "vector"
+        )
         if b"geo" in (pq.read_schema(path_str).metadata or {}):
             return _gdf_to_tie_df(gpd.read_parquet(path_str))
         return pd.read_parquet(path_str)

@@ -2573,3 +2573,34 @@ def test_filter_tie_points_outliers_map_offset_table_with_flt_img(tmp_path):
     for col in ("flt_x", "flt_y", "flt_pxl_x", "flt_pxl_y"):
         np.testing.assert_allclose(got_df[col], tie_df[col].to_numpy()[keep], atol=1e-6)
     np.testing.assert_allclose(got_df["residual"], exp_df["residual"], atol=1e-6)
+
+
+def test_imageregistration_imports_without_pyarrow(tmp_path, monkeypatch):
+    """shift, tiepoints, and warping import without pyarrow; Parquet read checks dep."""
+    import importlib
+    import sys
+
+    helpers_mod = importlib.import_module("rsgispy.imageregistration._helpers")
+    for mod_name in list(sys.modules):
+        if mod_name == "pyarrow" or mod_name.startswith("pyarrow."):
+            monkeypatch.setitem(sys.modules, mod_name, None)
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", None)
+
+    reloaded = importlib.reload(helpers_mod)
+    try:
+        assert reloaded.HAVE_PYARROW is False
+        for submod in ("shift", "tiepoints", "warping"):
+            mod = importlib.import_module(f"rsgispy.imageregistration.{submod}")
+            importlib.reload(mod)
+
+        pq_file = str(tmp_path / "dummy.parquet")
+        with open(pq_file, "wb") as fp:
+            fp.write(b"PAR1")
+        with pytest.raises(rsgispy.RSGISPyException, match="pyarrow"):
+            reloaded.read_tie_points_file(pq_file)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(helpers_mod)
+        for submod in ("shift", "tiepoints", "warping"):
+            importlib.reload(importlib.import_module(f"rsgispy.imageregistration.{submod}"))
