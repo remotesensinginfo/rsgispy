@@ -3,6 +3,7 @@ Unit tests for rsgispy.imageregistration.
 """
 
 import importlib.util
+import math
 import warnings
 
 import geopandas as gpd
@@ -1077,6 +1078,145 @@ def test_ransac_inliers_match_final_model(seed):
         rnd_seed=seed,
     )
     pd.testing.assert_frame_equal(again, inliers)
+
+
+def _corner_outlier_tie_points(seed, n_pts=100, n_outliers=30, shift=20.0):
+    """
+    Affine tie points (noise sigma 0.6) whose outliers are the points nearest
+    one corner, all shifted by about ``shift`` in x. They pull a least-squares
+    fit, so some good points far from them get larger residuals than they do.
+    """
+    rng = np.random.default_rng(seed)
+    fx = rng.uniform(0.0, 1000.0, n_pts)
+    fy = rng.uniform(0.0, 1000.0, n_pts)
+    rx = 1.001 * fx + 0.002 * fy + 5.0 + rng.normal(0.0, 0.6, n_pts)
+    ry = -0.002 * fx + 0.999 * fy - 3.0 + rng.normal(0.0, 0.6, n_pts)
+    out_idx = np.argsort(-(fx + fy))[:n_outliers]
+    rx[out_idx] += shift + rng.normal(0.0, 2.0, n_outliers)
+    return pd.DataFrame({"ref_x": rx, "ref_y": ry, "flt_x": fx, "flt_y": fy})
+
+
+def _mad_cut(res, residual_thres, mad_scale):
+    med = np.median(res)
+    mad = np.median(np.abs(res - med)) * 1.4826
+    return min(residual_thres, med + mad_scale * max(mad, 1e-6))
+
+
+@pytest.mark.parametrize(
+    "method, mad_scale",
+    [(imreg.OUTLIER_METHOD_RESIDUAL, 3.0), (imreg.OUTLIER_METHOD_MAD, 1.5)],
+)
+@pytest.mark.parametrize("seed", range(20))
+def test_residual_and_mad_inliers_match_final_model(seed, method, mad_scale):
+    """
+    The residual and MAD filters keep exactly the points within their cut of
+    the final model, so a point dropped while the outliers skewed the model
+    comes back (before, 7 of these seeds lost such points with the residual
+    method and 6 with MAD). The MAD cut is min(residual_thres, median +
+    mad_scale * 1.4826 * MAD) of the kept points' residuals; mad_scale=1.5
+    makes it the smaller in most seeds.
+    """
+    tie_df = _corner_outlier_tie_points(seed)
+    inliers, diag = imreg_tp.filter_tie_points_outliers(
+        tie_df,
+        method=method,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        mad_scale=mad_scale,
+        return_model=True,
+    )
+    kept = inliers["residual"].to_numpy()
+    if method == imreg.OUTLIER_METHOD_MAD:
+        cut = _mad_cut(kept, 1.5, mad_scale)
+    else:
+        cut = 1.5
+    assert (kept <= cut).all()
+    px, py = imreg_tp.evaluate_geometric_model(
+        diag["model"], tie_df["flt_x"].to_numpy(), tie_df["flt_y"].to_numpy()
+    )
+    res_all = np.hypot(px - tie_df["ref_x"].to_numpy(), py - tie_df["ref_y"].to_numpy())
+    # No excluded point is within the cut of the final model.
+    assert int(np.count_nonzero(res_all <= cut)) == diag["n_inliers"]
+    np.testing.assert_allclose(np.sort(res_all[res_all <= cut]), np.sort(kept))
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_ransac_stop_probability(seed):
+    """
+    With stop_probability RANSAC stops once it has drawn the standard number of
+    samples, ceil(log(1 - p) / log(1 - w**3)), for the largest consensus set
+    found so far (a fraction w of the points). The samples are those of a full
+    run with the same seed, so the result equals max_trials=n_trials. Without
+    it, max_trials samples are drawn.
+    """
+    tie_df = _noisy_affine_tie_points(seed)
+    kwargs = dict(
+        method=imreg.OUTLIER_METHOD_RANSAC,
+        model=imreg.TRANSFORM_AFFINE,
+        residual_thres=1.5,
+        rnd_seed=seed,
+        return_model=True,
+    )
+    _, full_diag = imreg_tp.filter_tie_points_outliers(
+        tie_df, max_trials=300, **kwargs
+    )
+    assert full_diag["n_trials"] == 300
+
+    stop_df, stop_diag = imreg_tp.filter_tie_points_outliers(
+        tie_df, max_trials=300, stop_probability=0.99, **kwargs
+    )
+    # 85% of the points are inliers, but a model from three noisy points has
+    # fewer of them within 1.5: 7 to 22 trials over seeds 0-19.
+    assert 1 <= stop_diag["n_trials"] <= 50
+    trunc_df, trunc_diag = imreg_tp.filter_tie_points_outliers(
+        tie_df, max_trials=stop_diag["n_trials"], **kwargs
+    )
+    pd.testing.assert_frame_equal(stop_df, trunc_df)
+    for key in ("coef_x", "coef_y"):
+        np.testing.assert_array_equal(
+            stop_diag["model"][key], trunc_diag["model"][key]
+        )
+    # Same seed, same result.
+    again_df, again_diag = imreg_tp.filter_tie_points_outliers(
+        tie_df, max_trials=300, stop_probability=0.99, **kwargs
+    )
+    pd.testing.assert_frame_equal(again_df, stop_df)
+    assert again_diag["n_trials"] == stop_diag["n_trials"]
+    # The inliers are the points within 1.5 of the model, and within two
+    # points of the full run's (the reselection starts from another set).
+    px, py = imreg_tp.evaluate_geometric_model(
+        stop_diag["model"], tie_df["flt_x"].to_numpy(), tie_df["flt_y"].to_numpy()
+    )
+    res_all = np.hypot(px - tie_df["ref_x"].to_numpy(), py - tie_df["ref_y"].to_numpy())
+    assert int(np.count_nonzero(res_all <= 1.5)) == stop_diag["n_inliers"]
+    assert abs(stop_diag["n_inliers"] - full_diag["n_inliers"]) <= 2
+
+
+def test_ransac_trials_needed():
+    """The standard RANSAC count log(1 - p) / log(1 - w**n), and its limits."""
+    needed = imreg_tp._ransac_trials_needed(0.85, 3, 0.99)
+    assert math.ceil(needed) == 5
+    np.testing.assert_allclose(needed, np.log(0.01) / np.log(1 - 0.85**3))
+    assert math.ceil(imreg_tp._ransac_trials_needed(0.5, 3, 0.99)) == 35
+    assert imreg_tp._ransac_trials_needed(1.0, 3, 0.99) == 1.0
+    assert imreg_tp._ransac_trials_needed(0.0, 3, 0.99) == math.inf
+
+
+@pytest.mark.parametrize("prob", [0.0, 1.0, -0.5, 1.5])
+def test_ransac_stop_probability_checked(prob):
+    tie_df = _noisy_affine_tie_points(0)
+    with pytest.raises(rsgispy.RSGISPyException, match="stop_probability"):
+        imreg_tp.filter_tie_points_outliers(tie_df, stop_probability=prob)
+
+
+@pytest.mark.parametrize(
+    "method", [imreg.OUTLIER_METHOD_RESIDUAL, imreg.OUTLIER_METHOD_MAD]
+)
+def test_residual_and_mad_report_no_trials(method):
+    _, diag = imreg_tp.filter_tie_points_outliers(
+        _noisy_affine_tie_points(0), method=method, return_model=True
+    )
+    assert diag["n_trials"] == 0
 
 
 # ---------------------------------------------------------------------------
