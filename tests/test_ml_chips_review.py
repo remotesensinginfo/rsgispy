@@ -58,12 +58,12 @@ def _spec(tmp_path):
 
 @pytest.fixture
 def ds(tmp_path):
-    """Chips A, B (train) and C (test), each with a 2019 and a 2020 water label."""
+    """Chips A, B (train) and C (test, 10 m clear of B), each with a 2019 and a 2020 water label."""
     out = chips.create_chip_dataset(str(tmp_path / "ds"), _spec(tmp_path))
     chips.add_chips(out, pd.DataFrame([
         box_row(CODE, X0, Y0, split="train"),
         box_row(CODE, X0 + 160, Y0, split="train"),
-        box_row(CODE, X0 + 320, Y0 - 160, split="test"),
+        box_row(CODE, X0 + 320, Y0 - 170, split="test"),
     ]))
     for src in ("y2019", "y2020"):
         chips.extract_auto_labels(out, "water", src, use_pbar=False)
@@ -308,7 +308,7 @@ def test_apply_label_edits_in_parallel_matches_serial(ds, edited, tmp_path):
 
 def test_ignore_value_edit_on_part_of_a_label(ds):
     c_id = _ids(ds)[2]
-    cx, cy = X0 + 320, Y0 - 160
+    cx, cy = X0 + 320, Y0 - 170
     _add_edit(ds, _top_left_quarter(cx, cy), 255, label_id=f"{c_id}_2")
     assert chips.apply_label_edits(ds, "water", label_ids=[f"{c_id}_2"], use_pbar=False) == [
         f"{c_id}_2"]
@@ -330,7 +330,7 @@ def test_apply_label_edits_refusals_and_skips(ds):
         chips.apply_label_edits(ds, "water_cls", use_pbar=False)
     # a rejected label is left as it is
     chips.set_review_status(ds, "water", f"{c_id}_1", "rejected")
-    _add_edit(ds, (X0 + 320, Y0 - 320, X0 + 480, Y0 - 160), 0, label_id=f"{c_id}_1")
+    _add_edit(ds, (X0 + 320, Y0 - 330, X0 + 480, Y0 - 170), 0, label_id=f"{c_id}_1")
     with pytest.warns(UserWarning, match="rejected"):
         assert chips.apply_label_edits(ds, "water", use_pbar=False) == []
     # so is a label corrected by hand
@@ -505,7 +505,7 @@ def test_build_review_vrts(ds, edited, tmp_path):
     assert [os.path.basename(v) for v in vrts] == ["water_2019-03-01_epsg32630.vrt",
                                                    "water_2019-03-01_epsg32631.vrt"]
     with rasterio.open(vrts[0]) as src:
-        assert (src.width, src.height) == (48, 32)
+        assert (src.width, src.height) == (48, 33)
         win = src.read(1, window=((0, 16), (0, 16)))
     np.testing.assert_array_equal(win, _file_array(ds, f"labels/water/final/{a_id}_1.tif")[0])
     assert "relativeToVRT=\"1\"" in open(vrts[0], encoding="utf-8").read()

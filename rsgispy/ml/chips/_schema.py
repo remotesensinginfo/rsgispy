@@ -785,7 +785,7 @@ SPLIT_FIELDS: Tuple[JsonField, ...] = (
     _f("method", "string", True, "How splits were assigned.", enum=list(SPLIT_METHODS)),
     _f("block_size", "number", False, "Block size in metres in ``block_crs``.", exclusiveMinimum=0),
     _f("block_crs", "string", False, "CRS of the blocks.", DEFAULT_BLOCK_CRS),
-    _f("ratios", "object", False, "Split name to share of the groups.",
+    _f("ratios", "object", False, "Split name to share of the chips.",
        propertyNames={"enum": list(SPLITS)}, additionalProperties={"type": "number", "minimum": 0}),
     _f("n_folds", "integer", False, "Number of cross-validation folds.", minimum=2),
     _f("stratify_target", "string", False, "Target used to stratify the split.", pattern=NAME_PATTERN),
@@ -820,6 +820,73 @@ SPEC_FIELD_TABLES: Dict[str, Tuple[JsonField, ...]] = {
     "history_entry": HISTORY_FIELDS,
 }
 """``dataset.json`` field tables, by object (``dataset`` is the top level)."""
+
+NORM_STATS_TYPE = "rsgispy_chip_norm_stats"
+"""The ``type`` of a normalisation statistics file."""
+
+NORM_STATS_FIELDS: Tuple[JsonField, ...] = (
+    _f("type", "string", True, f'Always ``"{NORM_STATS_TYPE}"``.', const=NORM_STATS_TYPE),
+    _f("schema_version", "string", True, "Version of the chip dataset format.", pattern=SEMVER_PATTERN),
+    _f("dataset_id", "string", True, "Id of the dataset.", pattern=DATASET_ID_PATTERN),
+    _f("dataset_version", "string", True, "Version of the dataset.", pattern=SEMVER_PATTERN),
+    _f("created", "string", True, "When the statistics were computed (ISO 8601, UTC).", format="date-time"),
+    _f("input", "string", True, "The input.", pattern=NAME_PATTERN),
+    _f("apply_scale", "boolean", True, "Whether the bands' ``scale`` and ``offset`` were applied "
+       "before the statistics were computed."),
+    _f("selection", "object", True, "How the chip images were selected.",
+       **{"$ref": "#/$defs/selection"}),
+    _f("n_chips", "integer", True, "Number of chips read.", minimum=1),
+    _f("n_images", "integer", True, "Number of chip images read: one per chip and variant.", minimum=1),
+    _f("images_sha256", "string", True, "SHA-256 of the image keys (``<chip_id>_v<variant>``), "
+       "sorted, one per line.", pattern="^[0-9a-f]{64}$"),
+    _f("percentiles", "array", True, "The percentiles computed.",
+       items={"type": "number", "minimum": 0, "maximum": 100}),
+    _f("bands", "array", True, "Statistics of each data band, in the input's band order.",
+       items={"$ref": "#/$defs/band"}, minItems=1),
+    _f(
+        "provenance",
+        "object",
+        True,
+        "rsgispy version and the function that wrote the file.",
+        required=["rsgispy_version"],
+        properties={"rsgispy_version": {"type": "string"}},
+    ),
+)
+
+NORM_STATS_SELECTION_FIELDS: Tuple[JsonField, ...] = (
+    _f("target", "string", False, "Target whose labels chose the images (none: every complete "
+       "variant of the chips).", pattern=NAME_PATTERN),
+    _f("splits", "array", False, "Splits of the chips (none: every chip).",
+       items={"enum": list(SPLITS)}),
+    _f("statuses", "array", False, "Statuses of the labels (none: every status).",
+       items={"enum": list(STATUSES)}),
+    _f("variants", "string", True, "Variant policy.", enum=list(VARIANT_POLICIES)),
+    _f("max_chips", "integer", False, "Most chips read.", minimum=1),
+    _f("max_pxls", "integer", False, "Most pixels kept for the percentiles, median and MAD.", minimum=1),
+    _f("rnd_seed", "integer", False, "Random seed."),
+)
+
+NORM_STATS_BAND_FIELDS: Tuple[JsonField, ...] = (
+    _f("name", "string", True, "Band name."),
+    _f("count", "integer", True, "Number of valid pixels (over every time step).", minimum=1),
+    _f("min", "number", True, "Minimum."),
+    _f("max", "number", True, "Maximum."),
+    _f("mean", "number", True, "Mean."),
+    _f("std", "number", True, "Standard deviation (of the population: ``ddof`` = 0).", minimum=0),
+    _f("n_sampled", "integer", True, "Number of pixels used for ``percentile_values``, ``median`` "
+       "and ``mad``.", minimum=1),
+    _f("percentile_values", "array", True, "Value at each of ``percentiles``.",
+       items={"type": "number"}),
+    _f("median", "number", True, "Median."),
+    _f("mad", "number", True, "Median absolute deviation from the median (not scaled).", minimum=0),
+)
+
+NORM_STATS_FIELD_TABLES: Dict[str, Tuple[JsonField, ...]] = {
+    "norm_stats": NORM_STATS_FIELDS,
+    "selection": NORM_STATS_SELECTION_FIELDS,
+    "band": NORM_STATS_BAND_FIELDS,
+}
+"""Normalisation statistics file field tables, by object (``norm_stats`` is the top level)."""
 
 GPKG_COLUMN_TABLES: Dict[str, Tuple[Column, ...]] = {
     "chips": CHIPS_COLUMNS,
@@ -895,6 +962,35 @@ def dataset_json_schema() -> Dict[str, Any]:
         name: object_schema(fields)
         for name, fields in SPEC_FIELD_TABLES.items()
         if name != "dataset"
+    }
+    return schema
+
+
+def norm_stats_json_schema() -> Dict[str, Any]:
+    """
+    Return the JSON Schema (draft 2020-12) of a normalisation statistics file
+    (``stats/<name>.json``, written by
+    :func:`~rsgispy.ml.chips.calc_norm_stats`).
+
+    .. code:: python
+
+        from rsgispy.ml.chips._schema import norm_stats_json_schema
+
+        schema = norm_stats_json_schema()
+    """
+    schema: Dict[str, Any] = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": f"rsgispy chip dataset normalisation statistics, format {SCHEMA_VERSION}",
+        "description": (
+            "Per-band statistics of one input of an rsgispy chip dataset, over a recorded "
+            "selection of chip images. Unknown fields are allowed and must be kept by writers."
+        ),
+    }
+    schema.update(object_schema(NORM_STATS_FIELDS))
+    schema["$defs"] = {
+        name: object_schema(fields)
+        for name, fields in NORM_STATS_FIELD_TABLES.items()
+        if name != "norm_stats"
     }
     return schema
 

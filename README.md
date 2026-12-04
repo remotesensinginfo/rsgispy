@@ -120,6 +120,9 @@ Optional feature groups can be installed individually or all together via `pip` 
 - `unmixing`: `scipy`
 - `jupyter`: `ipywidgets`
 - `all`: all optional runtime dependencies above
+- `torch`: `torch`, for the PyTorch dataset of CNN training chips
+  (`rsgispy.ml.chips.TorchChipDataset`); not part of `all`, so you can install
+  the `torch` build that suits your hardware
 - `test`: `flake8`, `pylint`, `pytest`, `pytest-cov`, `numba`, `classification`, `regression`, and `stats`
 - `docs`: `sphinx`, `sphinx-rtd-theme`
 - `dev`: `all`, `test`, and `docs`

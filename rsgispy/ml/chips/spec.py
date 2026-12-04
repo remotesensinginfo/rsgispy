@@ -831,7 +831,7 @@ class SplitSpec:
     :param method: ``spatial_block``, ``random`` or ``manual``.
     :param block_size: Block size in metres in ``block_crs``.
     :param block_crs: CRS of the blocks (Default = ``EPSG:6933``, equal area).
-    :param ratios: Split name to share of the groups.
+    :param ratios: Split name to share of the chips.
     :param n_folds: Number of cross-validation folds.
     :param stratify_target: Target used to stratify the split.
     :param buffer: Distance (metres) within which chips are grouped.

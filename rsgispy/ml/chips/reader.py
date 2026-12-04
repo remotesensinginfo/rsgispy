@@ -13,7 +13,8 @@ Statistics, readers and exports all use these functions, so a given selection
 always means the same set of samples.
 """
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 import geopandas as gpd
 import numpy as np
@@ -33,6 +34,7 @@ __all__ = [
     "select_samples",
     "read_chip",
     "read_sample",
+    "iter_samples",
 ]
 
 CHIP_JOIN_COLUMNS = [
@@ -492,19 +494,114 @@ def read_sample(
             )
         pick = pairs.iloc[0]
         chosen = {name: int(pick[f"{name}_variant"]) for name in names}
+    with _raster.RasterCache() as cache:
+        return read_sample_rows(ds, target, names, lab, chip, rows, chosen, apply_scale, cache)
+
+
+def read_sample_rows(ds: ChipDataset, target: str, names: Sequence[str], lab: Any, chip: Any,
+                     rows: pd.DataFrame, chosen: Mapping[str, int], apply_scale: bool,
+                     cache: _raster.RasterCache) -> Dict[str, Any]:
+    """
+    Read one sample from its rows: the label row ``lab`` (attributes as in
+    ``target_<name>``), the chip row ``chip``, the chip's ``chip_inputs``
+    rows and the variant of each input in ``chosen``. The result is as
+    :func:`read_sample` returns.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     meta = _chip_meta(ds, chip, names)
     meta.update(status=lab.status, weight=lab.weight,
                 transform=tuple(_raster.box_transform(chip_box(chip), ds.spec.target_res(target)))[:6])
     out: Dict[str, Any] = {
         "chip_id": lab.chip_id, "label_id": lab.label_id, "valid_start": lab.valid_start,
-        "valid_end": lab.valid_end, "inputs": {}, "variants": chosen, "valid": {}, "label": None,
+        "valid_end": lab.valid_end, "inputs": {}, "variants": dict(chosen), "valid": {}, "label": None,
         "meta": meta,
     }
-    with _raster.RasterCache() as cache:
-        for name in names:
-            arr, valid, acq = read_input_variant(ds, name, chip, rows, chosen[name], apply_scale, cache)
-            out["inputs"][name] = arr
-            out["valid"][name] = valid
-            meta["acq"][name] = acq
-        out["label"] = read_label(ds, target, lab, chip, apply_scale, cache)
+    for name in names:
+        arr, valid, acq = read_input_variant(ds, name, chip, rows, chosen[name], apply_scale, cache)
+        out["inputs"][name] = arr
+        out["valid"][name] = valid
+        meta["acq"][name] = acq
+    out["label"] = read_label(ds, target, lab, chip, apply_scale, cache)
     return out
+
+
+def sample_tables(ds: ChipDataset, target: str, samples: pd.DataFrame
+                  ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, pd.DataFrame]]:
+    """
+    The rows needed to read ``samples`` (from :func:`select_samples`):
+    label rows by ``label_id``, chip rows by ``chip_id`` and ``chip_inputs``
+    rows by ``chip_id``. Rows are plain, picklable objects with attribute
+    access.
+    """
+    label_ids = list(dict.fromkeys(samples["label_id"]))
+    chip_ids = list(dict.fromkeys(samples["chip_id"]))
+    labels = ds.target(target)
+    labels = pd.DataFrame(labels[labels["label_id"].isin(label_ids)].drop(columns="geometry"))
+    lab_rows = {rec["label_id"]: SimpleNamespace(**rec) for rec in labels.to_dict("records")}
+    chips = select_chip_frame(ds, chip_ids) if chip_ids else pd.DataFrame(columns=["chip_id"])
+    chip_rows = {rec["chip_id"]: SimpleNamespace(**rec) for rec in chips.to_dict("records")}
+    rows = ds.inputs(chip_ids=chip_ids)
+    in_rows = {str(cid): grp.reset_index(drop=True) for cid, grp in rows.groupby("chip_id")}
+    return lab_rows, chip_rows, in_rows
+
+
+def iter_samples(
+    ds: Union[ChipDataset, PathLike],
+    target: str,
+    *,
+    inputs: Optional[Union[str, Sequence[str]]] = None,
+    variants: str = "all",
+    splits: Optional[Union[str, Sequence[str]]] = None,
+    statuses: Optional[Union[str, Sequence[str]]] = None,
+    shuffle: bool = False,
+    rnd_seed: Optional[int] = None,
+    apply_scale: bool = True,
+    **label_filters: Any,
+) -> Iterator[Dict[str, Any]]:
+    """
+    Read the samples of :func:`select_samples` one at a time, keeping the
+    source rasters open between samples.
+
+    :param ds: The dataset (or its folder).
+    :param target: The target.
+    :param inputs: Inputs used; the first chooses the variants (Default =
+                   the required inputs).
+    :param variants: ``"all"`` (Default), ``"random"`` or ``"nearest"``
+                     (see :func:`select_samples`).
+    :param splits: Only samples of chips in these splits.
+    :param statuses: See :func:`select_labels`.
+    :param shuffle: Read the samples in a random order (Default = ``False``:
+                    the order of :func:`select_samples`).
+    :param rnd_seed: Seed for ``variants="random"`` and ``shuffle``.
+    :param apply_scale: See :func:`read_sample` (Default = ``True``).
+    :param label_filters: Other options of :func:`select_labels`
+                          (``valid_on``, ``valid_between``, ``active_only``,
+                          ``min_valid_frac``, ``exclude_qa_flags``).
+    :return: An iterator of samples, each as :func:`read_sample` returns
+             with the ``sample_key`` added.
+
+    .. code:: python
+
+        from rsgispy.ml.chips import iter_samples
+
+        for smpl in iter_samples("my_chips", "mangrove", splits="validate"):
+            x, y = smpl["inputs"]["s2"], smpl["label"]
+    """
+    # pylint: disable=too-many-arguments,too-many-locals
+    ds = as_dataset(ds)
+    ds.target_spec(target)
+    names = input_names(ds, inputs)
+    samples = select_samples(ds, target, inputs=names, variants=variants, statuses=statuses,
+                             splits=splits, rnd_seed=rnd_seed, **label_filters)
+    if shuffle and len(samples) > 1:
+        order = np.random.default_rng(rnd_seed).permutation(len(samples))
+        samples = samples.iloc[order].reset_index(drop=True)
+    lab_rows, chip_rows, in_rows = sample_tables(ds, target, samples)
+    with _raster.RasterCache() as cache:
+        for srow in samples.to_dict("records"):
+            chosen = {name: int(srow[f"{name}_variant"]) for name in names}
+            smpl = read_sample_rows(ds, target, names, lab_rows[srow["label_id"]],
+                                    chip_rows[srow["chip_id"]], in_rows[srow["chip_id"]], chosen,
+                                    apply_scale, cache)
+            smpl["sample_key"] = srow["sample_key"]
+            yield smpl

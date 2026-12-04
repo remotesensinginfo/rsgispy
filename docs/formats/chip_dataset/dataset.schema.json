@@ -883,7 +883,7 @@
             "type": "number",
             "minimum": 0
           },
-          "description": "Split name to share of the groups."
+          "description": "Split name to share of the chips."
         },
         "n_folds": {
           "type": [

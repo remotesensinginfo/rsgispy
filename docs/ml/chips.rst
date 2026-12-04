@@ -144,6 +144,8 @@ Selecting and reading
 
 .. autofunction:: rsgispy.ml.chips.read_sample
 
+.. autofunction:: rsgispy.ml.chips.iter_samples
+
 Pairing acquisitions with labels
 --------------------------------
 
@@ -198,6 +200,73 @@ sample, review in QGIS, then apply the edits and record the QGIS reviews.
 .. autofunction:: rsgispy.ml.chips.build_review_vrts
 
 .. autofunction:: rsgispy.ml.chips.write_qgis_styles
+
+Splits
+------
+
+Chips are assigned to splits in groups, so the same place never appears in
+two splits: overlapping, touching and nearby chips share a group, and with
+spatial blocks so do the chips in the same equal-area block. The rules are
+specified in :doc:`/formats/chip_dataset`.
+
+.. code:: python
+
+    from rsgispy.ml.chips import assign_splits, check_split_leakage
+
+    print(assign_splits("my_chips", block_size=50000, stratify_target="mangrove",
+                        n_folds=5, rnd_seed=42))
+    assert check_split_leakage("my_chips", buffer=1000).empty
+
+.. autofunction:: rsgispy.ml.chips.assign_splits
+
+.. autofunction:: rsgispy.ml.chips.check_split_leakage
+
+Normalisation statistics
+------------------------
+
+Statistics of an input over the training samples are written to
+``stats/<name>.json`` in the dataset, where they record the dataset version
+and the selection they describe. The same statistics normalise the inputs in
+training (:class:`~rsgispy.ml.chips.TorchChipDataset`) and, as a
+:class:`~rsgispy.ml.scaling.FeatureScaler`, in inference.
+
+.. code:: python
+
+    from rsgispy.ml.chips import calc_norm_stats, norm_stats_to_scaler
+
+    calc_norm_stats("my_chips", "s2", target="mangrove", max_pxls=2_000_000, rnd_seed=42,
+                    out_file="my_chips/stats/s2_train.json")
+    scaler = norm_stats_to_scaler("my_chips/stats/s2_train.json", method="zscore")
+
+.. autofunction:: rsgispy.ml.chips.calc_norm_stats
+
+.. autofunction:: rsgispy.ml.chips.read_norm_stats
+
+.. autofunction:: rsgispy.ml.chips.norm_stats_to_scaler
+
+Training with PyTorch
+---------------------
+
+:class:`~rsgispy.ml.chips.TorchChipDataset` reads training samples straight
+from a chip dataset (it needs ``torch``: ``pip install "rsgispy[torch]"``).
+With the default ``variants="random"``, each read of a label draws one of its
+matching acquisitions, which gives temporal augmentation.
+
+.. code:: python
+
+    import torch
+    from rsgispy.ml.chips import TorchChipDataset
+
+    train = TorchChipDataset("my_chips", "mangrove", inputs=["s2"], stats="s2_train",
+                             rnd_seed=42)
+    valid = TorchChipDataset("my_chips", "mangrove", inputs=["s2"], splits=("validate",),
+                             variants="nearest", stats="s2_train")
+    loader = torch.utils.data.DataLoader(train, batch_size=16, shuffle=True, num_workers=4)
+    loss_fn = torch.nn.CrossEntropyLoss(ignore_index=255)
+    for batch in loader:
+        x, y = batch["inputs"]["s2"], batch["label"]
+
+.. autoclass:: rsgispy.ml.chips.TorchChipDataset
 
 Content hashes
 --------------

@@ -81,6 +81,13 @@ def test_column_tables_list_the_index_columns():
         assert tables[name] == [c.name for c in columns], f"columns of '{name}'"
 
 
+def test_stats_tables_list_the_stats_fields():
+    tables = _rst_tables(_read(CHIP_DATASET_RST), "chip-stats-fields")
+    assert set(tables) == set(_schema.NORM_STATS_FIELD_TABLES)
+    for name, fields in _schema.NORM_STATS_FIELD_TABLES.items():
+        assert tables[name] == [f.name for f in fields], f"fields of '{name}'"
+
+
 def test_checks_table_lists_the_checks():
     tables = _rst_tables(_read(CHIP_DATASET_RST), "chip-dataset")
     assert tables["checks"] == list(CHECKS)
