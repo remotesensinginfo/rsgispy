@@ -4,6 +4,19 @@ Release notes
 0.7.0
 -----
 
+This release adds :mod:`rsgispy.ml.chips`, for building, reviewing and sharing
+datasets of image chips for training convolutional neural networks (semantic
+segmentation, pixel regression, and chip classification and regression): from
+labels extracted automatically from existing products, through review and
+correction in QGIS, to training packs that PyTorch reads. Each label records
+the period it is valid for and whether it has been checked, and each chip is
+stored in its own projected CRS (by default the UTM zone it falls in). The
+chip dataset and training pack formats are specified in a new **Format
+Specifications** part of the documentation, and a new command-line tool
+(``rsgischips``) and guide (:doc:`guides/cnn_training_chips`) cover the
+workflow. Two new extras support it: ``chips`` (``pyarrow``, ``pystac`` and
+``zarr``; part of ``all``) and ``torch``.
+
 Added
 ~~~~~
 

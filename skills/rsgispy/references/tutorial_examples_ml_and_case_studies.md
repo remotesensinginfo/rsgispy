@@ -1,6 +1,6 @@
 # Tutorial Code Examples: Classification, Regression & Case Studies (Bathymetry, SDM, Wetlands)
 
-Self-contained, runnable examples distilled from sections `04`, `05`, `10`, `11`, and `13` of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) notebooks (matching `rsgispy` v0.6.0).
+Self-contained, runnable examples distilled from sections `04`, `05`, `10`, `11`, and `13` of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) notebooks (matching `rsgispy` v0.7.0).
 
 ---
 
