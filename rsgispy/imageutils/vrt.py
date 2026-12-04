@@ -107,6 +107,9 @@ class _VrtSrcInfo:
     descriptions: Tuple[Optional[str], ...]
     colorinterp: Tuple[ColorInterp, ...]
     colormaps: Mapping[int, Mapping[int, Tuple[int, ...]]]
+    scales: Tuple[float, ...]
+    offsets: Tuple[float, ...]
+    units: Tuple[Optional[str], ...]
 
     @property
     def georeferenced(self) -> bool:
@@ -171,6 +174,9 @@ def _read_vrt_src_info(img_path: Union[str, "os.PathLike[str]"]) -> _VrtSrcInfo:
                 descriptions=tuple(ds.descriptions),
                 colorinterp=colorinterp,
                 colormaps=colormaps,
+                scales=tuple(ds.scales),
+                offsets=tuple(ds.offsets),
+                units=tuple(ds.units),
             )
     except RasterioIOError as err:
         raise rsgispy.RSGISPyException(
@@ -570,6 +576,24 @@ def _append_band_colour(
             )
 
 
+def _append_band_scaling(
+    band_elem: ET.Element, src: _VrtSrcInfo, src_band: int
+) -> None:
+    """
+    Copy the units, offset and scale of band ``src_band`` of ``src`` to a VRT
+    band, as GDAL writes them: no empty unit, offset of 0 or scale of 1.
+    """
+    unit = src.units[src_band - 1]
+    offset = float(src.offsets[src_band - 1])
+    scale = float(src.scales[src_band - 1])
+    if unit:
+        ET.SubElement(band_elem, "UnitType").text = str(unit)
+    if offset != 0.0:
+        ET.SubElement(band_elem, "Offset").text = repr(offset)
+    if scale != 1.0:
+        ET.SubElement(band_elem, "Scale").text = repr(scale)
+
+
 def _write_vrt_xml(vrt_root: ET.Element, out_vrt_file: str) -> None:
     """
     Indent and write a ``<VRTDataset>`` XML tree to ``out_vrt_file``, creating
@@ -917,6 +941,9 @@ def create_vrt_band_subset(
     ``align_out_pxls`` is given, the VRT keeps the image's own grid, so rotated
     and ungeoreferenced images can be subset too.
 
+    Each VRT band keeps the scale, offset and units of its source band, as
+    ``gdal_translate -of VRT`` does.
+
     :param input_img: Path to the input image: a local file, a GDAL virtual
                       file system path (e.g., ``/vsis3/bucket/key.tif``) or a
                       URL rasterio accepts (e.g., ``s3://bucket/key.tif``).
@@ -1013,6 +1040,7 @@ def create_vrt_band_subset(
             nodata=vrt_nodata if vrt_nodata is not None else eff_src_nd,
             hide_nodata=hide_nodata,
         )
+        _append_band_scaling(band_elem, src, src_b_idx)
         _append_band_colour(band_elem, src, src_b_idx)
         _append_complex_source(
             band_elem=band_elem,
