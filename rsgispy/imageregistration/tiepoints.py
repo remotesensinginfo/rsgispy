@@ -232,6 +232,8 @@ def generate_tie_points(
     ref_no_data: Optional[float] = None,
     flt_no_data: Optional[float] = None,
     use_pbar: bool = True,
+    *,
+    min_valid_frac: float = 0.8,
 ) -> Optional[pd.DataFrame]:
     """
     Generate tie points across the overlapping region of ``in_ref_img`` and
@@ -271,6 +273,12 @@ def generate_tie_points(
     :param ref_no_data: Optional nodata override for ``in_ref_img``.
     :param flt_no_data: Optional nodata override for ``in_float_img``.
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
+    :param min_valid_frac: Minimum fraction of valid (not no data) pixels,
+                           ``0 < min_valid_frac <= 1``, in the reference
+                           window and in the floating window (phase
+                           correlation) or search area (template matching)
+                           of a candidate; other candidates are skipped
+                           (Default = ``0.8``).
     :return: Tie-point :class:`pandas.DataFrame` if ``out_gcp_file`` is
              ``None``, otherwise ``None``.
 
@@ -304,6 +312,10 @@ def generate_tie_points(
     if pixel_gap < 1 or win_size < 4 or search_area < 0 or sub_pxl_res < 1:
         raise rsgispy.RSGISPyException(
             "pixel_gap >= 1, win_size >= 4, search_area >= 0, and sub_pxl_res >= 1 required."
+        )
+    if not 0.0 < min_valid_frac <= 1.0:
+        raise rsgispy.RSGISPyException(
+            f"min_valid_frac must be > 0 and <= 1 (got {min_valid_frac})."
         )
 
     metric_id, _, maximise = resolve_metric_type(metric_type)
@@ -376,7 +388,7 @@ def generate_tie_points(
 
         ref_p = ref_arr[r0:r1, c0:c1]
         ref_m = ref_valid[r0:r1, c0:c1]
-        if float(np.mean(ref_m)) < 0.8:
+        if float(np.mean(ref_m)) < min_valid_frac:
             continue
         if float(np.std(ref_p[ref_m])) < sd_ref_thres:
             continue
@@ -384,7 +396,7 @@ def generate_tie_points(
         if method_key == TIE_METHOD_PHASE_CORR:
             flt_p = flt_arr[r0:r1, c0:c1]
             flt_m = flt_valid[r0:r1, c0:c1]
-            if float(np.mean(flt_m)) < 0.8:
+            if float(np.mean(flt_m)) < min_valid_frac:
                 continue
             if float(np.std(flt_p[flt_m])) < sd_flt_thres:
                 continue
@@ -406,7 +418,7 @@ def generate_tie_points(
             sc1 = c1 + search_area
             flt_s = flt_arr[sr0:sr1, sc0:sc1]
             flt_sm = flt_valid[sr0:sr1, sc0:sc1]
-            if float(np.mean(flt_sm)) < 0.8:
+            if float(np.mean(flt_sm)) < min_valid_frac:
                 continue
             if float(np.std(flt_s[flt_sm])) < sd_flt_thres:
                 continue

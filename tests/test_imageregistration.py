@@ -608,3 +608,75 @@ def test_coregister_images_summary_names_models(tmp_path, transform_type, exp_ty
     )
     assert summary["transform_type"] == exp_type
     assert summary["rmse_model"] == exp_model
+
+
+def _pair_with_nodata_blocks(tmp_path):
+    """
+    128 x 128 images, the floating content shifted by (1, 2) pixels, each with
+    a block of no data: the reference's covers 31 % of the 32-pixel window
+    centred on pixel (16, 16); the floating image's 38 % of the window centred
+    on (16, 48) and 30 % of the 40-pixel search area centred on (20, 52).
+    """
+    base = _make_textured_array(136, 136, seed=21)
+    ref_arr = base[4:132, 4:132].copy()
+    flt_arr = base[3:131, 2:130].copy()
+    ref_arr[0:10, 0:32] = -9999.0
+    flt_arr[0:12, 32:72] = -9999.0
+    ref_img = str(tmp_path / "ref_nd.tif")
+    flt_img = str(tmp_path / "flt_nd.tif")
+    _write_raster(ref_img, ref_arr)
+    _write_raster(flt_img, flt_arr)
+    return ref_img, flt_img
+
+
+def _tie_point_centres(tie_df: pd.DataFrame) -> set:
+    return {
+        (round(x - 0.5), round(y - 0.5))
+        for x, y in zip(tie_df["ref_pxl_x"], tie_df["ref_pxl_y"], strict=True)
+    }
+
+
+@pytest.mark.parametrize(
+    "method, kwargs, partial_centres",
+    [
+        (imreg.TIE_METHOD_PHASE_CORR, {}, {(16, 16), (48, 16)}),
+        (imreg.TIE_METHOD_TEMPLATE_MATCH, {"search_area": 4}, {(52, 20)}),
+    ],
+)
+def test_generate_tie_points_min_valid_frac(tmp_path, method, kwargs, partial_centres):
+    """
+    E6: ``min_valid_frac`` sets the fraction of valid pixels a candidate's
+    windows need (it was fixed at 0.8): the windows that are 62–70 % valid are
+    skipped by default and matched with ``min_valid_frac=0.6``.
+    """
+    ref_img, flt_img = _pair_with_nodata_blocks(tmp_path)
+    common = dict(method=method, pixel_gap=32, win_size=32, use_pbar=False, **kwargs)
+    default_df = imreg_tp.generate_tie_points(ref_img, flt_img, **common)
+    loose_df = imreg_tp.generate_tie_points(ref_img, flt_img, min_valid_frac=0.6, **common)
+    default_pts = _tie_point_centres(default_df)
+    loose_pts = _tie_point_centres(loose_df)
+    assert len(default_pts) >= 5
+    assert not partial_centres & default_pts
+    assert loose_pts == default_pts | partial_centres
+    strict_df = imreg_tp.generate_tie_points(ref_img, flt_img, min_valid_frac=1.0, **common)
+    assert _tie_point_centres(strict_df) <= default_pts
+    for bad in (0.0, -0.5, 1.5):
+        with pytest.raises(rsgispy.RSGISPyException, match="min_valid_frac"):
+            imreg_tp.generate_tie_points(ref_img, flt_img, min_valid_frac=bad, **common)
+
+
+def test_coregister_images_passes_min_valid_frac(tmp_path, monkeypatch):
+    """E6: ``coregister_images`` passes ``min_valid_frac`` to the tie points."""
+    seen = {}
+
+    def fake_generate(*args, **kwargs):
+        seen.update(kwargs)
+        return None
+
+    monkeypatch.setattr(imreg_warp, "generate_tie_points", fake_generate)
+    ref_img, flt_img = _shifted_pair(tmp_path)
+    with pytest.raises(rsgispy.RSGISPyException, match="No tie points"):
+        imreg_warp.coregister_images(
+            ref_img, flt_img, str(tmp_path / "out.tif"), min_valid_frac=0.55, use_pbar=False
+        )
+    assert seen["min_valid_frac"] == 0.55

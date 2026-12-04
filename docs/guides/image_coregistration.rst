@@ -222,10 +222,11 @@ Step 3 — Generating tie points
 :func:`rsgispy.imageregistration.tiepoints.generate_tie_points` places
 candidate points on a grid every ``pixel_gap`` pixels and, for each, finds the
 location in the floating image that best matches a ``win_size`` × ``win_size``
-window of the reference image. Candidates are skipped where more than 20 % of
-the window is no data, where the window has too little texture (standard
-deviation below ``sd_ref_thres`` / ``sd_flt_thres``), or where the best match
-scores below ``threshold``. Two matching methods:
+window of the reference image. Candidates are skipped where less than
+``min_valid_frac`` (default 0.8) of the window, or of the floating image's
+window or search area, is valid (not no data), where the window has too little
+texture (standard deviation below ``sd_ref_thres`` / ``sd_flt_thres``), or
+where the best match scores below ``threshold``. Two matching methods:
 
 * ``TIE_METHOD_TEMPLATE_MATCH`` slides the window over a search area of
   ±``search_area`` pixels and computes ``metric_type`` (correlation by
@@ -522,7 +523,8 @@ Common problems
   offset (measure it first with ``find_image_offset``), ``threshold`` is too
   high for the images, the windows are mostly no data or cloud, or the band
   has little texture (water, snow, uniform fields). Increase ``search_area``,
-  lower ``threshold``, use a larger ``win_size`` or a different band.
+  lower ``threshold`` (or ``min_valid_frac``, for images with scattered no
+  data), use a larger ``win_size`` or a different band.
 * **"RANSAC failed to find a consensus set"** or most points are outliers —
   ``residual_thres`` is too small, the model is too simple for the distortion,
   or the matches are dominated by a repeated pattern. Look at the tie points

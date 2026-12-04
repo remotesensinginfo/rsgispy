@@ -775,6 +775,7 @@ def coregister_images(
     out_gcp_file: Optional[Union[str, os.PathLike]] = None,
     rnd_seed: Optional[int] = None,
     *,
+    min_valid_frac: float = 0.8,
     gdalformat: str = "GTIFF",
     datatype: Optional[int] = None,
     no_data_val: Optional[float] = None,
@@ -820,6 +821,10 @@ def coregister_images(
     :param match_ref_grid: Resample onto ``in_ref_img`` grid (Default = ``True``).
     :param out_gcp_file: Optional path to save filtered inlier tie points.
     :param rnd_seed: Optional RNG seed for reproducible RANSAC sampling.
+    :param min_valid_frac: Minimum fraction of valid pixels in the windows of a
+                           candidate tie point (see
+                           :func:`~rsgispy.imageregistration.tiepoints.generate_tie_points`;
+                           Default = ``0.8``).
     :param gdalformat: Output GDAL format name (Default = ``'GTIFF'``).
     :param datatype: Optional ``rsgispy.TYPE_*`` output data type (``None``
                      preserves input pixel dtype).
@@ -864,6 +869,7 @@ def coregister_images(
         sub_pxl_res=sub_pxl_res,
         metric_type=metric_type,
         use_pbar=use_pbar,
+        min_valid_frac=min_valid_frac,
     )
     if tie_df is None or len(tie_df) == 0:
         raise rsgispy.RSGISPyException(
