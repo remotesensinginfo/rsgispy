@@ -13,12 +13,14 @@ import pytest
 
 from rsgispy.ml import chips
 from rsgispy.ml.chips import _schema
+from rsgispy.ml.chips.packs import PACK_CHECKS
 from rsgispy.ml.chips.spec import DatasetSpec
 from rsgispy.ml.chips.validate import CHECKS
 
 from chips_scene import DOCS_FORMATS, EXAMPLE_DATASET_JSON
 
 CHIP_DATASET_RST = os.path.join(DOCS_FORMATS, "chip_dataset.rst")
+TRAINING_PACK_RST = os.path.join(DOCS_FORMATS, "training_pack.rst")
 
 
 def _read(path):
@@ -97,3 +99,24 @@ def test_spec_page_version_matches_the_code():
     text = _read(CHIP_DATASET_RST)
     assert f":Format version: {_schema.SCHEMA_VERSION}" in text
     assert f".. |chips_schema_version| replace:: {_schema.SCHEMA_VERSION}" in text
+
+
+def test_training_pack_tables_list_the_pack_fields():
+    text = _read(TRAINING_PACK_RST)
+    for prefix, defined in (("training-pack-fields", _schema.PACK_MANIFEST_FIELD_TABLES),
+                            ("training-pack-sample-fields", _schema.PACK_SAMPLE_FIELD_TABLES)):
+        tables = _rst_tables(text, prefix)
+        assert set(tables) == set(defined), prefix
+        for name, fields in defined.items():
+            assert tables[name] == [f.name for f in fields], f"fields of '{name}'"
+
+
+def test_training_pack_checks_table_lists_the_checks():
+    tables = _rst_tables(_read(TRAINING_PACK_RST), "training-pack")
+    assert tables["checks"] == list(PACK_CHECKS)
+
+
+def test_training_pack_page_version_matches_the_code():
+    text = _read(TRAINING_PACK_RST)
+    assert f":Format version: {_schema.PACK_VERSION}" in text
+    assert f".. |pack_version| replace:: {_schema.PACK_VERSION}" in text

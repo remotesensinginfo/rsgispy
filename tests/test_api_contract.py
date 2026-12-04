@@ -388,6 +388,7 @@ CLI_MODULES = [
     "batchconvert2cog",
     "buildimglut",
     "calcimgstats",
+    "chips",
     "chkgdalfile",
     "copybandnames",
     "filehash",

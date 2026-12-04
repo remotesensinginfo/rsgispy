@@ -121,6 +121,40 @@ Added
     read for temporal augmentation). ``torch`` is optional: install it with
     the new ``torch`` extra (``pip install "rsgispy[torch]"``); it is imported
     only when the dataset class is used.
+  * :func:`~rsgispy.ml.chips.export_training_pack` writes a **training
+    pack**: a frozen, shuffled copy of a selection of samples for fast
+    training, which is read without the dataset. There are two encodings:
+    WebDataset tar shards (``fmt="webdataset"``, the default; streamed, and
+    written and read with the standard library) and a Zarr v3 store
+    (``fmt="zarr"``; random access, written and read by rsgispy without the
+    ``zarr`` package, and readable by zarr-python and xarray). Its
+    ``manifest.json`` records the selection, the dataset version, the band
+    scales, the normalisation statistics and the size and SHA-256 hash of
+    every file. :func:`~rsgispy.ml.chips.open_training_pack`,
+    :func:`~rsgispy.ml.chips.iter_training_pack` and
+    :func:`~rsgispy.ml.chips.validate_training_pack` read and check packs,
+    and :class:`~rsgispy.ml.chips.TorchPackDataset` reads them in PyTorch:
+    over WebDataset shards it streams the shards in a new order each epoch
+    through a shuffle buffer and gives each sample exactly once per epoch
+    across ``DataLoader`` workers and distributed ranks; over Zarr it has
+    random access. The pack format is specified in
+    :doc:`formats/training_pack`.
+  * :func:`~rsgispy.ml.chips.export_geoparquet` writes the chips, or the
+    labels of a target with their chips, as GeoParquet (optionally with STAC
+    column names), and :func:`~rsgispy.ml.chips.export_stac` writes a static
+    STAC 1.1 catalogue with a collection per target and an item per label,
+    using the label, ml-aoi and projection extensions (validity periods
+    become ``start_datetime`` and ``end_datetime``).
+  * A new command-line tool, ``rsgischips``, creates datasets, adds chips,
+    extracts inputs and labels, sets review statuses and validity periods,
+    applies label edits, validates and summarises datasets, and exports
+    training packs, GeoParquet and STAC.
+  * A new guide, :doc:`guides/cnn_training_chips`, goes from automated
+    labels to a trained CNN, with code from an example script that the test
+    suite runs.
+  * A new ``chips`` extra (``pyarrow``, ``pystac``, ``zarr``) for the
+    GeoParquet export, STAC validation and opening Zarr packs with
+    zarr-python; it is part of ``all``.
 
 0.6.0
 -----

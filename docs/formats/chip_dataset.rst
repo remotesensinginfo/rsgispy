@@ -2216,6 +2216,158 @@ The JSON Schema of a statistics file is also generated from rsgispy's code:
 .. literalinclude:: chip_dataset/norm_stats.schema.json
    :language: json
 
+Exports
+-------
+
+A dataset can be exported to community formats. Exports are copies: the
+dataset stays the working copy, and rsgispy never reads an export back into
+it. They are normally written to ``exports/<name>/`` in the dataset folder.
+
+Training packs
+~~~~~~~~~~~~~~
+
+:func:`~rsgispy.ml.chips.export_training_pack` writes a frozen, shuffled
+selection of samples for training, as WebDataset tar shards or a Zarr v3
+store. That format is specified in :doc:`training_pack`.
+
+GeoParquet
+~~~~~~~~~~
+
+:func:`~rsgispy.ml.chips.export_geoparquet` writes the ``chips`` layer, or the
+labels of one target joined with their chips, as one
+`GeoParquet <https://geoparquet.org>`__ 1.0 table. Every chip and label is
+written, whatever its status, split or ``active`` flag.
+
+* The columns keep their names and types: ``TEXT`` as strings, ``INTEGER``
+  as 64-bit integers, ``REAL`` as doubles and ``DATE`` as dates. Columns that
+  users added keep their names, with the type pandas reads them as.
+* A table of labels has the columns of the target layer, then those of the
+  chip. A chip column whose name the target layer also uses (``qa_flags``)
+  is renamed ``chip_<column>``.
+* The geometry (``geometry``, WKB) is the footprint in the index CRS.
+* The Parquet metadata key ``rsgispy_provenance`` holds a JSON object with
+  the rsgispy version, the time of writing, ``dataset_id``,
+  ``dataset_version``, ``schema_version``, ``target`` and ``stac``.
+
+With ``stac=True`` the columns are named as in STAC and
+`stac-geoparquet <https://github.com/stac-utils/stac-geoparquet>`__ (see the
+mapping below): the other columns are named ``rsgispy:<column>``, the dates of
+the period are timestamps in UTC, and the geometry is in longitude and
+latitude (``OGC:CRS84``), split at the antimeridian.
+
+STAC
+~~~~
+
+:func:`~rsgispy.ml.chips.export_stac` writes a static, self-contained
+`STAC <https://stacspec.org>`__ 1.1.0 catalogue of the labels:
+
+.. code-block:: text
+
+   <out>/
+     catalog.json                           # the dataset
+     <target>/collection.json               # a collection for each target
+     <target>/<label_id>/<label_id>.json    # an item for each label
+     <target>/<label_id>/labels.geojson     # chip targets: the label
+
+* The **catalogue** has the dataset's ``id``, ``title`` and ``description``,
+  and ``rsgispy:dataset_version`` and ``rsgispy:schema_version``.
+* A **collection** has the id ``<dataset id>-<target>``, the target's
+  description, the dataset's licence (``other`` when it is not an SPDX id),
+  keywords and providers, the extent of its items, and summaries of
+  ``label:type``, ``label:tasks``, ``label:methods``, ``label:classes``,
+  ``ml-aoi:split`` and ``proj:code``. The target's description is kept as
+  ``rsgispy:target``, ``rsgispy:task``, ``rsgispy:classes`` (value, name,
+  colour and description of each class), and ``rsgispy:unit``,
+  ``rsgispy:nodata``, ``rsgispy:ignore_value``, ``rsgispy:scale``,
+  ``rsgispy:offset`` and ``rsgispy:n_outputs`` where they are set.
+* An **item** uses the
+  `label <https://github.com/stac-extensions/label>`__ (v1.0.1),
+  `ml-aoi <https://github.com/stac-extensions/ml-aoi>`__ (v0.2.0) and
+  `projection <https://github.com/stac-extensions/projection>`__ (v2.0.0)
+  extensions. Its ``labels`` asset (roles ``labels``, ``ml-aoi:role``
+  ``label``) is the label raster of a pixel target (``label:type``
+  ``raster``, ``label:properties`` null), or for a chip target a
+  ``labels.geojson`` file with one feature, the chip's footprint, whose
+  property named after the target holds the label (``label:type``
+  ``vector``, ``label:properties`` ``[<target>]``). Each acquisition of each
+  input is an asset (roles ``data``, ``ml-aoi:role`` ``feature``).
+* Links, and the hrefs of local rasters, are relative, so the catalogue and
+  the dataset folder can be moved together.
+
+The fields map to STAC as follows:
+
+.. list-table:: Mapping to STAC
+   :header-rows: 1
+   :widths: 24 46 30
+
+   * - Index
+     - STAC item
+     - GeoParquet with ``stac=True``
+   * - ``label_id`` (``chip_id`` in a table of chips)
+     - ``id``
+     - ``id``
+   * - ``valid_start``, ``valid_end``
+     - ``start_datetime`` is the start of the first day
+       (``YYYY-MM-DDT00:00:00Z``) and ``end_datetime`` the end of the last day
+       (``YYYY-MM-DDT23:59:59Z``). ``datetime`` is the start when the period
+       is a single day, and ``null`` otherwise.
+     - ``datetime``, ``start_datetime``, ``end_datetime`` (timestamps, UTC)
+   * - ``proj_code``
+     - ``proj:code``
+     - ``proj:code``
+   * - ``proj_xmin``, ``proj_ymin``, ``proj_xmax``, ``proj_ymax``
+     - ``proj:bbox``: ``[xmin, ymin, xmax, ymax]`` in the native CRS
+     - ``proj:bbox``
+   * - ``height``, ``width``
+     - ``proj:shape``: ``[height, width]``
+     - ``proj:shape``
+   * - ``split``
+     - ``ml-aoi:split`` (left out when the chip has no split)
+     - ``ml-aoi:split``
+   * - The footprint
+     - ``geometry`` and ``bbox`` in longitude and latitude. A footprint that
+       crosses the antimeridian is a MultiPolygon split at ±180°, and its
+       ``bbox`` has ``west > east``.
+     - ``geometry``
+   * - ``method``
+     - ``label:methods``: ``automated`` and ``derived`` give
+       ``["automated"]``, ``manual`` gives ``["manual"]``, and
+       ``automated_edited`` gives ``["automated", "manual"]``. The value is
+       also kept as ``rsgispy:method``.
+     - ``rsgispy:method``
+   * - The target's ``task``
+     - ``label:tasks``: ``["segmentation"]`` for ``segmentation``,
+       ``["classification"]`` for chip classification (single and
+       multi-label), and ``["regression"]`` for pixel and chip regression.
+     -
+   * - The target's ``classes``
+     - ``label:classes``: ``[{"name": null, "classes": [<values>]}]`` for a
+       raster label, or with ``"name": "<target>"`` for a vector label.
+     -
+   * - ``label_path``
+     - The ``labels`` asset of a pixel target, with its ``bands``
+       (``data_type``, ``nodata`` and ``unit``).
+     - ``rsgispy:label_path``
+   * - ``value``, ``values``
+     - The label in ``labels.geojson``: a class, a sorted list of classes, a
+       value or a list of values, as in a training pack.
+     - ``rsgispy:value``, ``rsgispy:values``
+   * - ``class_counts``, ``value_stats``
+     - ``label:overviews``: the counts of each class value, or the ``min``,
+       ``max``, ``mean`` and ``std`` of each band (``<stat>_<band>`` when
+       there are several bands).
+     - ``rsgispy:class_counts``, ``rsgispy:value_stats``
+   * - ``chip_inputs`` rows of the chip
+     - An asset ``<input>_s<step>_v<variant>`` for each, whose href is
+       ``path``, with ``start_datetime`` and ``end_datetime`` from
+       ``acq_start`` and ``acq_end`` and the input's ``bands`` (``name``,
+       ``description``, ``nodata``, ``data_type`` and ``unit``).
+     -
+   * - Other columns of the label and its chip
+     - ``rsgispy:<column>``, left out when null. ``auto_label_path`` and
+       ``weight_path`` are not exported.
+     - ``rsgispy:<column>``
+
 What makes a dataset valid
 --------------------------
 

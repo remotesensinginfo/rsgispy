@@ -17,40 +17,22 @@ from rsgispy.ml import chips
 from rsgispy.ml.chips import _gpkg, _schema
 from rsgispy.ml.scaling import FeatureScaler
 
-from chips_scene import basic_spec, box_row, rng_image
-from conftest import write_raster
+from chips_scene import (
+    SECOND_STATUS,
+    basic_spec,
+    box_row,
+    build_train_scene,
+    chip_label as _chip_label,
+    insert_labels as _insert_labels,
+    seg_label as _seg_label,
+)
 
-CODE = "EPSG:32750"
-X0, Y0 = 402560.0, 9012480.0
 UTM30 = "EPSG:32630"
-PALSAR_YEARS = (2007, 2008, 2009, 2010)
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _insert_labels(ds, target, rows):
-    geoms = ds.chips().set_index("chip_id").geometry
-    with _gpkg.open_index(ds.index_path) as con, _gpkg.transaction(con):
-        _gpkg.insert_rows(con, _schema.target_layer(target), rows,
-                          geoms=[geoms[r["chip_id"]] for r in rows])
-
-
-def _seg_label(chip_id, k, vs, ve, status, **extra):
-    row = {"label_id": f"{chip_id}_{k}", "chip_id": chip_id, "valid_start": vs, "valid_end": ve,
-           "method": "automated", "status": status, "weight": 1.0,
-           "label_path": f"labels/mangrove/auto/{chip_id}_{k}.tif"}
-    row.update(extra)
-    return row
-
-
-def _chip_label(chip_id, k, vs, ve, status, **extra):
-    row = {"label_id": f"{chip_id}_{k}", "chip_id": chip_id, "valid_start": vs, "valid_end": ve,
-           "method": "manual", "status": status, "weight": 1.0}
-    row.update(extra)
-    return row
 
 
 def _grid_dataset(tmp_path, n_x=12, n_y=12, step=200.0, name="ds", **chip_extra):
@@ -298,75 +280,10 @@ def test_split_errors(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _scene_spec():
-    spec = basic_spec()
-    spec["inputs"]["s2"]["bands"] = [
-        {"name": "B04", "common_name": "red", "scale": 0.0001, "offset": -0.1},
-        {"name": "B08", "common_name": "nir", "scale": 0.0001, "offset": -0.1},
-    ]
-    spec["inputs"]["palsar"] = {"bands": ["HH", "HV"], "dtype": "uint16", "nodata": 0, "required": False}
-    spec["targets"]["mangrove"] = {
-        "task": "segmentation",
-        "classes": [{"value": 0, "name": "other"}, {"value": 1, "name": "mangrove"}],
-        "nodata": 255, "ignore_value": 254,
-    }
-    spec["targets"]["kind"] = {"task": "chip_classification",
-                               "classes": [{"value": 0, "name": "a"}, {"value": 1, "name": "b"},
-                                           {"value": 2, "name": "c"}]}
-    spec["targets"]["tags"] = {"task": "chip_multilabel",
-                               "classes": [{"value": 1, "name": "x"}, {"value": 2, "name": "y"},
-                                           {"value": 4, "name": "z"}]}
-    spec["targets"]["height"] = {"task": "chip_regression", "n_outputs": 2}
-    return spec
-
-
-SCENE_SPLITS = ("train", "train", "train", "test")
-SECOND_STATUS = ("corrected", "unchecked", "confirmed", "confirmed")
-
-
 @pytest.fixture
 def scene(tmp_path):
     """Four chips, annual PALSAR mosaics 2007-2010, one S2 image and two labels per chip."""
-    ds = chips.create_chip_dataset(str(tmp_path / "ds"), _scene_spec())
-    boxes = [(X0 + 320.0 * (k % 2), Y0 - 320.0 * (k // 2)) for k in range(4)]
-    chips.add_chips(ds, pd.DataFrame([box_row(CODE, x, y, split=s)
-                                      for (x, y), s in zip(boxes, SCENE_SPLITS, strict=True)]))
-    ids = list(ds.chips().sort_values(["proj_ymax", "proj_xmin"], ascending=[False, True])["chip_id"])
-    for year in PALSAR_YEARS:
-        data = rng_image((2, 48, 48), seed=year)
-        data[:, 3:6, 2:9] = 0  # nodata pixels inside chip 1
-        img = write_raster(tmp_path / f"palsar_{year}.tif", data, nodata=0, crs=CODE, origin=(X0, Y0),
-                           pixel_size=10.0)
-        chips.assign_input_sources(ds, "palsar", str(img), dates=(f"{year}-06-01", f"{year}-10-31"))
-    s2 = rng_image((2, 48, 48), seed=99, low=500, high=4000)
-    s2[:, 40:44, 40:44] = 0
-    s2_img = write_raster(tmp_path / "s2_2019.tif", s2, nodata=0, crs=CODE, origin=(X0, Y0),
-                          pixel_size=10.0)
-    chips.assign_input_sources(ds, "s2", str(s2_img), dates="2019-07-01")
-    seg, kind, tags, height = [], [], [], []
-    for k, cid in enumerate(ids):
-        seg += [_seg_label(cid, 1, "2007-01-01", "2010-05-30", "confirmed"),
-                _seg_label(cid, 2, "2010-05-31", "2020-12-31", SECOND_STATUS[k])]
-        kind.append(_chip_label(cid, 1, "2007-01-01", "2020-12-31", "confirmed", value=k % 3))
-        tags.append(_chip_label(cid, 1, "2007-01-01", "2020-12-31", "confirmed",
-                                values=json.dumps([4, 1] if k % 2 else [2])))
-        height.append(_chip_label(cid, 1, "2007-01-01", "2020-12-31", "confirmed",
-                                  values=json.dumps([float(k), 10.0 + k])))
-    _insert_labels(ds, "mangrove", seg)
-    _insert_labels(ds, "kind", kind)
-    _insert_labels(ds, "tags", tags)
-    _insert_labels(ds, "height", height)
-    lab = np.zeros((16, 16), dtype="uint8")
-    lab[:8] = 1
-    lab[0, :4] = 255
-    lab[1, :2] = 254
-    for k, cid in enumerate(ids):
-        x, y = boxes[k]
-        for n in (1, 2):
-            chips.extract.write_label_file(ds, "mangrove", f"{cid}_{n}", cid, lab[None],
-                                           _schema.label_relpath("mangrove", f"{cid}_{n}"), CODE,
-                                           (x, y - 160.0, x + 160.0, y))
-    return ds, ids
+    return build_train_scene(tmp_path)
 
 
 def _pixels(ds, name, images, apply_scale=True):

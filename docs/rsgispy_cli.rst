@@ -1,8 +1,8 @@
 rsgispy.cli
 ===========
 
-The :mod:`rsgispy.cli` subpackage provides 12 pure-Python command-line tools
-ported from RSGISLib with standardised option names, multi-file/glob input
+The :mod:`rsgispy.cli` subpackage provides 13 pure-Python command-line tools,
+most ported from RSGISLib, with standardised option names, multi-file/glob input
 handling, JSON output modes where applicable, and zero ``osgeo`` or external
 shell dependencies.
 
@@ -40,6 +40,14 @@ Available Command-Line Tools
    * - ``rsgiscalcimgstats``
      - Populate continuous or thematic image statistics, histograms, and
        pyramids.
+   * - ``rsgischips``
+     - Create and manage chip datasets for training CNNs
+       (:mod:`rsgispy.ml.chips`) with the subcommands ``create``,
+       ``add-chips``, ``extract``, ``status``, ``validity``, ``apply-edits``,
+       ``validate`` (exit status 1 on errors), ``summary`` and ``export``
+       (``--fmt webdataset|zarr|geoparquet|stac``). Uses ``-d`` /
+       ``--dataset`` for the dataset folder; lists of ids can be read from a
+       file with ``@file``.
    * - ``rsgischkgdalfile``
      - Validate GDAL raster or vector datasets and optionally delete corrupt
        files.
@@ -80,6 +88,10 @@ Module Reference
    :undoc-members:
 
 .. automodule:: rsgispy.cli.calcimgstats
+   :members:
+   :undoc-members:
+
+.. automodule:: rsgispy.cli.chips
    :members:
    :undoc-members:
 

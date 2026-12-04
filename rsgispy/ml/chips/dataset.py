@@ -468,11 +468,12 @@ def write_format_files(out_dir: PathLike) -> List[str]:
     """
     Write the files of the format specifications that are generated from the
     code: the JSON Schemas of ``dataset.json`` and of the normalisation
-    statistics files, and the SQL of ``chips.gpkg``.
+    statistics files, the SQL of ``chips.gpkg``, and the JSON Schemas of a
+    training pack's ``manifest.json`` and sample records.
     The copies in ``docs/formats/`` are checked against these by the tests.
 
-    :param out_dir: Output folder (the sub-folder ``chip_dataset/`` is
-                    created).
+    :param out_dir: Output folder (the sub-folders ``chip_dataset/`` and
+                    ``training_pack/`` are created).
     :return: The paths written.
 
     .. code:: python
@@ -489,6 +490,12 @@ def write_format_files(out_dir: PathLike) -> List[str]:
         os.path.join("chip_dataset", "chips_gpkg.sql"): _schema.chips_gpkg_sql(),
         os.path.join("chip_dataset", "norm_stats.schema.json"): _schema.to_json_text(
             _schema.norm_stats_json_schema()
+        ),
+        os.path.join("training_pack", "manifest.schema.json"): _schema.to_json_text(
+            _schema.manifest_json_schema()
+        ),
+        os.path.join("training_pack", "sample.schema.json"): _schema.to_json_text(
+            _schema.sample_json_schema()
         ),
     }
     paths = []

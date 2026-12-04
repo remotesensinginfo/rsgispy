@@ -268,6 +268,65 @@ matching acquisitions, which gives temporal augmentation.
 
 .. autoclass:: rsgispy.ml.chips.TorchChipDataset
 
+Training packs
+--------------
+
+A training pack is a frozen, shuffled copy of a selection of samples, written
+for fast reading in training: WebDataset tar shards (the default; streamed,
+and written and read with no extra package) or a Zarr v3 store (random
+access). A pack is read without the dataset it came from, by rsgispy or by
+other tools (the ``webdataset`` library, zarr-python, xarray). Its format is
+specified in :doc:`/formats/training_pack`.
+
+.. code:: python
+
+    import torch
+    from rsgispy.ml.chips import TorchPackDataset, export_training_pack
+
+    pack_dir = export_training_pack("my_chips", "my_chips/exports/mangrove_s2", target="mangrove",
+                                    inputs=["s2"], splits=["train", "validate"], stats="s2_train",
+                                    rnd_seed=42, n_jobs=8)
+    train = TorchPackDataset(pack_dir, "train", stats="pack", rnd_seed=42)
+    loader = torch.utils.data.DataLoader(train, batch_size=16, num_workers=4)
+    for epoch in range(10):
+        train.set_epoch(epoch)
+        for batch in loader:
+            x, y = batch["inputs"]["s2"], batch["label"]
+
+Over WebDataset shards, :class:`~rsgispy.ml.chips.TorchPackDataset` is an
+iterable dataset: each epoch it reads the shards in a new order (set with
+``set_epoch``) through a shuffle buffer, and gives each sample exactly once
+across the DataLoader workers and distributed ranks, so the DataLoader must
+not shuffle. Over a Zarr pack it is a map-style dataset, which the DataLoader
+can shuffle and sample.
+
+.. autofunction:: rsgispy.ml.chips.export_training_pack
+
+.. autofunction:: rsgispy.ml.chips.open_training_pack
+
+.. autoclass:: rsgispy.ml.chips.TrainingPack
+   :members:
+
+.. autofunction:: rsgispy.ml.chips.iter_training_pack
+
+.. autofunction:: rsgispy.ml.chips.validate_training_pack
+
+.. autoclass:: rsgispy.ml.chips.TorchPackDataset
+   :members: set_epoch
+
+Other exports
+-------------
+
+The chip index can be exported as GeoParquet (a flat table, also with STAC
+column names) and the labels as a static STAC catalogue with the label,
+ml-aoi and projection extensions. The mappings are specified in
+:doc:`/formats/chip_dataset`. Both are also available on the command line
+(``rsgischips export --fmt geoparquet|stac``).
+
+.. autofunction:: rsgispy.ml.chips.export_geoparquet
+
+.. autofunction:: rsgispy.ml.chips.export_stac
+
 Content hashes
 --------------
 

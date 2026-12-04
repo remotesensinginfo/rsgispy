@@ -13,6 +13,9 @@ Formats
 
 * :doc:`chip_dataset` — a dataset of image chips for training CNNs:
   ``dataset.json``, the chip index ``chips.gpkg`` and the chip rasters.
+* :doc:`training_pack` — a frozen, self-describing selection of samples from
+  a chip dataset, for training: ``manifest.json``, sample tables and the
+  samples as WebDataset tar shards or a Zarr v3 store.
 
 Conventions shared by all formats
 ---------------------------------

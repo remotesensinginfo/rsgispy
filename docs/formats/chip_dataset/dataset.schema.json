@@ -327,7 +327,8 @@
             "q1",
             "q3",
             "sum",
-            "rms"
+            "rms",
+            null
           ],
           "description": "Resampling used when a source is warped.",
           "default": "nearest"
@@ -347,7 +348,8 @@
             "uint64",
             "int64",
             "float32",
-            "float64"
+            "float64",
+            null
           ],
           "description": "Stored data type."
         },
@@ -561,7 +563,8 @@
             "uint64",
             "int64",
             "float32",
-            "float64"
+            "float64",
+            null
           ],
           "description": "Stored data type of label rasters."
         },
@@ -632,7 +635,8 @@
             "q1",
             "q3",
             "sum",
-            "rms"
+            "rms",
+            null
           ],
           "description": "Resampling used when a source is warped.",
           "default": "nearest"
