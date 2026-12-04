@@ -55,6 +55,16 @@ def calc_acc_stats_img(
     ``vec_file`` normalised by class areas derived directly from ``cls_img``
     and ``class_names_lut`` (without requiring a raster attribute table).
 
+    The mapped classes are the strata of the sample (Olofsson et al. 2014):
+    a class with mapped area but no sample points classified as it raises
+    :class:`rsgispy.RSGISPyException`, as the area-weighted estimates are
+    then undefined. ``quantity_metrics['C Conf Interval']`` holds the
+    half-widths of the 90/95/98/99% confidence intervals of the
+    area-weighted overall accuracy (Olofsson et al. 2014, eq. 5; NaN when a
+    mapped class has a single sample point). Samples with no reference or
+    classified label (``None``, NaN or an empty string) are ignored, with a
+    warning.
+
     :param vec_file: Input vector file path or :class:`geopandas.GeoDataFrame`
                      containing reference and classified labels.
     :param vec_lyr: Input vector layer name (or ``None``).
@@ -127,7 +137,9 @@ def calc_acc_stats_ptonly(
 ) -> Dict[str, Any]:
     """
     Calculate point-only classification accuracy metrics from reference and
-    classified sample columns in ``vec_file``.
+    classified sample columns in ``vec_file``. Samples with no reference or
+    classified label (``None``, NaN or an empty string) are ignored, with a
+    warning.
 
     :param vec_file: Input vector file path or :class:`geopandas.GeoDataFrame`
                      containing reference and classified labels.
@@ -190,6 +202,14 @@ def calc_acc_stats_img_bootstrap_conf(
     percentile bounds) for image area-weighted classification accuracy
     statistics computed by :func:`calc_acc_stats_img`.
 
+    The mapped classes are the strata of the sample (Olofsson et al. 2014),
+    so each bootstrap sample is drawn separately from the points of each
+    mapped class, in proportion to their number and with at least one point
+    per class. Runs in which a per-class metric is undefined (e.g., a class
+    with no reference points in the bootstrap sample) are left out of its
+    summary, which is NaN if the metric is never defined. Samples with no
+    reference or classified label are ignored, with a warning.
+
     :param vec_file: Input vector file path or :class:`geopandas.GeoDataFrame`
                      containing reference and classified labels.
     :param vec_lyr: Input vector layer name (or ``None``).
@@ -202,9 +222,11 @@ def calc_acc_stats_img_bootstrap_conf(
     :param out_json_file: Optional output JSON file path (Default = ``None``).
     :param sample_frac: Fraction of samples drawn with replacement in each
                         bootstrap iteration when ``sample_n_smps`` is ``None``
-                        (Default = ``0.2``).
+                        (Default = ``0.2``), applied to each mapped class.
     :param sample_n_smps: Explicit number of samples drawn per bootstrap
-                          iteration (overrides ``sample_frac`` when provided).
+                          iteration (overrides ``sample_frac`` when provided),
+                          shared between the mapped classes in proportion to
+                          their number of points.
     :param bootstrap_n: Number of bootstrap iterations (Default = ``1000``).
     :param cls_img_band: 1-based band index within ``cls_img``
                          (Default = ``1``).
@@ -246,17 +268,31 @@ def calc_acc_stats_img_bootstrap_conf(
         use_pbar=use_pbar,
     )
 
+    # The map classes are the strata of the sample (Olofsson et al. 2014):
+    # resample each one separately so that every stratum keeps its points.
+    strata = [
+        np.flatnonzero(cls_int_vals == cls_id) for cls_id in np.unique(cls_int_vals)
+    ]
+    smpl_frac = n_samples / float(n_total)
+    strata_n_smps = [max(1, round(stratum.size * smpl_frac)) for stratum in strata]
+
     rng = resolve_rng(rnd_seed)
     tqdm_cls = rsgispy.get_tqdm()
     acc_metrics_runs: List[Dict[str, Any]] = []
     for _ in tqdm_cls(range(bootstrap_n), disable=not use_pbar):
-        bs_idx = rng.integers(0, n_total, size=n_samples)
+        bs_idx = np.concatenate(
+            [
+                stratum[rng.integers(0, stratum.size, size=stratum_n)]
+                for stratum, stratum_n in zip(strata, strata_n_smps)
+            ]
+        )
         acc_metrics_runs.append(
             calc_class_area_accuracy_metrics(
                 ref_int_vals[bs_idx],
                 cls_int_vals[bs_idx],
                 cls_id_areas,
                 unq_cls_names,
+                undefined=np.nan,
             )
         )
 
@@ -288,6 +324,12 @@ def calc_acc_stats_ptonly_bootstrap_conf(
     Estimate bootstrap confidence intervals (mean, median, and 90th/95th/99th
     percentile bounds) for point-only classification accuracy statistics
     computed by :func:`calc_acc_stats_ptonly`.
+
+    Runs in which a per-class metric is undefined (a class with no
+    classified or no reference points in the bootstrap sample) are left out
+    of its summary, which is NaN if the metric is never defined; the macro
+    and weighted averages of each run leave such classes out. Samples with
+    no reference or classified label are ignored, with a warning.
 
     :param vec_file: Input vector file path or :class:`geopandas.GeoDataFrame`
                      containing reference and classified labels.
@@ -340,6 +382,7 @@ def calc_acc_stats_ptonly_bootstrap_conf(
                 ref_int_vals[bs_idx],
                 cls_int_vals[bs_idx],
                 unq_cls_names,
+                undefined=np.nan,
             )
         )
 
@@ -360,6 +403,10 @@ def _sample_img_at_pts(
     """Pixel values of band ``img_band`` at the points (NaN outside or nodata)."""
     vals = np.full(x_coords.size, np.nan, dtype=np.float64)
     with rasterio.open(img_path) as src:
+        if img_band < 1 or img_band > src.count:
+            raise rsgispy.RSGISPyException(
+                f"Band {img_band} is not in {img_path}, which has {src.count} band(s)."
+            )
         rows, cols = rasterio.transform.rowcol(src.transform, x_coords, y_coords)
         rows = np.asarray(rows, dtype=np.int64)
         cols = np.asarray(cols, dtype=np.int64)
@@ -367,8 +414,11 @@ def _sample_img_at_pts(
         if np.any(inside):
             arr = src.read(img_band)
             vals[inside] = arr[rows[inside], cols[inside]].astype(np.float64)
-        if src.nodata is not None and not np.isnan(src.nodata):
-            vals[vals == float(src.nodata)] = np.nan
+        # The band's own no-data value: formats such as VRT and KEA can have
+        # a different one per band (src.nodata is band 1's).
+        band_nodata = src.nodatavals[img_band - 1]
+        if band_nodata is not None and not np.isnan(band_nodata):
+            vals[vals == float(band_nodata)] = np.nan
     return vals
 
 

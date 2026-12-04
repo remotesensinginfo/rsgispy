@@ -1155,9 +1155,28 @@ _BOOTSTRAP_PERCENTILES: Tuple[float, ...] = (
 )
 
 
-def summarise_bootstrap_interval(values: Sequence[float]) -> Dict[str, Any]:
-    """Compute mean, median, and 90th/95th/99th percentile bounds."""
+def summarise_bootstrap_interval(
+    values: Sequence[float],
+    ignore_nan: bool = False,
+) -> Dict[str, Any]:
+    """
+    Compute mean, median, and 90th/95th/99th percentile bounds.
+
+    With ``ignore_nan``, NaN values (runs in which the statistic is
+    undefined) are left out, and every value is NaN when none is defined.
+    """
     arr = np.asarray(values, dtype=float)
+    if ignore_nan:
+        arr = arr[~np.isnan(arr)]
+        if arr.size == 0:
+            nan_val = float("nan")
+            return {
+                "mean": nan_val,
+                "median": nan_val,
+                "90th": [nan_val, nan_val],
+                "95th": [nan_val, nan_val],
+                "99th": [nan_val, nan_val],
+            }
     inters = np.percentile(arr, _BOOTSTRAP_PERCENTILES)
     return {
         "mean": float(np.mean(arr)),

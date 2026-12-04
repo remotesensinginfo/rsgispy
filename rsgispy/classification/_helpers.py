@@ -61,9 +61,24 @@ SamplesInput = Union[pd.DataFrame, str, os.PathLike]
 _CONF_INT_CONSTS: Tuple[float, ...] = (1.64, 1.96, 2.33, 2.58)
 
 
-def _safe_divide_scalar(num: float, denom: float) -> float:
-    """Return ``num / denom`` or ``0.0`` when ``denom <= 0``."""
-    return float(num / denom) if denom > 0 else 0.0
+def _safe_divide_scalar(num: float, denom: float, undefined: float = 0.0) -> float:
+    """Return ``num / denom``, or ``undefined`` when ``denom <= 0``."""
+    return float(num / denom) if denom > 0 else float(undefined)
+
+
+def _nan_weighted_mean(
+    values: Sequence[float],
+    weights: np.ndarray,
+    undefined: float = 0.0,
+) -> float:
+    """Weighted mean of the finite ``values``, or ``undefined`` if there are none."""
+    vals = np.asarray(values, dtype=float)
+    wts = np.asarray(weights, dtype=float)
+    use = np.isfinite(vals)
+    w_sum = float(wts[use].sum())
+    if w_sum <= 0.0:
+        return float(undefined)
+    return float(np.sum(vals[use] * wts[use]) / w_sum)
 
 
 def _wald_conf_intervals(
@@ -75,6 +90,33 @@ def _wald_conf_intervals(
     if n_samples <= 0:
         return [0.0 for _ in _CONF_INT_CONSTS]
     se_val = math.sqrt(max(0.0, acc_prop * err_prop) / float(n_samples))
+    return [float(const * se_val) for const in _CONF_INT_CONSTS]
+
+
+def _stratified_oa_conf_intervals(
+    cm: np.ndarray,
+    prop_area: np.ndarray,
+) -> List[float]:
+    """
+    Half-widths of the 90%, 95%, 98% and 99% confidence intervals of the
+    area-weighted overall accuracy for a sample stratified by map class
+    (Olofsson et al. 2014, eq. 5):
+    ``V(O) = sum_i W_i^2 U_i (1 - U_i) / (n_i - 1)``, where ``W_i`` is the
+    mapped area proportion, ``U_i`` the user's accuracy and ``n_i`` the
+    number of sample points of map class ``i`` (the rows of ``cm``). NaN when
+    a class with mapped area has fewer than two sample points.
+    """
+    weights = np.asarray(prop_area, dtype=float).ravel()
+    row_n = cm.sum(axis=1).astype(float)
+    var_acc = 0.0
+    for idx, w_val in enumerate(weights):
+        if w_val <= 0.0:
+            continue
+        if row_n[idx] < 2.0:
+            return [float("nan") for _ in _CONF_INT_CONSTS]
+        u_val = float(cm[idx, idx]) / row_n[idx]
+        var_acc += w_val**2 * u_val * (1.0 - u_val) / (row_n[idx] - 1.0)
+    se_val = math.sqrt(var_acc)
     return [float(const * se_val) for const in _CONF_INT_CONSTS]
 
 
@@ -181,8 +223,13 @@ def _calc_base_pt_metrics(
     ref_samples: np.ndarray,
     pred_samples: np.ndarray,
     cls_names: List[str],
+    undefined: float = 0.0,
 ) -> Tuple[Dict[str, Any], np.ndarray]:
-    """Compute base point classification metrics and transposed confusion matrix."""
+    """
+    Compute base point classification metrics and transposed confusion matrix.
+    Per-class metrics with a zero denominator are set to ``undefined``; when
+    it is NaN, the macro and weighted averages leave those classes out.
+    """
     # pylint: disable=too-many-locals
     n_cls = len(cls_names)
     labels = np.arange(n_cls, dtype=int)
@@ -195,7 +242,7 @@ def _calc_base_pt_metrics(
             labels=labels,
             target_names=cls_names,
             output_dict=True,
-            zero_division=0,
+            zero_division=undefined,
         )
         cohen_kappa = float(
             sklearn.metrics.cohen_kappa_score(
@@ -229,11 +276,11 @@ def _calc_base_pt_metrics(
         ref_samples, pred_samples, labels=labels
     ).T
     user_accuracy = [
-        _safe_divide_scalar(float(row[idx]), float(row.sum())) * 100.0
+        _safe_divide_scalar(float(row[idx]), float(row.sum()), undefined) * 100.0
         for idx, row in enumerate(cm)
     ]
     producer_accuracy = [
-        _safe_divide_scalar(float(col[idx]), float(col.sum())) * 100.0
+        _safe_divide_scalar(float(col[idx]), float(col.sum()), undefined) * 100.0
         for idx, col in enumerate(cm.T)
     ]
 
@@ -260,15 +307,23 @@ def calc_class_pt_accuracy_metrics(
     ref_samples: np.ndarray,
     pred_samples: np.ndarray,
     cls_names: Sequence[str],
+    undefined: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Compute point-only classification accuracy metrics dictionary.
 
     ``commission`` and ``omission`` are percentage error rates of each class
     (100 minus the user's / producer's accuracy).
+
+    Per-class metrics that are undefined because their denominator is zero
+    (a class with no predicted or no reference samples) are set to
+    ``undefined``: ``0.0`` by default, NaN in bootstrap runs so that
+    :func:`aggregate_bootstrap_runs` leaves those runs out.
     """
     cls_list = sorted(str(name) for name in cls_names)
-    acc_metrics, _ = _calc_base_pt_metrics(ref_samples, pred_samples, cls_list)
+    acc_metrics, _ = _calc_base_pt_metrics(
+        ref_samples, pred_samples, cls_list, undefined=undefined
+    )
     acc_metrics["omission"] = [
         100.0 - float(prod_val) for prod_val in acc_metrics["producer_accuracy"]
     ]
@@ -283,6 +338,7 @@ def calc_class_area_accuracy_metrics(
     pred_samples: np.ndarray,
     cls_area: np.ndarray,
     cls_names: Sequence[str],
+    undefined: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Compute area-weighted classification accuracy metrics dictionary.
@@ -293,31 +349,46 @@ def calc_class_area_accuracy_metrics(
     :func:`calc_class_pt_accuracy_metrics`. ``commission_area_prop`` and
     ``omission_area_prop`` give the same errors as proportions (0-1) of the
     total mapped area.
+
+    ``quantity_metrics['C Conf Interval']`` holds the half-widths of the
+    90/95/98/99% confidence intervals of the area-weighted overall accuracy
+    for a sample stratified by map class (Olofsson et al. 2014, eq. 5); NaN
+    when a class with mapped area has fewer than two sample points. Raises
+    :class:`rsgispy.RSGISPyException` when a class with mapped area has no
+    sample points classified as it, as the area-weighted estimates are then
+    undefined. ``undefined`` is as for :func:`calc_class_pt_accuracy_metrics`.
     """
     # pylint: disable=too-many-locals
     cls_list = sorted(str(name) for name in cls_names)
-    acc_metrics, cm = _calc_base_pt_metrics(ref_samples, pred_samples, cls_list)
+    acc_metrics, cm = _calc_base_pt_metrics(
+        ref_samples, pred_samples, cls_list, undefined=undefined
+    )
 
     cls_area_arr = np.asarray(cls_area, dtype=float)
     sum_area = float(cls_area_arr.sum())
     if sum_area <= 0.0:
         raise rsgispy.RSGISPyException("Total mapped class area must be > 0.")
-
-    sum_f1 = 0.0
-    sum_recall = 0.0
-    sum_precision = 0.0
-    for clsname, clsarea in zip(cls_list, cls_area_arr):
-        area_val = float(clsarea)
-        sum_f1 += acc_metrics[clsname]["f1-score"] * area_val
-        sum_recall += acc_metrics[clsname]["recall"] * area_val
-        sum_precision += acc_metrics[clsname]["precision"] * area_val
+    unsampled = [
+        cls_name
+        for cls_name, area_val, n_pts in zip(cls_list, cls_area_arr, cm.sum(axis=1))
+        if area_val > 0.0 and n_pts == 0
+    ]
+    if unsampled:
+        raise rsgispy.RSGISPyException(
+            "The area-weighted accuracy is undefined: these classes have mapped "
+            "area but no sample points classified as them: "
+            f"{', '.join(unsampled)}."
+        )
 
     acc_metrics["weighted area avg"] = {
-        "precision": float(sum_precision / sum_area),
-        "recall": float(sum_recall / sum_area),
-        "f1-score": float(sum_f1 / sum_area),
-        "support": sum_area,
+        metric: _nan_weighted_mean(
+            [acc_metrics[cls_name][metric] for cls_name in cls_list],
+            cls_area_arr,
+            undefined,
+        )
+        for metric in ("precision", "recall", "f1-score")
     }
+    acc_metrics["weighted area avg"]["support"] = sum_area
 
     prop_area = (cls_area_arr / sum_area).reshape(-1, 1)
     row_sums = cm.sum(axis=1).reshape(-1, 1).astype(float)
@@ -342,11 +413,11 @@ def calc_class_area_accuracy_metrics(
     # as calc_class_pt_accuracy_metrics. The error as a proportion of the
     # total mapped area is in the '*_area_prop' keys.
     acc_metrics["commission"] = [
-        _safe_divide_scalar(float(err), float(tot)) * 100.0
+        _safe_divide_scalar(float(err), float(tot), undefined) * 100.0
         for err, tot in zip(commission_prop, map_total, strict=True)
     ]
     acc_metrics["omission"] = [
-        _safe_divide_scalar(float(err), float(tot)) * 100.0
+        _safe_divide_scalar(float(err), float(tot), undefined) * 100.0
         for err, tot in zip(omission_prop, ref_total, strict=True)
     ]
     acc_metrics["commission_area_prop"] = [float(val) for val in commission_prop]
@@ -357,14 +428,30 @@ def calc_class_area_accuracy_metrics(
     quantity_metrics = cls_quantity_accuracy(
         ref_samples, pred_samples, cls_area_arr, labels=labels
     )
-    sum_all_smpls = int(cm.sum())
-    quantity_metrics["C Conf Interval"] = _wald_conf_intervals(  # type: ignore[assignment]
-        quantity_metrics["Proportion Correct (C)"],
-        quantity_metrics["Total Disagreement (D)"],
-        sum_all_smpls,
+    quantity_metrics["C Conf Interval"] = _stratified_oa_conf_intervals(  # type: ignore[assignment]
+        cm, prop_area
     )
     acc_metrics["quantity_metrics"] = quantity_metrics
     return acc_metrics
+
+
+def _label_str(val: Any) -> str:
+    """Class label as a string, with whole-number floats as integers (2.0 -> '2')."""
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val)
+
+
+def _is_missing_label(val: Any) -> bool:
+    """``True`` for a missing class label: ``None``, NaN/NA or a blank string."""
+    if val is None:
+        return True
+    if isinstance(val, str):
+        return not val.strip()
+    try:
+        return bool(pd.isna(val))
+    except (TypeError, ValueError):
+        return False
 
 
 def load_ref_cls_samples(
@@ -376,15 +463,38 @@ def load_ref_cls_samples(
     """
     Read reference and predicted class columns from a vector input and encode
     them as sorted integer IDs alongside the sorted class name list.
+
+    Samples with no label in either column (``None``, NaN or a blank string)
+    are ignored, with a warning. Whole-number float labels are written as
+    integers, so ``2.0`` and ``2`` are the same class.
     """
+    # pylint: disable=too-many-locals
     records = read_vec_columns(vec_file, vec_lyr, [ref_col, cls_col])
     if not records:
         raise rsgispy.RSGISPyException(
             "Input vector layer contains no features."
         )
 
-    ref_vals = np.array([str(row[ref_col]) for row in records], dtype=str)
-    cls_vals = np.array([str(row[cls_col]) for row in records], dtype=str)
+    labelled = [
+        row
+        for row in records
+        if not (_is_missing_label(row[ref_col]) or _is_missing_label(row[cls_col]))
+    ]
+    n_unlabelled = len(records) - len(labelled)
+    if n_unlabelled:
+        warnings.warn(
+            f"{n_unlabelled} of {len(records)} samples have no reference "
+            f"('{ref_col}') or classified ('{cls_col}') label and were ignored.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if not labelled:
+        raise rsgispy.RSGISPyException(
+            "No samples have both a reference and a classified label."
+        )
+
+    ref_vals = np.array([_label_str(row[ref_col]) for row in labelled], dtype=str)
+    cls_vals = np.array([_label_str(row[cls_col]) for row in labelled], dtype=str)
 
     unq_arr = np.unique(np.concatenate((np.unique(ref_vals), np.unique(cls_vals))))
     unq_cls_names = sorted(str(name) for name in unq_arr.tolist())
@@ -411,8 +521,13 @@ def compute_cls_areas_from_img(
     """
     Count pixels per class in ``cls_img`` and return ``(cls_area_dict, cls_id_areas)``
     matching ``unq_cls_names``.
+
+    Sample class names are matched to the ``class_names_lut`` names exactly.
+    A name with no exact match is matched after removing non-ASCII
+    characters from both (e.g. ``'Wald-Flche'`` to ``'Wald-Fläche'``) only
+    when that gives a single LUT name not already matched to another class.
     """
-    # pylint: disable=too-many-locals
+    # pylint: disable=too-many-locals,too-many-branches
     if not class_names_lut:
         raise rsgispy.RSGISPyException("class_names_lut must not be empty.")
 
@@ -431,28 +546,53 @@ def compute_cls_areas_from_img(
     )
     pxl_area = float(pxl_size_x * pxl_size_y)
 
-    def _norm_name(name: Any) -> str:
-        # LUT and sample names are compared after the same cleaning, so
-        # names with non-ASCII characters (e.g. 'Wald-Fläche') still match.
-        return rsgispy.tools.strings.check_str(str(name), rm_non_ascii=True)
+    def _norm_name(name: str) -> str:
+        # Fallback key for names whose non-ASCII characters were removed.
+        # Different names can share a key (e.g. all-Cyrillic names give ''),
+        # so it is only used when it identifies a single LUT name.
+        return rsgispy.tools.strings.check_str(name, rm_non_ascii=True)
 
-    area_by_norm: Dict[str, float] = {}
+    # Several pixel values may share a class name: their areas are summed.
+    area_by_name: Dict[str, float] = {}
     for cls_id, pxl_ct in zip(pxl_vals, n_pxls):
-        norm_key = _norm_name(class_names_lut[cls_id])
-        area_by_norm[norm_key] = area_by_norm.get(norm_key, 0.0) + (
+        lut_name = _label_str(class_names_lut[cls_id])
+        area_by_name[lut_name] = area_by_name.get(lut_name, 0.0) + (
             float(pxl_ct) * pxl_area
         )
+    lut_names_by_norm: Dict[str, List[str]] = {}
+    for lut_name in area_by_name:
+        lut_names_by_norm.setdefault(_norm_name(lut_name), []).append(lut_name)
 
-    missing = [
-        name for name in unq_cls_names if _norm_name(name) not in area_by_norm
-    ]
+    cls_area_dict: Dict[str, float] = {}
+    matched_lut_names = set()
+    for name in unq_cls_names:
+        if name in area_by_name:
+            cls_area_dict[name] = area_by_name[name]
+            matched_lut_names.add(name)
+    missing: List[str] = []
+    ambiguous: List[str] = []
+    for name in unq_cls_names:
+        if name in cls_area_dict:
+            continue
+        candidates = lut_names_by_norm.get(_norm_name(name), [])
+        if not candidates:
+            missing.append(name)
+        elif len(candidates) > 1 or candidates[0] in matched_lut_names:
+            ambiguous.append(name)
+        else:
+            cls_area_dict[name] = area_by_name[candidates[0]]
+            matched_lut_names.add(candidates[0])
     if missing:
         raise rsgispy.RSGISPyException(
             f"Did not calculate the class areas for: {', '.join(missing)}"
         )
-    cls_area_dict: Dict[str, float] = {
-        name: area_by_norm[_norm_name(name)] for name in unq_cls_names
-    }
+    if ambiguous:
+        raise rsgispy.RSGISPyException(
+            "These class names are not in class_names_lut, and without their "
+            "non-ASCII characters they match more than one LUT class or a LUT "
+            f"class already matched to another name: {', '.join(ambiguous)}"
+        )
+    cls_area_dict = {name: cls_area_dict[name] for name in unq_cls_names}
 
     cls_id_areas = np.array(
         [cls_area_dict[cls_name] for cls_name in unq_cls_names],
@@ -470,8 +610,14 @@ def aggregate_bootstrap_runs(
     unq_cls_names: List[str],
     include_area_metrics: bool = False,
 ) -> Dict[str, Any]:
-    """Aggregate repeated bootstrap accuracy metric dictionaries into CIs."""
+    """
+    Aggregate repeated bootstrap accuracy metric dictionaries into CIs. Runs
+    in which a metric is undefined (NaN) are left out of its summary.
+    """
     # pylint: disable=too-many-locals
+    def _summarise(values: List[float]) -> Dict[str, Any]:
+        return summarise_bootstrap_interval(values, ignore_nan=True)
+
     out_stats: Dict[str, Any] = {}
 
     for key in (
@@ -481,9 +627,7 @@ def aggregate_bootstrap_runs(
         "matthews_corrcoef",
         "hamming_loss",
     ):
-        out_stats[key] = summarise_bootstrap_interval(
-            [run[key] for run in acc_metrics_runs]
-        )
+        out_stats[key] = _summarise([run[key] for run in acc_metrics_runs])
 
     avg_keys = ["macro avg", "weighted avg"]
     if include_area_metrics:
@@ -491,9 +635,7 @@ def aggregate_bootstrap_runs(
 
     for avg_key in avg_keys:
         out_stats[avg_key] = {
-            metric: summarise_bootstrap_interval(
-                [run[avg_key][metric] for run in acc_metrics_runs]
-            )
+            metric: _summarise([run[avg_key][metric] for run in acc_metrics_runs])
             for metric in ("f1-score", "precision", "recall")
         }
 
@@ -505,7 +647,7 @@ def aggregate_bootstrap_runs(
             "Total Disagreement (D)",
         )
         out_stats["quantity_metrics"] = {
-            q_key: summarise_bootstrap_interval(
+            q_key: _summarise(
                 [run["quantity_metrics"][q_key] for run in acc_metrics_runs]
             )
             for q_key in q_keys
@@ -514,7 +656,7 @@ def aggregate_bootstrap_runs(
     for idx, cls_name in enumerate(unq_cls_names):
         cls_summary: Dict[str, Any] = {}
         for metric in ("f1-score", "precision", "recall", "support"):
-            cls_summary[metric] = summarise_bootstrap_interval(
+            cls_summary[metric] = _summarise(
                 [run[cls_name][metric] for run in acc_metrics_runs]
             )
         for metric in (
@@ -523,11 +665,11 @@ def aggregate_bootstrap_runs(
             "commission",
             "omission",
         ):
-            cls_summary[metric] = summarise_bootstrap_interval(
+            cls_summary[metric] = _summarise(
                 [run[metric][idx] for run in acc_metrics_runs]
             )
         if include_area_metrics:
-            cls_summary["est_prop_cls_area"] = summarise_bootstrap_interval(
+            cls_summary["est_prop_cls_area"] = _summarise(
                 [run["est_prop_cls_area"][idx] for run in acc_metrics_runs]
             )
         out_stats[cls_name] = cls_summary

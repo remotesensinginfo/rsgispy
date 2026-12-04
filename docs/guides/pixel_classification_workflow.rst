@@ -899,7 +899,9 @@ an independent **probability sample** of reference points (Olofsson et al.,
 4. :func:`~rsgispy.classification.classaccuracymetrics.calc_acc_stats_img`
    calculates the confusion matrix weighted by the mapped class areas
    (``norm_confusion_matrix``) and, from it, the area-weighted overall
-   accuracy (``quantity_metrics['Proportion Correct (C)']``) and, importantly,
+   accuracy (``quantity_metrics['Proportion Correct (C)']``, with the
+   half-widths of its 90/95/98/99 % confidence intervals in
+   ``quantity_metrics['C Conf Interval']``) and, importantly,
    the **area-adjusted estimate of the proportion of each class**
    (``est_prop_cls_area``; multiply by the total mapped area for the class
    areas). These estimates are unbiased even though the map is not, and are
@@ -910,7 +912,8 @@ an independent **probability sample** of reference points (Olofsson et al.,
    calculated from the point counts without area weighting, so with a
    stratified sample they over-represent the rare classes.
 5. :func:`~rsgispy.classification.classaccuracymetrics.calc_acc_stats_img_bootstrap_conf`
-   repeats the calculation on ``bootstrap_n`` bootstrap samples and returns
+   repeats the calculation on ``bootstrap_n`` bootstrap samples, each drawn
+   separately from the points of every mapped class (the strata), and returns
    the mean, median and 90/95/99 % intervals of the metrics, including
    ``est_prop_cls_area`` and the area-weighted accuracy. By default each
    bootstrap sample has only 20 % of the points (``sample_frac=0.2``), which
