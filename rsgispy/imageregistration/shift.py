@@ -19,6 +19,7 @@ from rsgispy.imageprocess import (
 from rsgispy.imageregistration._helpers import (
     copy_raster_with_updates,
     find_surface_extremum,
+    pyramid_shift_search,
     refine_grid_subpixel,
     search_shift_surface,
 )
@@ -45,6 +46,8 @@ def find_image_offset(
     flt_no_data: Optional[float] = None,
     out_map_units: bool = False,
     return_details: bool = False,
+    *,
+    pyramid_levels: int = 0,
 ) -> Union[Tuple[float, float], Dict[str, Any]]:
     """
     Estimate the global linear X/Y shift offset between ``in_float_img`` and
@@ -90,6 +93,25 @@ def find_image_offset(
                            ``x_offset_map``, ``y_offset_map``, ``x_offset_pxl``,
                            ``y_offset_pxl``, ``metric_value``, ``metric_name``,
                            and ``n_valid_pxls`` (Default = ``False``).
+    :param pyramid_levels: Number of coarser levels for a coarse-to-fine
+                           search, for large images and search windows
+                           (Default = ``0``: every shift in the search window
+                           is evaluated at full resolution). Each level halves
+                           the resolution (2 x 2 block means), as long as the
+                           image keeps at least 32 pixels on each side. The
+                           whole search window is searched only on the coarsest
+                           level, and its five best peaks are followed to full
+                           resolution: each finer level searches the shifts
+                           within 2 pixels of twice a peak's best shift on the
+                           coarser level, moving that window while the best
+                           shift is on its edge. This evaluates far fewer
+                           shifts at full resolution. The result is that of the
+                           full search when one of the coarse peaks leads to
+                           the right shift; it can be missed when the coarse
+                           levels have too little texture, or when a pattern
+                           repeats so often that the right peak is not among
+                           the five best. Not used with
+                           :data:`rsgispy.METRIC_PHASE_CORR`.
     :return: ``(x_offset, y_offset)`` tuple when ``return_details=False``, or a
              diagnostics dictionary when ``return_details=True``.
 
@@ -120,6 +142,14 @@ def find_image_offset(
         raise rsgispy.RSGISPyException("x_search and y_search must be >= 0.")
     if sub_pxl_res < 1:
         raise rsgispy.RSGISPyException("sub_pxl_res must be >= 1.")
+    try:
+        n_levels = int(pyramid_levels)
+    except (TypeError, ValueError):
+        n_levels = -1
+    if n_levels != pyramid_levels or n_levels < 0:
+        raise rsgispy.RSGISPyException(
+            f"pyramid_levels must be a whole number >= 0 (got {pyramid_levels!r})."
+        )
 
     with rasterio.open(ref_path, "r") as ref_src, rasterio.open(
         flt_path, "r"
@@ -169,17 +199,32 @@ def find_image_offset(
         col_shift = float(np.mean(col_shifts))
         metric_val = float(np.mean(peaks))
     else:
-        surface, counts = search_shift_surface(
-            ov["ref_arr"],
-            ov["flt_arr"],
-            ref_valid,
-            flt_valid,
-            metric_id=metric_id,
-            maximise=maximise,
-            x_search=x_search,
-            y_search=y_search,
-            hist_bins=hist_bins,
-        )
+        if n_levels > 0:
+            # Only the last full-resolution window of the surface is evaluated.
+            surface, counts = pyramid_shift_search(
+                ov["ref_arr"],
+                ov["flt_arr"],
+                ref_valid,
+                flt_valid,
+                metric_id=metric_id,
+                maximise=maximise,
+                x_search=x_search,
+                y_search=y_search,
+                levels=n_levels,
+                hist_bins=hist_bins,
+            )
+        else:
+            surface, counts = search_shift_surface(
+                ov["ref_arr"],
+                ov["flt_arr"],
+                ref_valid,
+                flt_valid,
+                metric_id=metric_id,
+                maximise=maximise,
+                x_search=x_search,
+                y_search=y_search,
+                hist_bins=hist_bins,
+            )
         iy, ix = find_surface_extremum(surface, maximise=maximise)
         iy_f, ix_f, metric_val = refine_grid_subpixel(
             surface, iy, ix, sub_pxl_res=sub_pxl_res, maximise=maximise

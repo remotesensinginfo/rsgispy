@@ -231,11 +231,16 @@ def search_shift_surface(
     y_search: int,
     hist_bins: int = 64,
     min_valid_pxls: int = 16,
+    *,
+    x_centre: int = 0,
+    y_centre: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Evaluate a similarity/distance surface over integer pixel shifts
-    ``sy in [-y_search, y_search]``, ``sx in [-x_search, x_search]`` where
-    ``flt`` shifted by ``(-sy, -sx)`` aligns with ``ref``.
+    ``sy in [y_centre - y_search, y_centre + y_search]``,
+    ``sx in [x_centre - x_search, x_centre + x_search]`` where ``flt``
+    shifted by ``(-sy, -sx)`` aligns with ``ref``; index ``[yi, xi]`` of the
+    surface is the shift ``(y_centre + yi - y_search, x_centre + xi - x_search)``.
 
     The compiled kernel computes each metric directly from the arrays; the
     NumPy fallback builds the combined valid mask once per shift and works
@@ -263,6 +268,8 @@ def search_shift_surface(
             int(metric_id),
             int(hist_bins),
             int(min_valid_pxls),
+            int(y_centre),
+            int(x_centre),
         )
         if not np.any(np.isfinite(surface)):
             raise rsgispy.RSGISPyException(
@@ -272,8 +279,8 @@ def search_shift_surface(
 
     ref_bands_arr = np.asarray(ref_bands_arr, dtype=np.float64)
     flt_bands_arr = np.asarray(flt_bands_arr, dtype=np.float64)
-    sy_vals = np.arange(-int(y_search), int(y_search) + 1)
-    sx_vals = np.arange(-int(x_search), int(x_search) + 1)
+    sy_vals = int(y_centre) + np.arange(-int(y_search), int(y_search) + 1)
+    sx_vals = int(x_centre) + np.arange(-int(x_search), int(x_search) + 1)
     h, w = ref_valid.shape
     n_bands = ref_bands_arr.shape[0]
     surface = np.full((sy_vals.size, sx_vals.size), np.nan, dtype=np.float64)
@@ -328,6 +335,210 @@ def search_shift_surface(
         )
     _ = maximise
     return surface, counts
+
+
+#: Pyramid shift search: half-width (pixels) of the window searched at each
+#: finer level around twice the coarser level's best shift. Twice a coarse
+#: shift is within a pixel of the best shift when the coarse estimate is right
+#: to half a coarse pixel; the second pixel keeps the neighbours that the
+#: sub-pixel refinement needs inside the window.
+_PYRAMID_RADIUS = 2
+#: Pyramid shift search: a coarser level is only made while the image keeps
+#: at least this many pixels on each side.
+_PYRAMID_MIN_SIZE = 32
+#: Pyramid shift search: the number of best peaks of the coarsest level that
+#: are each followed to full resolution. Where a pattern repeats, a coarse
+#: level can score a wrong peak above the right one, because the finer
+#: detail that tells them apart is averaged out.
+_PYRAMID_CANDIDATES = 5
+
+
+def _downsample_2x(
+    bands: np.ndarray,
+    valid: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    The 2 x 2 block means of ``bands`` (``n_bands x h x w``), as float64, and
+    the blocks whose four pixels are all valid. An odd last row or column is
+    left out.
+    """
+    h_2, w_2 = valid.shape[0] // 2, valid.shape[1] // 2
+    blk = bands[:, : 2 * h_2, : 2 * w_2]
+    # Invalid pixels may hold anything (e.g. inf); their blocks are invalid.
+    with np.errstate(invalid="ignore", over="ignore"):
+        out = blk[:, 0::2, 0::2].astype(np.float64)
+        out += blk[:, 1::2, 0::2]
+        out += blk[:, 0::2, 1::2]
+        out += blk[:, 1::2, 1::2]
+        out *= 0.25
+    vld = valid[: 2 * h_2, : 2 * w_2]
+    out_valid = vld[0::2, 0::2] & vld[1::2, 0::2] & vld[0::2, 1::2] & vld[1::2, 1::2]
+    return out, out_valid
+
+
+def _surface_peaks(
+    surface: np.ndarray,
+    maximise: bool,
+    n_peaks: int,
+) -> List[Tuple[int, int]]:
+    """
+    The indices ``(row, col)`` of up to ``n_peaks`` local extrema of
+    ``surface`` (maxima if ``maximise``, else minima), best first. A finite
+    cell is a local extremum when no cell of its 8-neighbourhood is better;
+    non-finite cells are ignored.
+    """
+    finite = np.isfinite(surface)
+    score = np.where(finite, surface if maximise else -surface, -np.inf)
+    padded = np.pad(score, 1, constant_values=-np.inf)
+    h, w = score.shape
+    best_nb = np.full(score.shape, -np.inf)
+    for d_y in range(3):
+        for d_x in range(3):
+            if d_y != 1 or d_x != 1:
+                np.maximum(best_nb, padded[d_y : d_y + h, d_x : d_x + w], out=best_nb)
+    rows, cols = np.nonzero(finite & (score >= best_nb))
+    order = np.argsort(-score[rows, cols], kind="stable")[: int(n_peaks)]
+    return [(int(rows[k]), int(cols[k])) for k in order]
+
+
+def pyramid_shift_search(
+    ref_bands_arr: np.ndarray,
+    flt_bands_arr: np.ndarray,
+    ref_valid: np.ndarray,
+    flt_valid: np.ndarray,
+    metric_id: int,
+    maximise: bool,
+    x_search: int,
+    y_search: int,
+    levels: int,
+    hist_bins: int = 64,
+    min_valid_pxls: int = 16,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Coarse-to-fine version of :func:`search_shift_surface` for large images
+    and search windows, with up to ``levels`` coarser levels.
+
+    Each coarser level halves the resolution (:func:`_downsample_2x`), as long
+    as the image keeps at least ``_PYRAMID_MIN_SIZE`` pixels on each side. The
+    whole search window, scaled to the coarsest level (rounded up), is
+    searched there; a level whose overlap has too few valid pixels is left
+    out. The ``_PYRAMID_CANDIDATES`` best peaks of that surface (local
+    extrema, :func:`_surface_peaks`) are then followed separately: each finer
+    level searches the shifts within ``_PYRAMID_RADIUS`` pixels of twice the
+    candidate's best shift on the coarser level, inside the scaled search
+    window. While the best shift is on the edge of that window but not of the
+    search window, the window is moved to it and searched again. A candidate
+    is dropped when it reaches a best shift that another candidate has
+    reached on the same level, and a window is only evaluated once per
+    level. Mutual information uses half as many histogram bins per
+    coarser level (at least 8), so that the joint histogram of a quarter of
+    the pixels is as well filled.
+
+    Returns the ``(surface, counts)`` of :func:`search_shift_surface` with
+    ``x_centre = y_centre = 0``, in which only the full-resolution windows
+    are evaluated (NaN and 0 elsewhere). Their values are those of the full
+    search for the same shifts, so the best shift, its sub-pixel refinement
+    and its counts are those of the full search whenever the full search's
+    best shift is in one of these windows.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    pyramid = [(ref_bands_arr, flt_bands_arr, ref_valid, flt_valid)]
+    while (
+        len(pyramid) <= int(levels)
+        and min(pyramid[-1][2].shape) // 2 >= _PYRAMID_MIN_SIZE
+    ):
+        ref_l, flt_l, ref_v_l, flt_v_l = pyramid[-1]
+        ref_c, ref_v_c = _downsample_2x(ref_l, ref_v_l)
+        flt_c, flt_v_c = _downsample_2x(flt_l, flt_v_l)
+        pyramid.append((ref_c, flt_c, ref_v_c, flt_v_c))
+
+    def scaled(search: int, lvl: int) -> int:
+        return -(-int(search) // (1 << lvl))
+
+    def level_bins(lvl: int) -> int:
+        return max(min(8, int(hist_bins)), int(hist_bins) >> lvl)
+
+    # The whole window on the coarsest level that has enough valid pixels.
+    top = len(pyramid) - 1
+    while True:
+        r_y, r_x = scaled(y_search, top), scaled(x_search, top)
+        try:
+            surface, counts = search_shift_surface(
+                *pyramid[top], metric_id, maximise, r_x, r_y, level_bins(top),
+                min_valid_pxls,
+            )
+            break
+        except rsgispy.RSGISPyException:
+            if top == 0:
+                raise
+            top -= 1
+    if top == 0:
+        return surface, counts
+    cands = [
+        (i_y - r_y, i_x - r_x)
+        for i_y, i_x in _surface_peaks(surface, maximise, _PYRAMID_CANDIDATES)
+    ]
+
+    windows: Dict[Tuple[int, int], Optional[Tuple[np.ndarray, np.ndarray]]] = {}
+    for lvl in range(top - 1, -1, -1):
+        s_y, s_x = scaled(y_search, lvl), scaled(x_search, lvl)
+        r_y, r_x = min(_PYRAMID_RADIUS, s_y), min(_PYRAMID_RADIUS, s_x)
+        windows = {}
+        seen = set()  # the best shifts found on this level, by any candidate
+        next_cands: List[Tuple[int, int]] = []
+        for b_y, b_x in cands:
+            c_y, c_x = 2 * b_y, 2 * b_x
+            final: Optional[Tuple[int, int]] = None
+            for _ in range(s_y + s_x + 2):
+                # The window, moved inside the search window if need be.
+                w_y = min(max(c_y, r_y - s_y), s_y - r_y)
+                w_x = min(max(c_x, r_x - s_x), s_x - r_x)
+                if (w_y, w_x) not in windows:
+                    try:
+                        windows[(w_y, w_x)] = search_shift_surface(
+                            *pyramid[lvl], metric_id, maximise, r_x, r_y,
+                            level_bins(lvl), min_valid_pxls,
+                            x_centre=w_x, y_centre=w_y,
+                        )
+                    except rsgispy.RSGISPyException:
+                        windows[(w_y, w_x)] = None  # too few valid pixels
+                window = windows[(w_y, w_x)]
+                if window is None:
+                    final = None
+                    break
+                i_y, i_x = find_surface_extremum(window[0], maximise=maximise)
+                b_y, b_x = w_y + i_y - r_y, w_x + i_x - r_x
+                if (b_y, b_x) in seen:
+                    # Another candidate has been here and went on from it.
+                    final = None
+                    break
+                seen.add((b_y, b_x))
+                final = (b_y, b_x)
+                on_edge = (i_y in (0, 2 * r_y) and abs(b_y) < s_y) or (
+                    i_x in (0, 2 * r_x) and abs(b_x) < s_x
+                )
+                if not on_edge:
+                    break
+                c_y, c_x = b_y, b_x
+            if final is not None:
+                next_cands.append(final)
+        if not next_cands:
+            raise rsgispy.RSGISPyException(
+                "Insufficient overlapping valid pixels to evaluate image shift."
+            )
+        cands = next_cands
+
+    # The full-resolution windows in the frame of the full search.
+    full = np.full((2 * int(y_search) + 1, 2 * int(x_search) + 1), np.nan)
+    full_counts = np.zeros(full.shape, dtype=np.int64)
+    for (w_y, w_x), window in windows.items():
+        if window is None:
+            continue
+        y_0 = w_y - r_y + int(y_search)
+        x_0 = w_x - r_x + int(x_search)
+        full[y_0 : y_0 + 2 * r_y + 1, x_0 : x_0 + 2 * r_x + 1] = window[0]
+        full_counts[y_0 : y_0 + 2 * r_y + 1, x_0 : x_0 + 2 * r_x + 1] = window[1]
+    return full, full_counts
 
 
 def load_tie_points_table(
