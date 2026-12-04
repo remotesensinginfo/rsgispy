@@ -4,6 +4,7 @@ and tie-point I/O helpers for :mod:`rsgispy.imageregistration`.
 """
 
 import os
+import uuid
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import geopandas as gpd
@@ -393,6 +394,61 @@ def df_to_gcps(tie_df: pd.DataFrame) -> List[GroundControlPoint]:
     return gcps
 
 
+def _can_update_in_place(
+    img_path: str, gdalformat: str, datatype: Optional[int]
+) -> bool:
+    """
+    Return ``True`` if ``img_path`` can be updated in place: its data type is
+    unchanged and it already has the format ``gdalformat`` asks for (a
+    GeoTIFF, which may be a COG, for ``'GTIFF'``; an intact COG for ``'COG'``).
+    """
+    with rasterio.open(img_path, "r") as src:
+        driver = src.driver
+        dtypes = {np.dtype(dt) for dt in src.dtypes}
+    if datatype is not None and dtypes != {
+        np.dtype(rsgispy.get_rasterio_datatype(datatype))
+    }:
+        return False
+    fmt = gdalformat.upper().strip()
+    if fmt == "COG":
+        return is_cog_layout(img_path)
+    if fmt == "GTIFF":
+        return driver == "GTiff"
+    return driver.upper() == fmt
+
+
+def _dataset_files(img_path: str) -> List[str]:
+    """Return the files of the dataset ``img_path`` and its GDAL sidecars."""
+    with rasterio.open(img_path, "r") as src:
+        files = [os.path.abspath(f) for f in src.files]
+    for ext in (".aux.xml", ".ovr", ".msk"):
+        side = os.path.abspath(img_path + ext)
+        if os.path.exists(side) and side not in files:
+            files.append(side)
+    return files
+
+
+def _replace_dataset_files(tmp_path: str, tmp_stem: str, out_path: str) -> None:
+    """
+    Move the dataset ``tmp_path`` (and its companion files, whose names start
+    with ``tmp_stem``) over ``out_path``, then delete the companion files of
+    the old ``out_path`` that were not replaced (e.g. stale statistics).
+    """
+    out_dir, out_base = os.path.split(os.path.abspath(out_path))
+    out_stem = os.path.splitext(out_base)[0]
+    old_files = set(_dataset_files(out_path)) if os.path.exists(out_path) else set()
+    new_files = set()
+    for tmp_file in _dataset_files(tmp_path):
+        target = os.path.join(
+            out_dir, os.path.basename(tmp_file).replace(tmp_stem, out_stem, 1)
+        )
+        os.replace(tmp_file, target)
+        new_files.add(target)
+    for old_file in old_files - new_files:
+        if os.path.exists(old_file):
+            os.remove(old_file)
+
+
 def copy_raster_with_updates(
     in_path: str,
     out_path: str,
@@ -409,29 +465,58 @@ def copy_raster_with_updates(
     the output nodata value. The output uses the creation options of
     :func:`rsgispy.imageprocess.get_gdal_img_creation_opts` for ``gdalformat``;
     a COG output is written through a temporary GeoTIFF
-    (:class:`rsgispy.imageprocess.StagedOutput`), and an existing COG that
-    only gets GCPs is rebuilt (:func:`rsgispy.imageprocess.update_cog`).
+    (:class:`rsgispy.imageprocess.StagedOutput`).
+
+    When ``out_path`` is ``in_path``:
+
+    * if the data type and format are unchanged, only the header (transform,
+      nodata, GCPs) is updated in place, and a COG is rebuilt with
+      :func:`rsgispy.imageprocess.update_cog`;
+    * otherwise the new file is written next to it and moved into place once
+      complete, so the input is never deleted while it is being read.
     """
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    if (
-        os.path.abspath(in_path) == os.path.abspath(out_path)
-        and datatype is None
-        and new_transform is None
-        and gcps is not None
-    ):
+    same_path = os.path.abspath(in_path) == os.path.abspath(out_path)
+    if same_path and _can_update_in_place(out_path, gdalformat, datatype):
 
-        def _set_gcps(img_path: str) -> None:
+        def _update_header(img_path: str) -> None:
             with rasterio.open(img_path, "r+") as dst:
-                dst.gcps = gcps
+                if new_transform is not None:
+                    dst.transform = new_transform
+                if gcps is not None:
+                    dst.gcps = gcps
                 if no_data_val is not None:
                     set_dataset_nodata(dst, no_data_val)
 
         if is_cog_layout(out_path):
-            update_cog(out_path, _set_gcps)
+            update_cog(out_path, _update_header)
         else:
-            _set_gcps(out_path)
+            _update_header(out_path)
         with rasterio.open(out_path, "r") as out_src:
             return out_src.nodata
+
+    if same_path and gdalformat.upper().strip() != "COG":
+        # (A COG output is already written to a temporary file and moved.)
+        out_dir, out_base = os.path.split(os.path.abspath(out_path))
+        out_stem, out_ext = os.path.splitext(out_base)
+        tmp_stem = f".{out_stem}.{uuid.uuid4().hex[:12]}.rsgispy_tmp"
+        tmp_path = os.path.join(out_dir, tmp_stem + out_ext)
+        try:
+            nd_val = copy_raster_with_updates(
+                in_path,
+                tmp_path,
+                gdalformat=gdalformat,
+                datatype=datatype,
+                new_transform=new_transform,
+                gcps=gcps,
+                no_data_val=no_data_val,
+            )
+            _replace_dataset_files(tmp_path, tmp_stem, out_path)
+        finally:
+            for tmp_file in os.listdir(out_dir):
+                if tmp_file.startswith(tmp_stem):
+                    os.remove(os.path.join(out_dir, tmp_file))
+        return nd_val
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
     if out_dir and not os.path.exists(out_dir):

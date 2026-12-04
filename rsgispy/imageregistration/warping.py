@@ -92,7 +92,9 @@ def gcp_to_gdal(
     Ground Control Points (GCPs) in ``output_img``.
 
     :param input_img: Path to the input raster image.
-    :param output_img: Path to the output image containing embedded GCPs.
+    :param output_img: Path to the output image containing embedded GCPs. It
+                       may be ``input_img``, which is then updated in place
+                       when the data type and format are unchanged.
     :param in_gcp_file: Tie-point file path (RSGIS/ENVI GCP text, CSV, Parquet,
                         or vector file) or a :class:`pandas.DataFrame`.
     :param gcp_epsg: Optional EPSG code for GCP coordinates (defaults to
