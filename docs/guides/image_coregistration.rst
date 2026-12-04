@@ -384,8 +384,11 @@ the two can be compared pixel by pixel; pixels outside the floating image are
 set to ``no_data_val``. ``interp_method`` controls the resampling:
 ``rsgispy.INTERP_NEAREST_NEIGHBOUR`` for classified or other categorical
 images, ``INTERP_BILINEAR`` or ``INTERP_CUBIC`` (sharper) for continuous
-data. The function returns the transform type, the number of GCPs and the fit
-RMSE.
+data. The function returns the transform type (``'affine'``, ``'poly2'``,
+``'tps'`` …), the number of GCPs, and the RMSE of the tie points (map units)
+about the model named by ``rmse_model``, fitted to them by least squares: the
+requested model, or an affine model for a thin-plate spline, which passes
+through every tie point.
 
 .. literalinclude:: ../examples/image_coregistration.py
    :language: python
@@ -398,8 +401,10 @@ Step 7 — The one-call workflow
 
 :func:`rsgispy.imageregistration.warping.coregister_images` runs steps 3, 4
 and 6 in one call with the same parameters, and returns the tie point
-diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, ``rmse``,
-``max_residual``). Use it in batch processing once you have chosen the
+diagnostics (``n_tie_points``, ``n_inliers``, ``n_outliers``, and the
+``rmse`` and ``max_residual`` of the inliers about the outlier filter's
+model, ``rmse_model``) with the warp's ``transform_type`` and
+``output_img``. Use it in batch processing once you have chosen the
 parameters with the step-by-step functions; ``out_gcp_file`` saves the inlier
 tie points for checking.
 

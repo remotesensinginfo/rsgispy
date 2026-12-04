@@ -529,3 +529,82 @@ def test_warp_with_tie_points_checks_poly_order_first(tmp_path, monkeypatch, mat
             match_ref_grid=match_ref_grid,
         )
     assert not out_img.exists()
+
+
+@pytest.mark.parametrize(
+    "transform_type, extra, exp_type, exp_model",
+    [
+        (imreg.TRANSFORM_AFFINE, {}, "affine", "affine"),
+        (imreg.TRANSFORM_POLY1, {}, "poly1", "poly1"),
+        (imreg.TRANSFORM_POLY2, {}, "poly2", "poly2"),
+        ("polynomial", {"poly_order": 3}, "poly3", "poly3"),
+        (imreg.TRANSFORM_SIMILARITY, {}, "similarity", "similarity"),
+        (imreg.TRANSFORM_SHIFT, {"match_ref_grid": False}, "shift", "shift"),
+        (imreg.TRANSFORM_TPS, {}, "tps", "affine"),
+        (imreg.TRANSFORM_POLY2, {"use_tps": True}, "tps", "poly2"),
+    ],
+)
+def test_warp_with_tie_points_summary_names_models(
+    tmp_path, transform_type, extra, exp_type, exp_model
+):
+    """
+    E2: the summary reports ``'affine'`` for affine requests (it reported
+    ``'poly1'``), and ``rmse_model`` names the model that ``rmse`` was
+    computed with (for TPS, an affine fit).
+    """
+    ref_img, flt_img = _shifted_pair(tmp_path)
+    tie_df = _grid_tie_points()
+    # A gentle quadratic distortion, so that each model has a different RMSE.
+    u = (tie_df["ref_x"] - 500000.0) / 600.0
+    tie_df["flt_x"] += 4.0 * u**2
+    summary = imreg_warp.warp_with_tie_points(
+        ref_img,
+        flt_img,
+        str(tmp_path / "out.tif"),
+        tie_df,
+        transform_type=transform_type,
+        calc_stats=False,
+        use_pbar=False,
+        **extra,
+    )
+    assert summary["transform_type"] == exp_type
+    assert summary["rmse_model"] == exp_model
+    model = imreg_tp.fit_geometric_model(
+        tie_df["flt_x"], tie_df["flt_y"], tie_df["ref_x"], tie_df["ref_y"], model=exp_model
+    )
+    px, py = imreg_tp.evaluate_geometric_model(model, tie_df["flt_x"], tie_df["flt_y"])
+    exp_rmse = np.sqrt(np.mean((px - tie_df["ref_x"]) ** 2 + (py - tie_df["ref_y"]) ** 2))
+    assert summary["rmse"] == pytest.approx(exp_rmse, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "transform_type, exp_type, exp_model",
+    [
+        (imreg.TRANSFORM_AFFINE, "affine", "affine"),
+        (imreg.TRANSFORM_TPS, "tps", "affine"),
+    ],
+)
+def test_coregister_images_summary_names_models(tmp_path, transform_type, exp_type, exp_model):
+    """
+    E2: ``coregister_images`` reports the warp's ``transform_type`` and the
+    model of its ``rmse`` (the outlier filter's fit; affine for TPS).
+    """
+    arr = _make_textured_array(140, 140, seed=55)
+    ref_img = str(tmp_path / "ref.tif")
+    flt_img = str(tmp_path / "flt.tif")
+    _write_raster(ref_img, arr)
+    _write_raster(flt_img, arr, origin_x=500020.0, origin_y=5199970.0)
+    summary = imreg_warp.coregister_images(
+        ref_img,
+        flt_img,
+        str(tmp_path / "out.tif"),
+        transform_type=transform_type,
+        pixel_gap=30,
+        win_size=40,
+        search_area=8,
+        rnd_seed=0,
+        calc_stats=False,
+        use_pbar=False,
+    )
+    assert summary["transform_type"] == exp_type
+    assert summary["rmse_model"] == exp_model

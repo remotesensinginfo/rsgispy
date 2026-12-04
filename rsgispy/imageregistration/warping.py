@@ -459,7 +459,17 @@ def warp_with_tie_points(
     :param calc_stats: Compute output image statistics and pyramids (Default = ``True``).
     :param use_pbar: If ``True``, display a progress bar during processing
                      (Default = ``True``).
-    :return: Dictionary containing transformation summary and fit RMSE.
+    :return: Dictionary with ``transform_type`` (the warp model:
+             ``'shift'``, ``'similarity'``, ``'affine'``, ``'poly1'``,
+             ``'poly2'``, ``'poly3'`` or ``'tps'``), ``n_gcps``, ``rmse``,
+             ``rmse_model``, ``output_img`` and, for a shift,
+             ``x_offset_map`` and ``y_offset_map``. ``rmse`` is the RMSE of
+             the tie points (map units of the reference CRS) about the model
+             ``rmse_model`` fitted to them by least squares: the requested
+             model, or ``'affine'`` for :data:`TRANSFORM_TPS` (a thin-plate
+             spline passes through every tie point). ``rmse`` is NaN and
+             ``rmse_model`` ``None`` when the tie points lack the
+             coordinates to fit a model.
 
     .. code:: python
 
@@ -553,7 +563,7 @@ def warp_with_tie_points(
 
     if t_key in (TRANSFORM_AFFINE, TRANSFORM_POLY1):
         eff_order = 1
-        fit_key = TRANSFORM_AFFINE
+        fit_key = t_key
     elif t_key == TRANSFORM_SIMILARITY:
         eff_order = 1
         fit_key = TRANSFORM_SIMILARITY
@@ -583,6 +593,7 @@ def warp_with_tie_points(
         fitted_model = fit_geometric_model(sx, sy, dx, dy, model=fit_key)
         px, py = evaluate_geometric_model(fitted_model, sx, sy)
         rmse = float(np.sqrt(np.mean((px - dx) ** 2 + (py - dy) ** 2)))
+    rmse_model = fit_key if fitted_model is not None else None
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
     if out_dir and not os.path.exists(out_dir):
@@ -646,6 +657,7 @@ def warp_with_tie_points(
             "x_offset_map": tx,
             "y_offset_map": ty,
             "rmse": rmse,
+            "rmse_model": rmse_model,
             "output_img": out_path,
         }
 
@@ -725,15 +737,17 @@ def warp_with_tie_points(
                     use_pbar=use_pbar,
                 )
 
-    out_type = (
-        TRANSFORM_TPS
-        if eff_tps
-        else (TRANSFORM_SIMILARITY if t_key == TRANSFORM_SIMILARITY else f"poly{eff_order}")
-    )
+    if eff_tps:
+        out_type = TRANSFORM_TPS
+    elif t_key in (TRANSFORM_SIMILARITY, TRANSFORM_AFFINE):
+        out_type = t_key
+    else:
+        out_type = f"poly{eff_order}"
     return {
         "transform_type": out_type,
         "n_gcps": int(len(tie_df)),
         "rmse": rmse,
+        "rmse_model": rmse_model,
         "output_img": out_path,
     }
 
@@ -812,7 +826,12 @@ def coregister_images(
     :param no_data_val: Optional output no-data value.
     :param calc_stats: Compute output image statistics and pyramids (Default = ``True``).
     :param use_pbar: Display tqdm progress bar (Default = ``True``).
-    :return: Dictionary containing tie-point counts, RMSE, and output info.
+    :return: Dictionary with ``n_tie_points``, ``n_inliers``, ``n_outliers``,
+             ``rmse`` and ``max_residual`` (of the inliers about the
+             outlier filter's model, named by ``rmse_model``: an affine
+             model for :data:`TRANSFORM_TPS`, otherwise ``transform_type``),
+             ``rmse_model``, ``transform_type`` (as reported by
+             :func:`warp_with_tie_points`) and ``output_img``.
 
     .. code:: python
 
@@ -894,6 +913,7 @@ def coregister_images(
         "n_inliers": diag["n_inliers"],
         "n_outliers": diag["n_outliers"],
         "rmse": diag["rmse"],
+        "rmse_model": diag["model"]["model"],
         "max_residual": diag["max_residual"],
         "transform_type": warp_info["transform_type"],
         "output_img": warp_info["output_img"],
