@@ -980,6 +980,10 @@ The chip index is an OGC GeoPackage (version 1.2 or later):
    * - ``objects_<name>``
      - reserved
      - For detection targets in a later version.
+   * - ``layer_styles``
+     - none
+     - Optional: QGIS styles, as QGIS itself stores them in a GeoPackage
+       (written by :func:`~rsgispy.ml.chips.write_qgis_styles`).
 
 Each target is a separate layer because each is reviewed separately and its
 columns depend on its task. In QGIS each target is a layer that can be styled
@@ -1377,7 +1381,9 @@ pixel regression only.
      - REAL
      - no
      -
-     - Share of pixels where the label matches the automated label.
+     - Agreement with the automated label: the share of the pixels valid in
+       either that are valid in both and equal (within
+       ``agreement_tolerance`` for continuous targets).
    * - ``class_counts``
      - TEXT
      - no
@@ -1590,10 +1596,16 @@ Indexes and triggers
   status, valid_start, valid_end`` trigger. It acts only when one of these
   values really changes (``OLD.x IS NOT NEW.x``), because QGIS rewrites every
   column when it saves a feature. It inserts a ``review_log`` row, copying the
-  reviewer, notes, period and hash from the new row, and sets ``reviewed_at``
-  to the current time if the update did not set it. All logging goes through
+  reviewer, notes, period and hash from the new row. All logging goes through
   this trigger, so changes made by rsgispy and by QGIS are each logged exactly
   once.
+
+  An update that does not set ``reviewed_at`` comes from a tool that does not
+  record review hashes (e.g. QGIS). The trigger then sets ``reviewed_at`` to
+  the current time and, if the status changed, clears ``reviewed_sha256`` in
+  the label and in the log row: the old hash belongs to an earlier review.
+  :func:`~rsgispy.ml.chips.sync_reviews` fills it in later. rsgispy sets
+  ``reviewed_at`` and ``reviewed_sha256`` together in the same update.
 * **Checking triggers.** ``BEFORE INSERT`` and ``BEFORE UPDATE`` triggers on
   each ``target_<name>`` layer reject, with ``RAISE(ABORT, …)``:
 
@@ -1851,35 +1863,92 @@ Rules
 * A ``corrected`` pixel label's ``label_path`` must differ from its
   ``auto_label_path``.
 * **Stale reviews.** ``reviewed_sha256`` is the content hash (:doc:`index`)
-  of the label when it was reviewed: the array hash of a pixel label, or the
-  value hash of a chip label. If the label's content changes afterwards, the
-  review is stale and should be set back to ``unchecked``. Changing only the
-  validity period does not make a review stale.
+  of the label when it was reviewed: the array hash of all the bands of the
+  ``label_path`` raster as stored (pixel labels), or the value hash of
+  ``values``, else ``value`` (chip labels). If the label's content changes
+  afterwards, the review is stale and should be set back to ``unchecked``.
+  Re-compressing or moving a file does not make a review stale, and neither
+  does changing only the validity period; changing pixels does.
+* A derived label copies the status and period of its parent label and is
+  not reviewed on its own.
 
 Every change of ``status``, ``valid_start`` or ``valid_end`` is logged in
 ``review_log`` by the logging trigger, whoever makes it.
+
+Reviews made in other tools
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A tool that changes a status without setting ``reviewed_at`` and
+``reviewed_sha256`` (e.g. QGIS) cannot record what it reviewed. The logging
+trigger then clears ``reviewed_sha256``, so the review shows as not yet
+synchronised (check ``review_unsynced``) instead of keeping the hash of an
+earlier review. :func:`~rsgispy.ml.chips.sync_reviews` records the hash of
+the content at the time it runs, so run it after each review session.
+Writers that know the content they reviewed set ``reviewed_at`` and
+``reviewed_sha256`` in the same update as the status.
+
+A typical review session:
+
+#. Extract the automated labels; they start as ``unchecked`` with the
+   validity period of their source.
+#. Optionally, review a random sample first
+   (:func:`~rsgispy.ml.chips.select_review_sample`), and estimate the
+   accuracy of the automated labels from it
+   (:func:`~rsgispy.ml.chips.estimate_auto_label_accuracy`): it tells you
+   whether every label needs checking.
+#. In QGIS, open the target layer (styled by
+   :func:`~rsgispy.ml.chips.write_qgis_styles`) over the imagery or the
+   mosaics from :func:`~rsgispy.ml.chips.build_review_vrts`. For each label
+   set the status, adjust the validity period if the imagery shows that the
+   label holds for longer or shorter, and draw ``label_edits`` polygons where
+   the label is wrong.
+#. Apply the edits (:func:`~rsgispy.ml.chips.apply_label_edits`) and record
+   the content of the QGIS reviews
+   (:func:`~rsgispy.ml.chips.sync_reviews`).
+#. Report progress with :func:`~rsgispy.ml.chips.review_summary`.
 
 Label edits
 -----------
 
 Corrections are drawn as polygons in ``label_edits``, each with the target and
-the new label ``value`` (``ignore_value`` blanks out an ambiguous area).
+the new label ``value`` (``ignore_value`` blanks out an ambiguous area). Edits
+apply to pixel targets; a chip-level label is corrected by changing its
+``value`` or ``values``.
 
 * **Scope.** An edit with a ``label_id`` applies to that label only. An edit
-  with a period (``valid_start`` and ``valid_end``) applies to the labels of
-  its target whose period overlaps it. An edit with neither applies to every
-  label of its target whose chip it overlaps.
-* **Order.** Edits are applied in ``created`` order (then ``edit_id``), so a
-  later edit wins where edits overlap.
+  with a period (``valid_start`` and/or ``valid_end``; a missing end is open)
+  applies to the labels of its target whose period overlaps it. An edit with
+  neither applies to every label of its target whose chip it overlaps.
+* **Pixels.** An edit sets the pixels whose centre is inside it, in every band
+  of the label. An edit is applied to a label only if it sets at least one of
+  its pixels.
+* **Values.** A segmentation edit's value must be a class value,
+  ``ignore_value`` or ``nodata``; a pixel regression edit's value must be
+  finite, inside ``valid_range`` (unless it is ``ignore_value`` or
+  ``nodata``) and fit the label data type.
+* **Order.** Edits are applied in ``created`` order (then ``edit_id``; edits
+  without ``created`` first), so a later edit wins where edits overlap.
 * **Result.** Applying the edits to an automated label writes
   ``labels/<target>/final/<label_id>.tif``: the automated label with the
-  edits burnt in. The label's ``method`` becomes ``automated_edited``, its
-  status ``corrected``, and ``edit_ids`` lists the edits applied.
+  edits burnt in. The label's ``label_path`` becomes that file, its
+  ``method`` ``automated_edited``, its status ``corrected``, and
+  ``edit_ids`` lists the edits applied, in order. ``reviewed_sha256`` is the
+  hash of the result and ``agreement`` its agreement with the automated
+  label.
+* **Applying again.** Edits are applied to the automated label, never to an
+  earlier result, so applying them again gives the same file. A label whose
+  edits were all removed goes back to its automated label and to
+  ``unchecked``.
+* **Labels left alone.** ``rejected`` labels, labels with no automated label,
+  and labels corrected by hand (``label_path`` is not the automated label
+  and ``edit_ids`` is empty) are not changed.
 
 Because edits are vectors, they can be applied again after the chip size, the
 grid or the version of the automated labels changes, and every correction can
 be traced to the polygons that made it. Label rasters may also be edited
-directly: the changed content makes the review stale.
+directly: copy the automated label to ``labels/<target>/final/<label_id>.tif``,
+edit the copy, set ``label_path`` to it and set the status to ``corrected``. A
+label raster that changes after its review makes the review stale.
 
 What makes a dataset valid
 --------------------------
@@ -1970,6 +2039,21 @@ is valid when there are no errors; warnings point to likely problems.
    * - ``edit_ref``
      - error
      - A label edit refers to an unknown target or label, or has no value.
+   * - ``corrected_path``
+     - error
+     - A corrected pixel label uses its automated label file as its label_path.
+   * - ``review_unsynced``
+     - warning
+     - A reviewed label has no reviewed_sha256 (run sync_reviews).
+   * - ``stale_review``
+     - warning
+     - With check_content: a reviewed label's content changed after the review (run reset_stale_reviews).
+   * - ``confirmed_differs``
+     - warning
+     - With check_content: a confirmed label differs from its automated label.
+   * - ``derived_sync``
+     - warning
+     - A derived label has no parent label, or a different status or period (run derive_chip_targets).
    * - ``file_missing``
      - error
      - A referenced file does not exist.

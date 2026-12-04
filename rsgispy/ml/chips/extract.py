@@ -33,10 +33,12 @@ from rsgispy.ml.chips import _gpkg, _hash, _raster, _schema
 from rsgispy.ml.chips.dataset import ChipDataset, PathLike, as_dataset
 from rsgispy.ml.chips.labels import (
     AUTO_CHIP_METHODS,
+    chip_label_sha256,
     chip_value_columns,
     frame_records,
     pixel_label_stats,
     reduce_pixels,
+    review_time,
 )
 from rsgispy.ml.chips.pairing import acq_matches
 from rsgispy.ml.chips.spec import AutoSource, DatasetSpec, TargetSpec, check_date
@@ -1183,7 +1185,9 @@ def import_labels(
     ``labels/<target>/final/<label_id>.tif``; with ``method="automated"``
     they are written to ``auto/`` and are also the automated label. The
     labels are checked before anything is written: their periods must not
-    overlap each other or the chip's existing labels.
+    overlap each other or the chip's existing labels. Labels imported with a
+    status other than ``unchecked`` are recorded as reviewed: their content
+    hash goes in ``reviewed_sha256``.
 
     :param ds: The dataset (or its folder).
     :param target: The target.
@@ -1286,11 +1290,16 @@ def import_labels(
                 if method == "automated":
                     rec["auto_label_path"] = rel
                 rec.update(pixel_label_stats(arr, tspec))
+                sha = _hash.array_sha256(arr)
             else:
                 result = _chip_label_values(row, tspec, f"label {idx} (chip '{chip_id}')")
-                rec.update(chip_value_columns(result, tspec, auto=False))
+                cols = chip_value_columns(result, tspec, auto=False)
+                rec.update(cols)
                 if method == "automated":
                     rec.update(chip_value_columns(result, tspec, auto=True))
+                sha = chip_label_sha256(tspec, cols["value"], cols["values"])
+            if rec["status"] != "unchecked":
+                rec.update(reviewed_sha256=sha, reviewed_at=review_time())
             records.append(rec)
     frame = pd.DataFrame(records)
     frame.insert(0, "op", "insert")

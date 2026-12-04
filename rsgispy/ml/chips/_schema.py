@@ -211,7 +211,9 @@ TARGET_PIXEL_COLUMNS: Tuple[Column, ...] = (
     _c("auto_label_path", "TEXT", False, "The automated label raster; never changed."),
     _c("weight_path", "TEXT", False, "Reserved: a per-pixel weight or uncertainty raster."),
     _c("label_valid_frac", "REAL", False, "Share of pixels that are neither nodata nor ``ignore_value``."),
-    _c("agreement", "REAL", False, "Share of pixels where the label matches the automated label."),
+    _c("agreement", "REAL", False, "Agreement with the automated label: the share of the pixels "
+       "valid in either that are valid in both and equal (within ``agreement_tolerance`` for "
+       "continuous targets)."),
 )
 TARGET_SEGMENTATION_COLUMNS: Tuple[Column, ...] = (
     _c("class_counts", "TEXT", False, "JSON object: pixel count of each class value."),
@@ -420,6 +422,13 @@ def target_trigger_sql(name: str) -> List[str]:
     ``CREATE TRIGGER`` statements of a target layer: the logging trigger and
     the two checking triggers. They use core SQLite only, so they also run
     when labels are edited in QGIS or any other GeoPackage client.
+
+    An update that changes the status or period without setting
+    ``reviewed_at`` (e.g. a QGIS save) gets ``reviewed_at`` set to the
+    current time; if it changed the status, its ``reviewed_sha256`` is
+    cleared, because the tool did not record the content it reviewed
+    (:func:`~rsgispy.ml.chips.sync_reviews` fills it in). rsgispy's own
+    updates set ``reviewed_at`` and ``reviewed_sha256`` together.
     """
     tbl = target_layer(name)
     q_tbl = quote_ident(tbl)
@@ -435,8 +444,12 @@ def target_trigger_sql(name: str) -> List[str]:
         "    new_status, valid_start, valid_end, reviewer, logged_at, reviewed_sha256, notes)\n"
         f"  VALUES ({_sql_str(name)}, NEW.label_id, NEW.chip_id, OLD.status, NEW.status,\n"
         f"    NEW.valid_start, NEW.valid_end, NEW.reviewer, {_NOW_SQL},\n"
-        "    NEW.reviewed_sha256, NEW.review_notes);\n"
-        f"  UPDATE {q_tbl} SET reviewed_at = {_NOW_SQL}\n"
+        "    CASE WHEN OLD.status IS NOT NEW.status AND NEW.reviewed_at IS OLD.reviewed_at\n"
+        "         THEN NULL ELSE NEW.reviewed_sha256 END,\n"
+        "    NEW.review_notes);\n"
+        f"  UPDATE {q_tbl} SET reviewed_at = {_NOW_SQL},\n"
+        "    reviewed_sha256 = CASE WHEN OLD.status IS NOT NEW.status THEN NULL\n"
+        "                           ELSE reviewed_sha256 END\n"
         "    WHERE fid = NEW.fid AND NEW.reviewed_at IS OLD.reviewed_at;\n"
         "END"
     )
