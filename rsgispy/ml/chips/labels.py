@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 import rsgispy
-from rsgispy.ml.chips import _gpkg, _raster, _schema
+from rsgispy.ml.chips import _gpkg, _hash, _raster, _schema
 from rsgispy.ml.chips.dataset import ChipDataset, PathLike, as_dataset
 from rsgispy.ml.chips.spec import _DERIVED_TASKS, DatasetSpec, TargetSpec
 
@@ -69,6 +69,39 @@ def pixel_label_stats(arr: np.ndarray, tspec: TargetSpec) -> Dict[str, Any]:
                               "mean": _json_num(vals.mean()), "std": _json_num(vals.std())})
         out["value_stats"] = json.dumps(stats)
     return out
+
+
+def review_time() -> str:
+    """
+    The current time for ``reviewed_at``: ISO 8601 UTC with microseconds, so
+    that rsgispy's updates always set a new value (see the logging trigger).
+    """
+    import datetime  # pylint: disable=import-outside-toplevel
+
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def read_label_array(path: str) -> np.ndarray:
+    """All bands of a label raster, ``(bands, height, width)``, as stored."""
+    import rasterio  # pylint: disable=import-outside-toplevel
+
+    with rasterio.open(path) as src:
+        return src.read()
+
+
+def chip_label_sha256(tspec: TargetSpec, value: Any, values: Any) -> Optional[str]:
+    """
+    Content hash of a chip label: the value hash of ``values`` (a JSON list)
+    if set, else of ``value``; ``None`` if neither is set. Classes are hashed
+    as integers and multi-label lists sorted.
+    """
+    if not _is_null(values):
+        vals = values if isinstance(values, (list, tuple)) else parse_values(values)
+        return _hash.value_sha256(list(vals), categorical=tspec.is_categorical,
+                                  sort=tspec.task == "chip_multilabel")
+    if not _is_null(value):
+        return _hash.value_sha256(float(value), categorical=tspec.is_categorical)
+    return None
 
 
 # ---------------------------------------------------------------------------

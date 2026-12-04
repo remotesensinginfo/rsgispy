@@ -76,6 +76,28 @@ Added
     (:mod:`rsgispy.ml.chips.pairing`). :func:`~rsgispy.ml.chips.read_chip`
     and :func:`~rsgispy.ml.chips.read_sample` read them as arrays with valid
     masks and metadata.
+  * Review: :func:`~rsgispy.ml.chips.set_review_status` and
+    :func:`~rsgispy.ml.chips.set_label_validity` record reviews with the
+    content hash of what was reviewed, so
+    :func:`~rsgispy.ml.chips.reset_stale_reviews` finds labels that changed
+    afterwards; :func:`~rsgispy.ml.chips.sync_reviews` records the hash of
+    reviews made in QGIS. :func:`~rsgispy.ml.chips.apply_label_edits` burns
+    correction polygons (scoped to a label, a period or every label of a
+    chip) into the automated labels, and
+    :func:`~rsgispy.ml.chips.calc_label_agreement` measures how far labels
+    moved from them.
+  * :func:`~rsgispy.ml.chips.select_review_sample` draws a (stratified)
+    random sample to review and
+    :func:`~rsgispy.ml.chips.estimate_auto_label_accuracy` estimates the
+    accuracy of the automated labels from it, weighted by the chips'
+    inclusion probabilities, with confidence intervals;
+    :func:`~rsgispy.ml.chips.review_summary` counts labels by status.
+  * :func:`~rsgispy.ml.chips.build_review_vrts` mosaics label and input
+    chips for viewing (one VRT per CRS, optionally for labels valid on a
+    date) and :func:`~rsgispy.ml.chips.write_qgis_styles` stores QGIS styles
+    in the index: labels coloured by status, a status drop-down, date
+    pickers, temporal properties on the validity period and the reviewer
+    filled in from the QGIS user name.
 
 0.6.0
 -----

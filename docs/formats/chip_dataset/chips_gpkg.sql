@@ -62,8 +62,12 @@ BEGIN
     new_status, valid_start, valid_end, reviewer, logged_at, reviewed_sha256, notes)
   VALUES ('mangrove', NEW.label_id, NEW.chip_id, OLD.status, NEW.status,
     NEW.valid_start, NEW.valid_end, NEW.reviewer, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-    NEW.reviewed_sha256, NEW.review_notes);
-  UPDATE "target_mangrove" SET reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    CASE WHEN OLD.status IS NOT NEW.status AND NEW.reviewed_at IS OLD.reviewed_at
+         THEN NULL ELSE NEW.reviewed_sha256 END,
+    NEW.review_notes);
+  UPDATE "target_mangrove" SET reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+    reviewed_sha256 = CASE WHEN OLD.status IS NOT NEW.status THEN NULL
+                           ELSE reviewed_sha256 END
     WHERE fid = NEW.fid AND NEW.reviewed_at IS OLD.reviewed_at;
 END;
 
@@ -116,8 +120,12 @@ BEGIN
     new_status, valid_start, valid_end, reviewer, logged_at, reviewed_sha256, notes)
   VALUES ('mangrove_fraction', NEW.label_id, NEW.chip_id, OLD.status, NEW.status,
     NEW.valid_start, NEW.valid_end, NEW.reviewer, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-    NEW.reviewed_sha256, NEW.review_notes);
-  UPDATE "target_mangrove_fraction" SET reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    CASE WHEN OLD.status IS NOT NEW.status AND NEW.reviewed_at IS OLD.reviewed_at
+         THEN NULL ELSE NEW.reviewed_sha256 END,
+    NEW.review_notes);
+  UPDATE "target_mangrove_fraction" SET reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+    reviewed_sha256 = CASE WHEN OLD.status IS NOT NEW.status THEN NULL
+                           ELSE reviewed_sha256 END
     WHERE fid = NEW.fid AND NEW.reviewed_at IS OLD.reviewed_at;
 END;
 

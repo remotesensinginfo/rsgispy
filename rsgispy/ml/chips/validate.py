@@ -46,11 +46,20 @@ CHECKS: Dict[str, Tuple[str, str]] = {
     "method": ("error", "A method is not one of the allowed values."),
     "auto_source": ("error", "An auto source is not defined for the target."),
     "edit_ref": ("error", "A label edit refers to an unknown target or label, or has no value."),
+    "corrected_path": ("error", "A corrected pixel label uses its automated label file as its "
+                       "label_path."),
+    "review_unsynced": ("warning", "A reviewed label has no reviewed_sha256 (run sync_reviews)."),
+    "stale_review": ("warning", "With check_content: a reviewed label's content changed after "
+                     "the review (run reset_stale_reviews)."),
+    "confirmed_differs": ("warning", "With check_content: a confirmed label differs from its "
+                          "automated label."),
+    "derived_sync": ("warning", "A derived label has no parent label, or a different status or "
+                     "period (run derive_chip_targets)."),
     "file_missing": ("error", "A referenced file does not exist."),
     "temporal_mismatch": ("warning", "A label of an active chip has acquisitions of a required "
                           "input, but none in its validity period."),
 }
-"""Check name to (level, description). Later phases add review and content checks."""
+"""Check name to (level, description)."""
 
 
 class _Issues:
@@ -335,6 +344,73 @@ def _check_edits(con, ds: ChipDataset, targets: Dict[str, pd.DataFrame], issues:
                            level="warning")
 
 
+def _check_reviews(ds: ChipDataset, targets: Dict[str, pd.DataFrame], issues: _Issues) -> None:
+    """Review rules that need no file reading."""
+    for name, df in targets.items():
+        tgt = ds.spec.targets[name]
+        layer = _schema.target_layer(name)
+        if tgt.derived_from is not None:
+            parent = targets.get(tgt.derived_from.target)
+            if parent is None:
+                continue
+            par = parent.set_index("label_id")[["status", "valid_start", "valid_end"]]
+            for row in df.itertuples(index=False):
+                if row.label_id not in par.index:
+                    issues.add("derived_sync", layer, row.label_id,
+                               f"Parent label '{row.label_id}' of target "
+                               f"'{tgt.derived_from.target}' does not exist.")
+                    continue
+                prow = par.loc[row.label_id]
+                if (row.status, row.valid_start, row.valid_end) != (
+                        prow["status"], prow["valid_start"], prow["valid_end"]):
+                    issues.add("derived_sync", layer, row.label_id,
+                               "The status or validity period differs from the parent label's.")
+            continue
+        for row in df.itertuples(index=False):
+            if row.status in _schema.STATUSES and row.status != "unchecked" and _isnull(
+                    row.reviewed_sha256):
+                issues.add("review_unsynced", layer, row.label_id,
+                           f"Label '{row.label_id}' is {row.status} but has no reviewed_sha256.")
+            if (tgt.is_pixel and row.status == "corrected" and not _isnull(row.auto_label_path)
+                    and row.label_path == row.auto_label_path):
+                issues.add("corrected_path", layer, row.label_id,
+                           f"Label '{row.label_id}' is corrected but its label_path is the "
+                           "automated label.")
+
+
+def _check_review_content(ds: ChipDataset, targets: Dict[str, pd.DataFrame],
+                          issues: _Issues) -> None:
+    """Review rules that read the labels' content."""
+    # pylint: disable=import-outside-toplevel
+    from rsgispy.ml.chips.labels import read_label_array
+    from rsgispy.ml.chips.review import _chip_agreement, _path_exists, find_stale_reviews
+
+    for name, df in targets.items():
+        tgt = ds.spec.targets[name]
+        if tgt.derived_from is not None:
+            continue
+        layer = _schema.target_layer(name)
+        for row in find_stale_reviews(ds, name).itertuples(index=False):
+            issues.add("stale_review", layer, row.label_id,
+                       f"Label '{row.label_id}' changed after it was reviewed ({row.status}).")
+        confirmed = df[(df["status"] == "confirmed") & (df["method"] != "manual")]
+        for row in confirmed.itertuples(index=False):
+            if tgt.is_pixel:
+                if _isnull(row.auto_label_path) or row.label_path == row.auto_label_path:
+                    continue
+                paths = [ds.resolve(row.label_path), ds.resolve(row.auto_label_path)]
+                if not all(_path_exists(p) for p in paths):
+                    continue
+                label, auto = (read_label_array(p) for p in paths)
+                differs = label.shape != auto.shape or not np.array_equal(label, auto)
+            else:
+                differs = _chip_agreement(row, tgt) == 0.0
+            if differs:
+                issues.add("confirmed_differs", layer, row.label_id,
+                           f"Label '{row.label_id}' is confirmed but differs from its automated "
+                           "label.")
+
+
 def _temporal_mismatches(ds: ChipDataset, inputs: pd.DataFrame, active: set,
                          targets: Dict[str, pd.DataFrame]) -> Dict[str, List[str]]:
     """Target to the labels of active chips with no matching acquisition of a required input."""
@@ -405,8 +481,9 @@ def validate_chip_dataset(
 
     :param ds: The dataset (or its folder).
     :param check_files: Check that referenced files exist (Default = ``True``).
-    :param check_content: Also read label files to check content rules
-                          (Default = ``False``).
+    :param check_content: Also read the labels' content to find stale
+                          reviews and confirmed labels that differ from their
+                          automated labels (Default = ``False``).
     :param update_flags: Write the ``temporal_mismatch`` QA flag into the
                          ``qa_flags`` of the labels found, and remove it from
                          the others (Default = ``False``).
@@ -422,7 +499,6 @@ def validate_chip_dataset(
     """
     ds = as_dataset(ds)
     issues = _Issues()
-    del check_content
     with _gpkg.open_index(ds.index_path, readonly=True) as con:
         present = _check_structure(con, ds, issues)
         chip_ids: set = set()
@@ -435,6 +511,9 @@ def validate_chip_dataset(
         targets = _check_targets(con, ds, present, chip_ids, issues, check_files)
         if present.get(_schema.LABEL_EDITS_LAYER):
             _check_edits(con, ds, targets, issues)
+    _check_reviews(ds, targets, issues)
+    if check_content:
+        _check_review_content(ds, targets, issues)
     flagged: Dict[str, List[str]] = {}
     if inputs is not None and present.get(_schema.CHIPS_LAYER):
         active = set(chips.loc[chips["active"] == 1, "chip_id"])

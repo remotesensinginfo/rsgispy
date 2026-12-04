@@ -28,6 +28,12 @@ The format is specified in :doc:`/formats/chip_dataset`.
 * Selecting and reading: :func:`select_chips`, :func:`select_labels`,
   :func:`select_samples`, :func:`read_chip` and :func:`read_sample`; the
   pairing rules are in :mod:`rsgispy.ml.chips.pairing`.
+* Review: :func:`set_review_status`, :func:`set_label_validity`,
+  :func:`sync_reviews`, :func:`apply_label_edits`,
+  :func:`calc_label_agreement`, :func:`reset_stale_reviews`,
+  :func:`review_summary`, :func:`select_review_sample`,
+  :func:`estimate_auto_label_accuracy`, :func:`build_review_vrts` and
+  :func:`write_qgis_styles`.
 * Content hashes: :func:`array_sha256`, :func:`value_sha256` and
   :func:`file_sha256`.
 * Checks: :func:`validate_chip_dataset` and :func:`repair_chip_index`.
@@ -81,6 +87,19 @@ from rsgispy.ml.chips.reader import (
     select_labels,
     select_samples,
 )
+from rsgispy.ml.chips.review import (
+    apply_label_edits,
+    build_review_vrts,
+    calc_label_agreement,
+    estimate_auto_label_accuracy,
+    reset_stale_reviews,
+    review_summary,
+    select_review_sample,
+    set_label_validity,
+    set_review_status,
+    sync_reviews,
+    write_qgis_styles,
+)
 from rsgispy.ml.chips.validate import repair_chip_index, validate_chip_dataset
 
 __all__ = [
@@ -122,6 +141,17 @@ __all__ = [
     "select_samples",
     "read_chip",
     "read_sample",
+    "set_review_status",
+    "set_label_validity",
+    "sync_reviews",
+    "apply_label_edits",
+    "calc_label_agreement",
+    "reset_stale_reviews",
+    "review_summary",
+    "select_review_sample",
+    "estimate_auto_label_accuracy",
+    "build_review_vrts",
+    "write_qgis_styles",
     "array_sha256",
     "value_sha256",
     "file_sha256",

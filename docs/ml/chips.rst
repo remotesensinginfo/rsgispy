@@ -150,6 +150,55 @@ Pairing acquisitions with labels
 .. automodule:: rsgispy.ml.chips.pairing
    :members:
 
+Review
+------
+
+Labels are reviewed in QGIS or with these functions; the statuses, stale
+reviews and label edits are specified in :doc:`/formats/chip_dataset`. A
+typical session: estimate the accuracy of the automated labels from a random
+sample, review in QGIS, then apply the edits and record the QGIS reviews.
+
+.. code:: python
+
+    from rsgispy.ml.chips import (apply_label_edits, build_review_vrts,
+                                  estimate_auto_label_accuracy, review_summary,
+                                  select_review_sample, sync_reviews,
+                                  write_qgis_styles)
+
+    write_qgis_styles("my_chips")
+    smpl = select_review_sample("my_chips", "mangrove", 200, rnd_seed=42, priority=1)
+    build_review_vrts("my_chips", "my_chips/review", target="mangrove",
+                      input_name="s2", valid_on="2020-07-01")
+    # ... review the sampled labels in QGIS (sort by priority) ...
+    sync_reviews("my_chips", "mangrove")
+    print(estimate_auto_label_accuracy("my_chips", "mangrove", label_ids=smpl))
+    # ... review the rest, drawing label_edits where labels are wrong ...
+    apply_label_edits("my_chips", "mangrove")
+    sync_reviews("my_chips", "mangrove")
+    print(review_summary("my_chips", "mangrove"))
+
+.. autofunction:: rsgispy.ml.chips.set_review_status
+
+.. autofunction:: rsgispy.ml.chips.set_label_validity
+
+.. autofunction:: rsgispy.ml.chips.sync_reviews
+
+.. autofunction:: rsgispy.ml.chips.apply_label_edits
+
+.. autofunction:: rsgispy.ml.chips.calc_label_agreement
+
+.. autofunction:: rsgispy.ml.chips.reset_stale_reviews
+
+.. autofunction:: rsgispy.ml.chips.review_summary
+
+.. autofunction:: rsgispy.ml.chips.select_review_sample
+
+.. autofunction:: rsgispy.ml.chips.estimate_auto_label_accuracy
+
+.. autofunction:: rsgispy.ml.chips.build_review_vrts
+
+.. autofunction:: rsgispy.ml.chips.write_qgis_styles
+
 Content hashes
 --------------
 
