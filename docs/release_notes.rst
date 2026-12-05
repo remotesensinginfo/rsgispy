@@ -14,8 +14,8 @@ stored in its own projected CRS (by default the UTM zone it falls in). The
 chip dataset and training pack formats are specified in a new **Format
 Specifications** part of the documentation, and a new command-line tool
 (``rsgischips``) and guide (:doc:`guides/cnn_training_chips`) cover the
-workflow. Two new extras support it: ``chips`` (``pyarrow``, ``pystac`` and
-``zarr``; part of ``all``) and ``torch``.
+workflow. Two new extras support it: ``chips`` (``pyarrow``, ``pystac``,
+``webdataset`` and ``zarr``; part of ``all``) and ``torch``.
 
 Added
 ~~~~~
@@ -137,13 +137,17 @@ Added
   * :func:`~rsgispy.ml.chips.export_training_pack` writes a **training
     pack**: a frozen, shuffled copy of a selection of samples for fast
     training, which is read without the dataset. There are two encodings:
-    WebDataset tar shards (``fmt="webdataset"``, the default; streamed, and
-    written and read with the standard library) and a Zarr v3 store
-    (``fmt="zarr"``; random access, written and read by rsgispy without the
-    ``zarr`` package, and readable by zarr-python and xarray). Its
-    ``manifest.json`` records the selection, the dataset version, the band
-    scales, the normalisation statistics and the size and SHA-256 hash of
-    every file. :func:`~rsgispy.ml.chips.open_training_pack`,
+    WebDataset tar shards (``fmt="webdataset"``, the default; streamed) and
+    a Zarr v3 store (``fmt="zarr"``; random access, and readable by xarray).
+    rsgispy writes and reads them with the ``webdataset`` library and
+    zarr-python when these are installed (the ``chips`` extra), and
+    otherwise with its own implementation, which needs only the standard
+    library and numpy. Either implementation reads the packs the other
+    writes, and ``RSGISPY_DISABLE_WEBDATASET=1`` or
+    ``RSGISPY_DISABLE_ZARR=1`` selects rsgispy's own although the library is
+    installed. A pack's ``manifest.json`` records the selection, the dataset
+    version, the band scales, the normalisation statistics and the size and
+    SHA-256 hash of every file. :func:`~rsgispy.ml.chips.open_training_pack`,
     :func:`~rsgispy.ml.chips.iter_training_pack` and
     :func:`~rsgispy.ml.chips.validate_training_pack` read and check packs,
     and :class:`~rsgispy.ml.chips.TorchPackDataset` reads them in PyTorch:
@@ -165,11 +169,11 @@ Added
   * A new guide, :doc:`guides/cnn_training_chips`, goes from automated
     labels to a trained CNN, with code from an example script that the test
     suite runs.
-  * A new ``chips`` extra (``pyarrow``, ``pystac``, ``zarr``) for the
-    GeoParquet export, STAC validation and opening Zarr packs with
-    zarr-python; it is part of ``all``.
-  * The ``test`` extra includes ``webdataset``, so the test suite checks that
-    the ``webdataset`` library reads training packs.
+  * A new ``chips`` extra (``pyarrow``, ``pystac``, ``webdataset``,
+    ``zarr``) for the GeoParquet export, STAC validation, and training packs
+    written and read with the ``webdataset`` library and zarr-python; it is
+    part of ``all``. ``rsgispyinfo`` reports the ``chips`` and ``torch``
+    extras.
 
 0.6.0
 -----

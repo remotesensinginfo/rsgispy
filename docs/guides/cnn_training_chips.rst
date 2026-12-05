@@ -34,20 +34,20 @@ specified in :doc:`../formats/chip_dataset` and
 Installation
 ------------
 
-Chip datasets, training packs in both encodings (rsgispy writes and reads
-Zarr itself) and the STAC export need only rsgispy's core dependencies. The
-``chips`` extra adds ``pyarrow`` for the GeoParquet export, ``pystac`` to
-check STAC exports and ``zarr`` to open Zarr packs with zarr-python; training
-with PyTorch needs ``torch``:
+Chip datasets, training packs in both encodings and the STAC export need
+only rsgispy's core dependencies. The ``chips`` extra adds ``pyarrow`` for
+the GeoParquet export, ``pystac`` to check STAC exports, and the
+``webdataset`` library and zarr-python, which rsgispy then uses to write and
+read training packs (without them it uses its own implementation of both
+encodings). Training with PyTorch needs ``torch``:
 
 .. code-block:: bash
 
    pip install "rsgispy[chips,torch]"
 
 PyTorch builds differ by GPU, so you may prefer to install ``torch`` as the
-PyTorch documentation describes. Reading the tar shards with the
-``webdataset`` library needs ``webdataset``, and opening a Zarr pack with
-xarray needs ``xarray``.
+PyTorch documentation describes. Opening a Zarr pack with xarray needs
+``xarray``.
 
 Overview
 --------

@@ -12,14 +12,22 @@ Only what training packs use is supported:
   at the end or the start of each shard.
 
 The files follow the Zarr v3 specification, so zarr-python (version 3 or
-later) and xarray read them. rsgispy writes and reads them with the standard
-library and numpy only.
+later) and xarray read them. :class:`ArrayWriter` and :class:`ArrayReader`
+need only the standard library and numpy.
+
+When zarr-python is installed, training packs use it instead (see
+:mod:`rsgispy.ml.chips._libs`): :class:`LibArrayWriter` and
+:class:`LibArrayReader` do the same jobs with it, and write the same codecs,
+chunks, fill values, attributes and dimension names. :func:`create_group`,
+:func:`create_array` and :func:`open_array` choose between the two.
 """
 
 import gzip
+import importlib
 import json
 import math
 import os
+import posixpath
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -126,6 +134,29 @@ def _chunk_key(idx: Sequence[int], separator: str = "/") -> str:
     return separator.join(["c"] + [str(int(i)) for i in idx])
 
 
+def _check_row(rel: str, item: Any, item_shape: Tuple[int, ...], dtype: np.dtype, n_done: int,
+               n_rows: int) -> np.ndarray:
+    """The next row of an array being written, checked against its shape, type and length."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    arr = np.asarray(item)
+    if arr.shape != item_shape:
+        raise rsgispy.RSGISPyException(
+            f"Array '{rel}': a row has shape {arr.shape}, not {item_shape}."
+        )
+    if arr.dtype != dtype:
+        raise rsgispy.RSGISPyException(
+            f"Array '{rel}': a row has data type {arr.dtype}, not {dtype}."
+        )
+    if n_done >= n_rows:
+        raise rsgispy.RSGISPyException(f"Array '{rel}' already has {n_rows} rows.")
+    return arr
+
+
+def _check_complete(rel: str, n_done: int, n_rows: int) -> None:
+    if n_done != n_rows:
+        raise rsgispy.RSGISPyException(f"Array '{rel}': {n_done} of {n_rows} rows were written.")
+
+
 def _encode(arr: np.ndarray, level: Optional[int]) -> bytes:
     data = np.ascontiguousarray(arr)
     if data.dtype.byteorder == ">" or (data.dtype.byteorder == "=" and sys.byteorder == "big"):
@@ -160,7 +191,7 @@ class ArrayWriter:
         dimension_names: Sequence[str],
         level: Optional[int] = GZIP_LEVEL,
     ) -> None:
-        # pylint: disable=too-many-arguments
+        # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
         self.files = files
         self.rel = rel
         self.n_rows = int(n_rows)
@@ -186,17 +217,7 @@ class ArrayWriter:
 
     def append(self, item: Any) -> None:
         """Write the next row."""
-        arr = np.asarray(item)
-        if arr.shape != self.item_shape:
-            raise rsgispy.RSGISPyException(
-                f"Array '{self.rel}': a row has shape {arr.shape}, not {self.item_shape}."
-            )
-        if arr.dtype != self.dtype:
-            raise rsgispy.RSGISPyException(
-                f"Array '{self.rel}': a row has data type {arr.dtype}, not {self.dtype}."
-            )
-        if self.n_done >= self.n_rows:
-            raise rsgispy.RSGISPyException(f"Array '{self.rel}' already has {self.n_rows} rows.")
+        arr = _check_row(self.rel, item, self.item_shape, self.dtype, self.n_done, self.n_rows)
         k, pos = divmod(self.n_done, self.rows)
         if self.sharded:
             if pos == 0:
@@ -226,10 +247,7 @@ class ArrayWriter:
 
     def close(self) -> None:
         """Check that every row was written."""
-        if self.n_done != self.n_rows:
-            raise rsgispy.RSGISPyException(
-                f"Array '{self.rel}': {self.n_done} of {self.n_rows} rows were written."
-            )
+        _check_complete(self.rel, self.n_done, self.n_rows)
 
 
 def read_metadata(path: str) -> Dict[str, Any]:
@@ -377,3 +395,142 @@ class ArrayReader:
         if self.shape[0] == 0:
             return self._fill_rows(0)
         return np.stack([self.read_row(i) for i in range(self.shape[0])])
+
+
+# ---------------------------------------------------------------------------
+# zarr-python, and choosing between it and the code above
+# ---------------------------------------------------------------------------
+
+
+class LibArrayWriter:
+    """
+    Write an array as :class:`ArrayWriter` does, with zarr-python (``lib``,
+    its module). zarr-python writes a shard, or a chunk, in one piece, so the
+    rows of each file are held in memory until the file is complete. The
+    array's files are logged when it is closed.
+    """
+
+    # pylint: disable=too-many-instance-attributes
+
+    def __init__(
+        self,
+        lib: Any,
+        files: Any,
+        rel: str,
+        n_rows: int,
+        item_shape: Sequence[int],
+        dtype: Any,
+        rows_per_file: int,
+        *,
+        sharded: bool,
+        fill_value: Any,
+        attributes: Mapping[str, Any],
+        dimension_names: Sequence[str],
+        level: Optional[int] = GZIP_LEVEL,
+    ) -> None:
+        # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+        self.files = files
+        self.rel = rel
+        self.n_rows = int(n_rows)
+        self.item_shape = tuple(int(v) for v in item_shape)
+        self.dtype = np.dtype(dtype)
+        self.rows = int(rows_per_file)
+        if len(dimension_names) != len(self.item_shape) + 1:
+            raise rsgispy.RSGISPyException(
+                f"Array '{rel}' needs {len(self.item_shape) + 1} dimension names."
+            )
+        codecs = importlib.import_module(f"{lib.__name__}.codecs")
+        inner = [codecs.BytesCodec(endian="little")]
+        if level:
+            inner.append(codecs.GzipCodec(level=int(level)))
+        if sharded:
+            serializer = codecs.ShardingCodec(
+                chunk_shape=(1,) + self.item_shape, codecs=inner,
+                index_codecs=[codecs.BytesCodec(endian="little")], index_location="end",
+            )
+            compressors = None
+        else:
+            serializer, compressors = inner[0], (inner[1:] or None)
+        fill = _parse_fill_value(json_fill_value(fill_value, self.dtype), self.dtype)
+        self._arr = lib.create_array(
+            store=files.path(rel), shape=(self.n_rows,) + self.item_shape, dtype=self.dtype,
+            chunks=(self.rows,) + self.item_shape, serializer=serializer, compressors=compressors,
+            filters=None, fill_value=fill,
+            attributes=dict(attributes), dimension_names=[str(v) for v in dimension_names],
+            chunk_key_encoding={"name": "default", "separator": "/"}, zarr_format=3,
+            # store every sample, as ArrayWriter does, even one that equals the fill value
+            config={"write_empty_chunks": True},
+        )
+        self.n_done = 0
+        self._buffer: List[np.ndarray] = []
+
+    def append(self, item: Any) -> None:
+        """Add the next row; a file is written when its rows are complete."""
+        row = _check_row(self.rel, item, self.item_shape, self.dtype, self.n_done, self.n_rows)
+        self._buffer.append(row)
+        self.n_done += 1
+        if len(self._buffer) == self.rows or self.n_done == self.n_rows:
+            self._arr[self.n_done - len(self._buffer):self.n_done] = np.stack(self._buffer)
+            self._buffer = []
+
+    def close(self) -> None:
+        """Check that every row was written, and log the array's files."""
+        _check_complete(self.rel, self.n_done, self.n_rows)
+        root = self.files.path(self.rel)
+        for dirpath, _, fnames in os.walk(root):
+            for fname in fnames:
+                sub = os.path.relpath(os.path.join(dirpath, fname), root).replace(os.sep, "/")
+                self.files.add_file(posixpath.join(self.rel, sub))
+
+
+class LibArrayReader:
+    """Read rows of an array as :class:`ArrayReader` does, with zarr-python (module ``lib``)."""
+
+    def __init__(self, lib: Any, path: str) -> None:
+        self.path = path
+        self._arr = lib.open_array(path, mode="r")
+        self.shape = tuple(int(v) for v in self._arr.shape)
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def read_row(self, row: int) -> np.ndarray:
+        """Read one row (an array of shape ``shape[1:]``)."""
+        row = int(row)
+        if not 0 <= row < self.shape[0]:
+            raise IndexError(f"Row {row} is out of range ({self.shape[0]} rows).")
+        return np.asarray(self._arr[row])
+
+    def read_all(self) -> np.ndarray:
+        """Read every row (for small arrays)."""
+        return np.asarray(self._arr[...])
+
+
+def create_group(
+    files: Any, rel: str, attributes: Optional[Mapping[str, Any]] = None, lib: Any = None
+) -> None:
+    """Write a group at ``rel``, with zarr-python if ``lib`` (its module) is given."""
+    if lib is None:
+        write_group(files, rel, attributes)
+        return
+    lib.create_group(store=files.path(rel), attributes=dict(attributes or {}), zarr_format=3)
+    files.add_file(f"{rel}/{ZARR_JSON}")
+
+
+def create_array(files: Any, rel: str, *args: Any, lib: Any = None, **kwargs: Any) -> Any:
+    """
+    A writer of an array (the arguments of :class:`ArrayWriter`): a
+    :class:`LibArrayWriter` if ``lib`` (zarr-python's module) is given, else an
+    :class:`ArrayWriter`.
+    """
+    if lib is None:
+        return ArrayWriter(files, rel, *args, **kwargs)
+    return LibArrayWriter(lib, files, rel, *args, **kwargs)
+
+
+def open_array(path: str, lib: Any = None) -> Any:
+    """
+    A reader of the array at ``path``: a :class:`LibArrayReader` if ``lib``
+    (zarr-python's module) is given, else an :class:`ArrayReader`.
+    """
+    return ArrayReader(path) if lib is None else LibArrayReader(lib, path)

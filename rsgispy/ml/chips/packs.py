@@ -3,9 +3,13 @@ Training packs (:doc:`/formats/training_pack`): frozen, self-describing copies
 of a selection of samples, for training without the chip dataset.
 
 * :func:`export_training_pack` writes a pack as WebDataset tar shards
-  (``fmt="webdataset"``) or as a Zarr v3 group (``fmt="zarr"``). Both
-  encodings are written and read with the standard library and numpy only;
-  the ``webdataset`` library, zarr-python and xarray can also read them.
+  (``fmt="webdataset"``) or as a Zarr v3 group (``fmt="zarr"``). rsgispy
+  writes and reads them with the ``webdataset`` library and zarr-python when
+  these are installed, and otherwise with its own implementation, which needs
+  only the standard library and numpy (set ``RSGISPY_DISABLE_WEBDATASET`` or
+  ``RSGISPY_DISABLE_ZARR`` to ``1`` to use it although a library is
+  installed). Either way the files are the same format, which xarray can also
+  read.
 * :func:`open_training_pack` opens a pack as a :class:`TrainingPack`, and
   :func:`iter_training_pack` reads the samples of a split as
   :func:`~rsgispy.ml.chips.read_sample` returns them.
@@ -30,7 +34,7 @@ import numpy as np
 import pandas as pd
 
 import rsgispy
-from rsgispy.ml.chips import _raster, _schema, _zarr
+from rsgispy.ml.chips import _libs, _raster, _schema, _zarr
 from rsgispy.ml.chips._hash import HashingWriter, file_sha256
 from rsgispy.ml.chips.dataset import ChipDataset, PathLike, as_dataset
 from rsgispy.ml.chips.extract import _n_workers, _worker_dataset, chip_box
@@ -126,11 +130,20 @@ class _FileLog:
         self.root = root
         self.entries: Dict[str, Tuple[int, str]] = {}
 
+    def path(self, rel: str) -> str:
+        """The full path of the relative path ``rel``."""
+        return _rel_path(self.root, rel)
+
     def open(self, rel: str) -> "_LoggedWriter":
         """Open a new file at the relative path ``rel``."""
-        path = _rel_path(self.root, rel)
+        path = self.path(rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return _LoggedWriter(self, rel, path)
+
+    def add_file(self, rel: str) -> None:
+        """Log a file that a library wrote (zarr-python)."""
+        path = self.path(rel)
+        self.entries[rel] = (os.path.getsize(path), file_sha256(path))
 
     def write_bytes(self, rel: str, data: bytes) -> None:
         """Write a whole file."""
@@ -277,21 +290,46 @@ def _tar_size(name: str, size: int) -> int:
 
 
 class _WdsSplitWriter:
-    """Write a split as tar shards."""
+    """
+    Write a split as tar shards, with the ``webdataset`` library's
+    ``TarWriter`` if ``wds`` (its module) is given, else with :mod:`tarfile`.
+    Both write the same bytes.
+    """
+
+    # pylint: disable=too-many-instance-attributes
 
     def __init__(self, files: _FileLog, split: str, shard_size: int, shard_max_bytes: Optional[int],
-                 mtime: int) -> None:
+                 mtime: int, wds: Any = None) -> None:
         # pylint: disable=too-many-arguments,too-many-positional-arguments
         self.files = files
         self.split = split
         self.shard_size = shard_size
         self.shard_max_bytes = shard_max_bytes
         self.mtime = mtime
+        self.wds = wds
         self.shards: List[str] = []
         self._fp: Optional[_LoggedWriter] = None
-        self._tar: Optional[tarfile.TarFile] = None
+        self._tar: Any = None
         self._n = 0
         self._bytes = 0
+
+    def _open_tar(self, fp: _LoggedWriter) -> Any:
+        if self.wds is None:
+            return tarfile.open(fileobj=fp, mode="w", format=_TAR_FORMAT)
+        # members as the specification has them; one member per write keeps their order
+        return self.wds.TarWriter(fp, user="", group="", mode=0o444, compress=False, encoder=False,
+                                  mtime=self.mtime, format="PAX_FORMAT")
+
+    def _add_member(self, key: str, name: str, data: bytes) -> None:
+        if self.wds is not None:
+            self._tar.write({"__key__": key, name[len(key) + 1:]: data})
+            return
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mtime = self.mtime
+        info.mode = 0o444
+        info.uname = info.gname = ""
+        self._tar.addfile(info, io.BytesIO(data))
 
     def _next_shard(self) -> str:
         return f"{_schema.PACK_SHARDS_DIR}/{self.split}-{len(self.shards):06d}.tar"
@@ -317,16 +355,11 @@ class _WdsSplitWriter:
             rel = self._next_shard()
             self.shards.append(rel)
             self._fp = self.files.open(rel)
-            self._tar = tarfile.open(fileobj=self._fp, mode="w", format=_TAR_FORMAT)
+            self._tar = self._open_tar(self._fp)
             self._n, self._bytes = 0, 0
             rec["shard"] = rel
         for name, data in members + [(names[-1], _line(rec))]:
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            info.mtime = self.mtime
-            info.mode = 0o444
-            info.uname = info.gname = ""
-            self._tar.addfile(info, io.BytesIO(data))
+            self._add_member(rec["sample_key"], name, data)
         self._n += 1
         self._bytes += size
 
@@ -357,12 +390,15 @@ def _dim_names(name: str, shape: Sequence[int], steps: bool) -> List[str]:
 
 
 class _ZarrSplitWriter:
-    """Write a split as a group of a Zarr v3 store; arrays are created at the first sample."""
+    """
+    Write a split as a group of a Zarr v3 store, with zarr-python if ``lib``
+    (its module) is given; arrays are created at the first sample.
+    """
 
     # pylint: disable=too-many-instance-attributes
 
     def __init__(self, files: _FileLog, split: str, n_rows: int, shard_size: int, names: Sequence[str],
-                 info: Mapping[str, Any]) -> None:
+                 info: Mapping[str, Any], lib: Any = None) -> None:
         # pylint: disable=too-many-arguments,too-many-positional-arguments
         self.files = files
         self.group = f"{_schema.PACK_ZARR_DIR}/{split}"
@@ -370,10 +406,18 @@ class _ZarrSplitWriter:
         self.rows = min(shard_size, n_rows)
         self.names = list(names)
         self.info = info
-        self.arrays: Dict[str, _zarr.ArrayWriter] = {}
-        _zarr.write_group(files, self.group, {"split": split, "n_samples": n_rows})
-        _zarr.write_group(files, f"{self.group}/inputs")
-        _zarr.write_group(files, f"{self.group}/valid")
+        self.lib = lib
+        self.arrays: Dict[str, Any] = {}
+        _zarr.create_group(files, self.group, {"split": split, "n_samples": n_rows}, lib)
+        _zarr.create_group(files, f"{self.group}/inputs", lib=lib)
+        _zarr.create_group(files, f"{self.group}/valid", lib=lib)
+
+    def _array(self, rel: str, shape: Sequence[int], dtype: Any, sharded: bool, fill_value: Any,
+               attributes: Mapping[str, Any], dimension_names: Sequence[str]) -> Any:
+        # pylint: disable=too-many-arguments,too-many-positional-arguments
+        return _zarr.create_array(self.files, f"{self.group}/{rel}", self.n_rows, shape, dtype, self.rows,
+                                  sharded=sharded, fill_value=fill_value, attributes=attributes,
+                                  dimension_names=dimension_names, lib=self.lib)
 
     def _create(self, smpl: Dict[str, Any], label: np.ndarray) -> None:
         tspec: TargetSpec = self.info["tspec"]
@@ -386,16 +430,12 @@ class _ZarrSplitWriter:
             fill = np.nan if arr.dtype.kind == "f" and (scaled or nodata is None) else (nodata or 0)
             attrs = {k: self.info["inputs"][name][k] for k in ("bands", "scale", "offset", "nodata", "scaled")}
             attrs["input"] = name
-            self.arrays[f"inputs/{name}"] = _zarr.ArrayWriter(
-                self.files, f"{self.group}/inputs/{name}", self.n_rows, arr.shape, arr.dtype, self.rows,
-                sharded=True, fill_value=fill, attributes=attrs,
-                dimension_names=_dim_names(name, arr.shape, steps))
+            self.arrays[f"inputs/{name}"] = self._array(f"inputs/{name}", arr.shape, arr.dtype, True, fill, attrs,
+                                                        _dim_names(name, arr.shape, steps))
             vshape = np.asarray(smpl["valid"][name]).shape
             vdims = ["sample"] + ([f"{name}_step"] if steps else []) + [f"{name}_y", f"{name}_x"]
-            self.arrays[f"valid/{name}"] = _zarr.ArrayWriter(
-                self.files, f"{self.group}/valid/{name}", self.n_rows, vshape, np.uint8, self.rows,
-                sharded=True, fill_value=0, attributes={"input": name, "meaning": "1 = valid pixel"},
-                dimension_names=vdims)
+            self.arrays[f"valid/{name}"] = self._array(f"valid/{name}", vshape, np.uint8, True, 0,
+                                                       {"input": name, "meaning": "1 = valid pixel"}, vdims)
         lattrs = {"target": self.info["target"], "task": tspec.task,
                   "classes": [c.value for c in tspec.classes] if tspec.classes else None,
                   "nodata": _num(tspec.nodata), "ignore_value": _num(tspec.ignore_value), "unit": tspec.unit,
@@ -403,18 +443,13 @@ class _ZarrSplitWriter:
         if tspec.is_pixel:
             dims = ["sample", "y", "x"] if label.ndim == 2 else ["sample", "output", "y", "x"]
             fill = np.nan if label.dtype.kind == "f" else (tspec.nodata if tspec.nodata is not None else 0)
-            self.arrays["label"] = _zarr.ArrayWriter(
-                self.files, f"{self.group}/label", self.n_rows, label.shape, label.dtype, self.rows,
-                sharded=True, fill_value=fill, attributes=lattrs, dimension_names=dims)
+            self.arrays["label"] = self._array("label", label.shape, label.dtype, True, fill, lattrs, dims)
         else:
             dims = ["sample"] + (["class" if tspec.task == "chip_multilabel" else "output"] if label.ndim else [])
             fill = np.nan if label.dtype.kind == "f" else 0
-            self.arrays["label"] = _zarr.ArrayWriter(
-                self.files, f"{self.group}/label", self.n_rows, label.shape, label.dtype, self.rows,
-                sharded=False, fill_value=fill, attributes=lattrs, dimension_names=dims)
-        self.arrays["weight"] = _zarr.ArrayWriter(
-            self.files, f"{self.group}/weight", self.n_rows, (), np.float32, self.rows, sharded=False,
-            fill_value=np.nan, attributes={"meaning": "sample weight"}, dimension_names=["sample"])
+            self.arrays["label"] = self._array("label", label.shape, label.dtype, False, fill, lattrs, dims)
+        self.arrays["weight"] = self._array("weight", (), np.float32, False, np.nan, {"meaning": "sample weight"},
+                                            ["sample"])
 
     def _label_array(self, smpl: Dict[str, Any]) -> np.ndarray:
         tspec: TargetSpec = self.info["tspec"]
@@ -581,7 +616,17 @@ def export_training_pack(
     tar reader); chips can differ in size. With ``fmt="zarr"`` the pack is a
     Zarr v3 group with a sub-group per split, which allows random access
     (rsgispy, zarr-python or xarray); every chip of an input must be the same
-    size. Both are written with the standard library and numpy only.
+    size.
+
+    rsgispy writes the shards with the ``webdataset`` library and the Zarr
+    store with zarr-python when they are installed (``pip install
+    rsgispy[chips]``), and otherwise with its own implementation; the files
+    follow the same specification either way. Set ``RSGISPY_DISABLE_WEBDATASET``
+    or ``RSGISPY_DISABLE_ZARR`` to ``1`` to use rsgispy's own although the
+    library is installed. zarr-python writes each shard in one piece, so it
+    holds the samples of a shard in memory for each array: lower
+    ``shard_size`` to use less memory. rsgispy's own Zarr writer writes each
+    sample as it comes.
 
     Arrays keep the dataset's data types unless ``apply_scale`` is set. The
     samples of chips with no split go into a split called ``unassigned``.
@@ -708,14 +753,16 @@ def export_training_pack(
 
     created = utc_now_iso()
     mtime = int(pd.Timestamp(created).timestamp())
+    # the library that writes the encoding (None: rsgispy's own), chosen once for the whole pack
+    lib = _libs.library("webdataset" if fmt == "webdataset" else "zarr")
     tmp_dir = f"{out_dir}.tmp-{uuid.uuid4().hex[:8]}"
     os.makedirs(tmp_dir)
     try:
         files = _FileLog(tmp_dir)
         if fmt == "zarr":
-            _zarr.write_group(files, _schema.PACK_ZARR_DIR,
-                              {"type": _schema.PACK_TYPE, "pack_version": _schema.PACK_VERSION,
-                               "target": target, "inputs": list(names)})
+            _zarr.create_group(files, _schema.PACK_ZARR_DIR,
+                               {"type": _schema.PACK_TYPE, "pack_version": _schema.PACK_VERSION,
+                                "target": target, "inputs": list(names)}, lib)
         common = {"dataset_dir": ds.dataset_dir, "spec": ds.spec.to_dict(), "target": target, "names": names,
                   "apply_scale": bool(apply_scale)}
         tasks, task_split = [], []
@@ -739,9 +786,10 @@ def export_training_pack(
                     if writer is not None:
                         _finish_split(files, task_split[pos - 1], writer, records, split_info)
                     records = []
-                    writer = (_WdsSplitWriter(files, split, int(shard_size), shard_max_bytes, mtime)
+                    writer = (_WdsSplitWriter(files, split, int(shard_size), shard_max_bytes, mtime, lib)
                               if fmt == "webdataset" else
-                              _ZarrSplitWriter(files, split, len(order[split]), int(shard_size), names, info))
+                              _ZarrSplitWriter(files, split, len(order[split]), int(shard_size), names, info,
+                                               lib))
                 for name in names:
                     dtype = np.asarray(smpl["inputs"][name]).dtype.name
                     if in_info[name]["dtype"] is None:
@@ -874,6 +922,12 @@ class TrainingPack:
     sample tables, and the samples themselves. It needs nothing from the
     dataset the pack came from.
 
+    Like :func:`export_training_pack`, it reads with the ``webdataset``
+    library and zarr-python when they are installed and otherwise with
+    rsgispy's own implementation. Reading one sample of a WebDataset pack by
+    its position (:meth:`read_sample`) always uses :mod:`tarfile`, as the
+    ``webdataset`` library reads shards only in sequence.
+
     :param pack_dir: The pack folder.
 
     .. code:: python
@@ -899,7 +953,7 @@ class TrainingPack:
         self._records: Dict[str, List[Dict[str, Any]]] = {}
         self._tars: Dict[str, tarfile.TarFile] = {}
         self._members: Dict[str, Dict[str, tarfile.TarInfo]] = {}
-        self._arrays: Dict[Tuple[str, str], _zarr.ArrayReader] = {}
+        self._arrays: Dict[Tuple[str, str], Any] = {}  # an ArrayReader or a LibArrayReader
 
     def __repr__(self) -> str:
         return f"TrainingPack('{self.pack_dir}', encoding='{self.encoding}', splits={self.splits})"
@@ -1008,10 +1062,10 @@ class TrainingPack:
             ) from exc
         return self._sample(rec, inputs, valid, label, apply_scale)
 
-    def _array(self, split: str, name: str) -> _zarr.ArrayReader:
+    def _array(self, split: str, name: str) -> Any:
         if (split, name) not in self._arrays:
             group = self.split_info(split)["group"]
-            self._arrays[(split, name)] = _zarr.ArrayReader(self.path(f"{group}/{name}"))
+            self._arrays[(split, name)] = _zarr.open_array(self.path(f"{group}/{name}"), _libs.library("zarr"))
         return self._arrays[(split, name)]
 
     def _zarr_label(self, raw: np.ndarray) -> Any:
@@ -1035,6 +1089,14 @@ class TrainingPack:
         if member is None:
             raise rsgispy.RSGISPyException(f"Shard '{rel}' has no member '{name}'.")
         return self._tars[rel].extractfile(member).read()
+
+    def _wds_shard(self, wds: Any, path: str, apply_scale: Optional[bool]) -> Iterator[Dict[str, Any]]:
+        """Stream the samples of a shard with the ``webdataset`` library (``wds``, its module)."""
+        with open(path, "rb") as fp:
+            members = ({**member, "__url__": path} for member in wds.tariterators.tar_file_iterator(fp))
+            for smpl in wds.tariterators.group_by_keys(members, lcase=False):
+                data = {k: v for k, v in smpl.items() if not k.startswith("__")}
+                yield self._from_members(json.loads(data.pop("json")), data, apply_scale)
 
     # -- public reading ---------------------------------------------------
 
@@ -1101,7 +1163,11 @@ class TrainingPack:
             raise rsgispy.RSGISPyException("iter_shards reads WebDataset packs; this pack is Zarr.")
         self._check_apply_scale(apply_scale)
         shard_list = self.split_info(split)["shards"]
+        wds = _libs.library("webdataset")
         for k in range(len(shard_list)) if shards is None else shards:
+            if wds is not None:
+                yield from self._wds_shard(wds, self.path(shard_list[int(k)]), apply_scale)
+                continue
             with tarfile.open(self.path(shard_list[int(k)]), mode="r|") as tar:
                 key, data = None, {}
                 for member in tar:
@@ -1300,14 +1366,15 @@ def _check_storage(pack: TrainingPack, split: str, records: List[Dict[str, Any]]
         return
     group = info.get("group", "")
     names = [f"inputs/{n}" for n in pack.inputs] + [f"valid/{n}" for n in pack.inputs] + ["label", "weight"]
+    lib = _libs.library("zarr")
     for name in names:
         rel = f"{group}/{name}"
         try:
-            meta = _zarr.read_metadata(pack.path(rel))
-        except (rsgispy.RSGISPyException, OSError, ValueError) as exc:
-            issues.add("storage", rel, None, f"Array '{rel}' cannot be read: {exc}")
+            n_rows = int(_zarr.open_array(pack.path(rel), lib).shape[0])
+        except (rsgispy.RSGISPyException, OSError, ValueError, KeyError, TypeError) as exc:
+            msg = exc.value if isinstance(exc, rsgispy.RSGISPyException) else str(exc)
+            issues.add("storage", rel, None, f"Array '{rel}' cannot be read: {msg}")
             continue
-        n_rows = int(meta.get("shape", [-1])[0])
         if n_rows != int(info.get("n_samples", -1)):
             issues.add("storage", rel, None, f"Array '{rel}' has {n_rows} rows; the split has "
                        f"{info.get('n_samples')} samples.")

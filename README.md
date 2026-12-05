@@ -119,16 +119,16 @@ Optional feature groups can be installed individually or all together via `pip` 
 - `imaging`: `h5py`, `imageio`, `pillow`, `pymupdf`, `qrcode`, `scikit-image`
 - `unmixing`: `scipy`
 - `jupyter`: `ipywidgets`
-- `chips`: `pyarrow`, `pystac`, `zarr`, for the GeoParquet export and STAC
-  validation of CNN training-chip datasets (`rsgispy.ml.chips`) and for
-  opening Zarr training packs with zarr-python; the datasets and training
-  packs themselves need no extra
+- `chips`: `pyarrow`, `pystac`, `webdataset`, `zarr`, for CNN training-chip
+  datasets (`rsgispy.ml.chips`): the GeoParquet export, STAC validation, and
+  writing and reading training packs with the `webdataset` library and
+  zarr-python. Without them, rsgispy writes and reads training packs with its
+  own implementation, so the datasets and training packs need no extra
 - `all`: all optional runtime dependencies above
 - `torch`: `torch`, for the PyTorch datasets of CNN training chips
   (`rsgispy.ml.chips.TorchChipDataset` and `TorchPackDataset`); not part of `all`, so you can install
   the `torch` build that suits your hardware
-- `test`: `flake8`, `pylint`, `pytest`, `pytest-cov`, `webdataset`, `numba`, `classification`, `regression`, and
-  `stats`
+- `test`: `flake8`, `pylint`, `pytest`, `pytest-cov`, `numba`, `classification`, `regression`, and `stats`
 - `docs`: `sphinx`, `sphinx-rtd-theme`
 - `dev`: `all`, `test`, and `docs`
 

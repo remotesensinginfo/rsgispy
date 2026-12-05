@@ -2,6 +2,10 @@
 Tests for rsgispy.ml.chips training packs: WebDataset and Zarr encodings that
 read back to the samples read_sample gives, the manifest and its checks, and
 the PyTorch dataset over a pack.
+
+Every test runs twice: with rsgispy's own implementation of the encodings, and
+with the ``webdataset`` library and zarr-python (skipped if they are not
+installed).
 """
 
 import json
@@ -19,12 +23,26 @@ import pytest
 
 import rsgispy
 from rsgispy.ml import chips
-from rsgispy.ml.chips import _schema
+from rsgispy.ml.chips import _libs, _schema
 
 from chips_scene import CODE, PALSAR_YEARS, X0, Y0, box_row, build_train_scene, chip_label, insert_labels
 
 FMTS = ("webdataset", "zarr")
 META_KEYS = ("proj_code", "bbox", "split", "transforms", "acq", "status", "weight", "transform")
+
+
+@pytest.fixture(autouse=True, params=["rsgispy", "libraries"])
+def pack_impl(request, monkeypatch):
+    """The implementation that writes and reads packs: rsgispy's own, or the libraries."""
+    for name, (_, var) in _libs.LIBRARIES.items():
+        if request.param == "rsgispy":
+            monkeypatch.setenv(var, "1")
+        else:
+            monkeypatch.delenv(var, raising=False)
+            if _libs.library(name) is None:
+                minimum = ".".join(str(v) for v in _libs.LIBRARIES[name][0])
+                pytest.skip(f"{name} {minimum} or later is not installed")
+    return request.param
 
 
 @pytest.fixture
@@ -169,13 +187,21 @@ def test_shuffle_and_order(scene, tmp_path):
     assert list(table["index"]) == list(range(11)) and table["sample_key"].is_unique
 
 
-def test_parallel_export_matches_serial(scene, tmp_path):
+def test_parallel_export_matches_serial(scene, tmp_path, pack_impl):
     ds, _ = scene
     serial = _export(ds, tmp_path / "serial", target="mangrove", inputs=["palsar"], fmt="zarr")
     parallel = _export(ds, tmp_path / "parallel", target="mangrove", inputs=["palsar"], fmt="zarr", n_jobs=2)
-    files = {p: {f["path"]: f["sha256"] for f in chips.open_training_pack(p).manifest["files"]}
-             for p in (serial, parallel)}
-    assert files[serial] == files[parallel]
+    packs = [chips.open_training_pack(p) for p in (serial, parallel)]
+    files = [{f["path"]: (f["size"], f["sha256"]) for f in pack.manifest["files"]} for pack in packs]
+    if pack_impl == "libraries":
+        # zarr-python's gzip records the time of writing in each compressed
+        # chunk, so the chunk files match in size and content but not in bytes
+        files = [{rel: (size, None if "/c/" in rel else sha) for rel, (size, sha) in found.items()}
+                 for found in files]
+    assert files[0] == files[1]
+    for split in packs[0].splits:
+        for got, ref in zip(packs[1].iter_samples(split), packs[0].iter_samples(split), strict=True):
+            _same_sample(got, ref)
 
 
 # ---------------------------------------------------------------------------

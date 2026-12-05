@@ -41,8 +41,11 @@ A pack is written with :func:`~rsgispy.ml.chips.export_training_pack`, read
 with :func:`~rsgispy.ml.chips.open_training_pack`,
 :func:`~rsgispy.ml.chips.iter_training_pack` or
 :class:`~rsgispy.ml.chips.TorchPackDataset`, and checked with
-:func:`~rsgispy.ml.chips.validate_training_pack`. It can also be read with
-other tools: the ``webdataset`` library, zarr-python and xarray.
+:func:`~rsgispy.ml.chips.validate_training_pack`. rsgispy does this with the
+``webdataset`` library and zarr-python when they are installed, and
+otherwise with its own implementation (:ref:`training-pack-implementations`).
+A pack can also be read with other tools: the ``webdataset`` library,
+zarr-python and xarray.
 
 A *sample* is a label of the target paired with an acquisition of each input,
 as :func:`~rsgispy.ml.chips.select_samples` pairs them: its arrays are what
@@ -753,8 +756,9 @@ Chunks, shards and codecs
   chunk.
 * ``weight`` and the label of a chip target have plain chunks of
   ``shard_size`` samples.
-* Chunks use the ``bytes`` codec (little-endian) then ``gzip`` (level 5). A
-  shard's index is at its end and uses the ``bytes`` codec only.
+* Chunks use the ``bytes`` codec (little-endian; the byte order may be left
+  out for one-byte data types) then ``gzip`` (level 5). A shard's index is
+  at its end and uses the ``bytes`` codec only.
 * Chunk keys use the default encoding with ``/``: ``c/0/0/0/0``.
 * The fill value of an image is the input's nodata; it is NaN for scaled
   images and for floating-point images with no nodata, and 0 for integer
@@ -781,9 +785,9 @@ together, e.g. as one xarray dataset.
 Reading the store
 ~~~~~~~~~~~~~~~~~
 
-With rsgispy, :class:`~rsgispy.ml.chips.TrainingPack` reads the store without
-zarr-python, and :class:`~rsgispy.ml.chips.TorchPackDataset` gives
-map-style (random) access:
+With rsgispy, :class:`~rsgispy.ml.chips.TrainingPack` reads the store (with
+zarr-python if it is installed), and
+:class:`~rsgispy.ml.chips.TorchPackDataset` gives map-style (random) access:
 
 .. code-block:: python
 
@@ -818,8 +822,58 @@ metadata):
                           consolidated=False, mask_and_scale=False)
     print(images["palsar"].dims)   # ('sample', 'palsar_band', 'palsar_y', 'palsar_x')
 
-rsgispy writes the store itself, so writing a Zarr pack does not need
-zarr-python; reading it with other tools does.
+.. _training-pack-implementations:
+
+Implementations in rsgispy
+--------------------------
+
+rsgispy has two implementations of each encoding. It uses the library when
+it is installed (``pip install "rsgispy[chips]"`` installs both), and
+otherwise its own implementation, which needs only the standard library and
+numpy:
+
+.. list-table:: Implementations of the encodings
+   :header-rows: 1
+   :widths: 16 30 30 24
+
+   * - Encoding
+     - Library (when installed)
+     - rsgispy's own
+     - To use rsgispy's own
+   * - WebDataset
+     - ``webdataset`` 1.0.2 or later
+     - the standard library's :mod:`tarfile`
+     - ``RSGISPY_DISABLE_WEBDATASET=1``
+   * - Zarr
+     - zarr-python 3.4 or later
+     - rsgispy's Zarr v3 code (numpy and :mod:`gzip`)
+     - ``RSGISPY_DISABLE_ZARR=1``
+
+Both implementations follow this specification, so each reads the packs the
+other writes, and the manifest does not record which one wrote a pack. The
+environment variables take a true value (``1``, ``true``, ``yes`` or ``on``)
+and are read each time a pack is written or opened.
+:func:`~rsgispy.ml.chips.export_training_pack` chooses once, at the start, so
+one implementation writes the whole pack.
+
+* **WebDataset.** The ``webdataset`` library's ``TarWriter`` writes the same
+  bytes as :mod:`tarfile`, and its tar iterator streams the shards
+  (:func:`~rsgispy.ml.chips.iter_training_pack` and
+  :class:`~rsgispy.ml.chips.TorchPackDataset`). Reading one sample by its
+  position (:meth:`~rsgispy.ml.chips.TrainingPack.read_sample`) and
+  :func:`~rsgispy.ml.chips.validate_training_pack` always use :mod:`tarfile`,
+  as the library reads a shard only from its start.
+* **Zarr.** zarr-python writes the same arrays, chunks, codecs, fill
+  values, attributes and dimension names, but not the same bytes: its gzip
+  codec records the time of writing in each chunk, it leaves out the byte
+  order of one-byte data types, and it lays out ``zarr.json`` differently
+  (with an empty ``storage_transformers``). Two exports of the same samples
+  by zarr-python hold the same data, but their chunk files have different
+  SHA-256 hashes; with rsgispy's own writer the hashes are the same.
+  zarr-python writes a shard in one piece, so it holds the samples of a
+  shard in memory, for each array, until the shard is complete: lower
+  ``shard_size`` to use less memory. rsgispy's own writer writes each sample
+  as it comes.
 
 Checking a pack
 ---------------

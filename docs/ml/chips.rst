@@ -272,11 +272,13 @@ Training packs
 --------------
 
 A training pack is a frozen, shuffled copy of a selection of samples, written
-for fast reading in training: WebDataset tar shards (the default; streamed,
-and written and read with no extra package) or a Zarr v3 store (random
-access). A pack is read without the dataset it came from, by rsgispy or by
-other tools (the ``webdataset`` library, zarr-python, xarray). Its format is
-specified in :doc:`/formats/training_pack`.
+for fast reading in training: WebDataset tar shards (the default; streamed)
+or a Zarr v3 store (random access). rsgispy writes and reads them with the
+``webdataset`` library and zarr-python when these are installed (the
+``chips`` extra), and otherwise with its own implementation, so neither
+encoding needs an extra package. A pack is read without the dataset it came
+from, by rsgispy or by other tools (the ``webdataset`` library, zarr-python,
+xarray). Its format is specified in :doc:`/formats/training_pack`.
 
 .. code:: python
 

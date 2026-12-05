@@ -84,10 +84,12 @@ Additional functionality uses optional third-party packages defined under
      - ``ipywidgets``
      - Interactive Jupyter notebook progress bars.
    * - ``chips``
-     - ``pyarrow``, ``pystac``, ``zarr``
+     - ``pyarrow``, ``pystac``, ``webdataset``, ``zarr``
      - GeoParquet export and STAC validation of CNN training-chip datasets
-       (:mod:`rsgispy.ml.chips`), and opening Zarr training packs with
-       zarr-python. The datasets and training packs need no extra.
+       (:mod:`rsgispy.ml.chips`), and writing and reading training packs with
+       the ``webdataset`` library and zarr-python. Without them, rsgispy uses
+       its own implementation, so the datasets and training packs need no
+       extra.
    * - ``torch``
      - ``torch``
      - PyTorch datasets of CNN training chips and training packs. Not part of
@@ -100,8 +102,8 @@ Additional functionality uses optional third-party packages defined under
        ``modelling``, ``chips``
      - All optional runtime dependencies.
    * - ``test``
-     - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``, ``webdataset``,
-       ``numba``, ``classification``, ``regression``, ``stats``
+     - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``, ``numba``,
+       ``classification``, ``regression``, ``stats``
      - Running the test suite and linters.
    * - ``docs``
      - ``sphinx``, ``sphinx-rtd-theme``

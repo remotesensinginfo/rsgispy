@@ -142,7 +142,8 @@ modelling = [
 chips = [
     "pyarrow>=14.0",
     "pystac[validation]>=1.12",
-    "zarr>=3.0",
+    "webdataset>=1.0.2",
+    "zarr>=3.4",
 ]
 all = [
     "rsgispy[numba,classification,regression,gbdt,changedetect,stats,vector,mapping,dataaccess,imaging,unmixing,jupyter,modelling,chips]",
@@ -152,7 +153,6 @@ test = [
     "pylint>=3.0",
     "pytest>=7.0",
     "pytest-cov>=4.0",
-    "webdataset>=1.0",
     "rsgispy[numba,classification,regression,stats]",
 ]
 docs = [
