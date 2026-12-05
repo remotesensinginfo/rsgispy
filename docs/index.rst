@@ -100,8 +100,8 @@ Additional functionality uses optional third-party packages defined under
        ``modelling``, ``chips``
      - All optional runtime dependencies.
    * - ``test``
-     - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``,
-       ``classification``, ``regression``, ``stats``
+     - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``, ``webdataset``,
+       ``numba``, ``classification``, ``regression``, ``stats``
      - Running the test suite and linters.
    * - ``docs``
      - ``sphinx``, ``sphinx-rtd-theme``

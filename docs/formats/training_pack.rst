@@ -678,6 +678,12 @@ With the `webdataset <https://github.com/webdataset/webdataset>`__ library:
     for image, valid, label, record in dataset:
         ...
 
+On Windows, give ``webdataset`` a relative path with ``/`` separators, as
+here, or a ``file:`` URL such as
+``"file:" + pathlib.Path(pack_dir).absolute().as_posix()``
+(``file:C:/data/packs/mangrove``). It reads a drive letter such as ``C:`` as
+a URL scheme, and a backslash as an escape character.
+
 The tar files are ordinary tar archives, so ``tar -tf`` lists them and any
 tar reader can extract them.
 

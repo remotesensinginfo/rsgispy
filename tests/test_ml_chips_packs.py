@@ -6,6 +6,7 @@ the PyTorch dataset over a pack.
 
 import json
 import os
+import pathlib
 import pickle
 import re
 import shutil
@@ -226,7 +227,10 @@ def test_webdataset_library_reads_the_shards(scene, tmp_path):
     path = _export(ds, tmp_path / "pack", target="mangrove", inputs=["palsar"], shard_size=4)
     pack = chips.open_training_pack(path)
     info = pack.split_info("train")
-    dataset = wds.WebDataset([pack.path(s) for s in info["shards"]], shardshuffle=False).decode()
+    # file: URLs with / separators, as webdataset reads a Windows drive letter
+    # as a URL scheme
+    urls = ["file:" + pathlib.Path(pack.path(s)).as_posix() for s in info["shards"]]
+    dataset = wds.WebDataset(urls, shardshuffle=False).decode()
     got = list(dataset)
     records = pack.sample_records("train")
     assert [s["__key__"] for s in got] == [r["sample_key"] for r in records]

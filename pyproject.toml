@@ -152,6 +152,7 @@ test = [
     "pylint>=3.0",
     "pytest>=7.0",
     "pytest-cov>=4.0",
+    "webdataset>=1.0",
     "rsgispy[numba,classification,regression,stats]",
 ]
 docs = [

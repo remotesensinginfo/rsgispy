@@ -168,6 +168,8 @@ Added
   * A new ``chips`` extra (``pyarrow``, ``pystac``, ``zarr``) for the
     GeoParquet export, STAC validation and opening Zarr packs with
     zarr-python; it is part of ``all``.
+  * The ``test`` extra includes ``webdataset``, so the test suite checks that
+    the ``webdataset`` library reads training packs.
 
 0.6.0
 -----

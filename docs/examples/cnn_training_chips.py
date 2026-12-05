@@ -17,6 +17,7 @@ Run it on your own data with, e.g.::
 import argparse
 import json
 import os
+import pathlib
 from typing import Any, Dict, Mapping, Optional
 
 
@@ -175,7 +176,10 @@ def read_with_webdataset(pack_dir: str, split: str = "train") -> int:
 
     with open(os.path.join(pack_dir, "manifest.json"), encoding="utf-8") as fp:
         manifest = json.load(fp)
-    urls = os.path.join(pack_dir, manifest["splits"][split]["shard_pattern"])
+    # webdataset reads a Windows drive letter as a URL scheme and a backslash
+    # as an escape character, so give it a file: URL with / separators
+    pack_url = "file:" + pathlib.Path(pack_dir).absolute().as_posix()
+    urls = pack_url + "/" + manifest["splits"][split]["shard_pattern"]
     dataset = (
         wds.WebDataset(urls, shardshuffle=False)
         .decode()  # .npy members to arrays, .json to dicts
