@@ -29,6 +29,9 @@ Submodules:
   pass-through and provenance metadata) and chunked vector prediction
   (:func:`~rsgispy.ml.vector.predict_vector`,
   :func:`~rsgispy.ml.vector.map_vector_chunks`).
+* :mod:`rsgispy.ml.chips` — Training-chip datasets for CNNs: a chip index
+  (GeoPackage) with the input imagery, the reference labels and their
+  validity periods and review state, specified in :doc:`/formats/chip_dataset`.
 * :mod:`rsgispy.ml.segments` — Segment (object) feature creation from a
   segment label raster (:func:`~rsgispy.ml.segments.create_segment_features`),
   the :class:`~rsgispy.ml.segments.SegmentFeatureConfig` stored in
@@ -36,7 +39,7 @@ Submodules:
   (:func:`~rsgispy.ml.segments.substitute_scene`).
 """
 
-from rsgispy.ml import cv, predict, scaling, segments, stack, tune, vector
+from rsgispy.ml import chips, cv, predict, scaling, segments, stack, tune, vector
 
 __all__ = [
     "stack",
@@ -46,4 +49,5 @@ __all__ = [
     "tune",
     "vector",
     "segments",
+    "chips",
 ]

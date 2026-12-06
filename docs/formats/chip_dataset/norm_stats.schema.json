@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rsgispy chip dataset normalisation statistics, format 1.0.0",
+  "description": "Per-band statistics of one input of an rsgispy chip dataset, over a recorded selection of chip images. Unknown fields are allowed and must be kept by writers.",
+  "type": "object",
+  "required": [
+    "type",
+    "schema_version",
+    "dataset_id",
+    "dataset_version",
+    "created",
+    "input",
+    "apply_scale",
+    "selection",
+    "n_chips",
+    "n_images",
+    "images_sha256",
+    "percentiles",
+    "bands",
+    "provenance"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "rsgispy_chip_norm_stats",
+      "description": "Always \"rsgispy_chip_norm_stats\"."
+    },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Version of the chip dataset format."
+    },
+    "dataset_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+$",
+      "description": "Id of the dataset."
+    },
+    "dataset_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Version of the dataset."
+    },
+    "created": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the statistics were computed (ISO 8601, UTC)."
+    },
+    "input": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,30}$",
+      "description": "The input."
+    },
+    "apply_scale": {
+      "type": "boolean",
+      "description": "Whether the bands' scale and offset were applied before the statistics were computed."
+    },
+    "selection": {
+      "$ref": "#/$defs/selection",
+      "description": "How the chip images were selected."
+    },
+    "n_chips": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of chips read."
+    },
+    "n_images": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of chip images read: one per chip and variant."
+    },
+    "images_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the image keys (<chip_id>_v<variant>), sorted, one per line."
+    },
+    "percentiles": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "description": "The percentiles computed."
+    },
+    "bands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/band"
+      },
+      "minItems": 1,
+      "description": "Statistics of each data band, in the input's band order."
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "rsgispy_version"
+      ],
+      "properties": {
+        "rsgispy_version": {
+          "type": "string"
+        }
+      },
+      "description": "rsgispy version and the function that wrote the file."
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "selection": {
+      "type": "object",
+      "required": [
+        "variants"
+      ],
+      "properties": {
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z][a-z0-9_]{0,30}$",
+          "description": "Target whose labels chose the images (none: every complete variant of the chips)."
+        },
+        "splits": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "enum": [
+              "train",
+              "validate",
+              "test"
+            ]
+          },
+          "description": "Splits of the chips (none: every chip)."
+        },
+        "statuses": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "enum": [
+              "unchecked",
+              "confirmed",
+              "corrected",
+              "uncertain",
+              "rejected"
+            ]
+          },
+          "description": "Statuses of the labels (none: every status)."
+        },
+        "variants": {
+          "type": "string",
+          "enum": [
+            "all",
+            "random",
+            "nearest"
+          ],
+          "description": "Variant policy."
+        },
+        "max_chips": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Most chips read."
+        },
+        "max_pxls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Most pixels kept for the percentiles, median and MAD."
+        },
+        "rnd_seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Random seed."
+        }
+      },
+      "additionalProperties": true
+    },
+    "band": {
+      "type": "object",
+      "required": [
+        "name",
+        "count",
+        "min",
+        "max",
+        "mean",
+        "std",
+        "n_sampled",
+        "percentile_values",
+        "median",
+        "mad"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Band name."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of valid pixels (over every time step)."
+        },
+        "min": {
+          "type": "number",
+          "description": "Minimum."
+        },
+        "max": {
+          "type": "number",
+          "description": "Maximum."
+        },
+        "mean": {
+          "type": "number",
+          "description": "Mean."
+        },
+        "std": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Standard deviation (of the population: ddof = 0)."
+        },
+        "n_sampled": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of pixels used for percentile_values, median and mad."
+        },
+        "percentile_values": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "Value at each of percentiles."
+        },
+        "median": {
+          "type": "number",
+          "description": "Median."
+        },
+        "mad": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Median absolute deviation from the median (not scaled)."
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

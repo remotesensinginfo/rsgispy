@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rsgispy training pack sample record, format 1.0.0",
+  "description": "One sample of an rsgispy training pack: its label, the acquisition of each input, and where it is stored. Unknown fields are allowed.",
+  "type": "object",
+  "required": [
+    "sample_key",
+    "index",
+    "chip_id",
+    "label_id",
+    "valid_start",
+    "valid_end",
+    "status",
+    "proj_code",
+    "bbox",
+    "inputs"
+  ],
+  "properties": {
+    "sample_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "<label_id>_v<variant>, with the variant of the first input."
+    },
+    "index": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Position in the split, from 0: the line of the sample table and, in a Zarr pack, the row of every array."
+    },
+    "chip_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "The chip."
+    },
+    "label_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "The label."
+    },
+    "valid_start": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "format": "date",
+      "description": "First date on which the label is valid."
+    },
+    "valid_end": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "format": "date",
+      "description": "Last date on which the label is valid."
+    },
+    "split": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "train",
+        "validate",
+        "test",
+        null
+      ],
+      "description": "The chip's split (none: not assigned)."
+    },
+    "fold": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The chip's cross-validation fold."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "unchecked",
+        "confirmed",
+        "corrected",
+        "uncertain",
+        "rejected"
+      ],
+      "description": "The label's review status."
+    },
+    "weight": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "The label's sample weight."
+    },
+    "proj_code": {
+      "type": "string",
+      "description": "Native CRS of the chip, e.g. EPSG:32750."
+    },
+    "bbox": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "The chip's box in its native CRS: [xmin, ymin, xmax, ymax]."
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/sample_input"
+      },
+      "minProperties": 1,
+      "description": "Input name to the acquisition used."
+    },
+    "shard": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "WebDataset: the tar shard holding the sample."
+    },
+    "members": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "description": "WebDataset: the sample's tar members, in order."
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "sample_input": {
+      "type": "object",
+      "required": [
+        "variant",
+        "acq_start",
+        "acq_end"
+      ],
+      "properties": {
+        "variant": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Variant (acquisition) of the input."
+        },
+        "acq_start": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "format": "date",
+          "description": "First acquisition date."
+        },
+        "acq_end": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "format": "date",
+          "description": "Last acquisition date."
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

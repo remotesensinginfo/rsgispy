@@ -14,6 +14,7 @@ __all__ = [
     "batchconvert2cog",
     "buildimglut",
     "calcimgstats",
+    "chips",
     "chkgdalfile",
     "copybandnames",
     "filehash",

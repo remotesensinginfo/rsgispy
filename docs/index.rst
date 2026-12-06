@@ -83,14 +83,26 @@ Additional functionality uses optional third-party packages defined under
    * - ``jupyter``
      - ``ipywidgets``
      - Interactive Jupyter notebook progress bars.
+   * - ``chips``
+     - ``pyarrow``, ``pystac``, ``webdataset``, ``zarr``
+     - GeoParquet export and STAC validation of CNN training-chip datasets
+       (:mod:`rsgispy.ml.chips`), and writing and reading training packs with
+       the ``webdataset`` library and zarr-python. Without them, rsgispy uses
+       its own implementation, so the datasets and training packs need no
+       extra.
+   * - ``torch``
+     - ``torch``
+     - PyTorch datasets of CNN training chips and training packs. Not part of
+       ``all``, so you can install the ``torch`` build that suits your
+       hardware.
    * - ``all``
      - ``classification``, ``regression``, ``gbdt``, ``changedetect``,
        ``stats``, ``vector``,
        ``mapping``, ``dataaccess``, ``imaging``, ``unmixing``, ``jupyter``,
-       ``modelling``
+       ``modelling``, ``chips``
      - All optional runtime dependencies.
    * - ``test``
-     - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``,
+     - ``flake8``, ``pylint``, ``pytest``, ``pytest-cov``, ``numba``,
        ``classification``, ``regression``, ``stats``
      - Running the test suite and linters.
    * - ``docs``
@@ -210,6 +222,7 @@ that cover the same methods.
 * :doc:`guides/pixel_classification_workflow` — Pixel-based land cover classification, from feature selection and model interpretation to accuracy assessment.
 * :doc:`guides/pixel_regression_workflow` — Mapping a continuous variable from field plots, with prediction intervals.
 * :doc:`guides/segment_ml_workflow` — Object-based (segment) classification and regression.
+* :doc:`guides/cnn_training_chips` — Image chips for training CNNs: automated labels, review in QGIS, splits and training packs.
 * :doc:`guides/change_detection` — Image differencing, change vector analysis, IR-MAD and class-based change.
 * :doc:`guides/species_distribution_modelling` — Presence/pseudo-absence models, spatial cross-validation and habitat suitability maps.
 * :doc:`guides/spectral_unmixing` — Wetland mapping with automatic endmember selection and linear unmixing, following the TropWet method.
@@ -241,7 +254,7 @@ Package Overview
 * :doc:`rsgispy_imagespectral` — Spectral classification (SAM, SCM), linear unmixing, endmembers, PPI, PCA, MNF, Tasseled Cap, histogram matching, whitening, and smoothing.
 * :doc:`rsgispy_imageutils` — Raster creation, rasterisation, metadata, masking, mosaicking, tiling, VRT, and warping.
 * :doc:`rsgispy_mapping` — Cartographic map composition, scale bars, north arrows, raster/vector/basemap layers, and categorical legends.
-* :doc:`rsgispy_ml` — Unified machine-learning core: :class:`~rsgispy.ml.stack.ImageFeatureStack`, :class:`~rsgispy.ml.scaling.FeatureScaler`, tiled raster inference, spatial cross-validation, and Optuna tuning.
+* :doc:`rsgispy_ml` — Unified machine-learning core: :class:`~rsgispy.ml.stack.ImageFeatureStack`, :class:`~rsgispy.ml.scaling.FeatureScaler`, tiled raster inference, spatial cross-validation, Optuna tuning, and CNN training-chip datasets (:mod:`rsgispy.ml.chips`).
 * :doc:`rsgispy_modelling` — Environmental and species distribution modelling with ``scikit-learn`` and :mod:`rsgispy.imageprocess`.
 * :doc:`rsgispy_regression` — Continuous univariate and multivariate image regression with ``scikit-learn``, XGBoost, LightGBM, and CatBoost, response curves, feature selection, and accuracy metrics.
 * :doc:`rsgispy_segmentation` — Connected-component clumping (:func:`~rsgispy.segmentation.clump.clump`) and union of clumps (:func:`~rsgispy.segmentation.clump.union_of_clumps`).
@@ -272,6 +285,7 @@ Package Overview
    guides/pixel_classification_workflow
    guides/pixel_regression_workflow
    guides/segment_ml_workflow
+   guides/cnn_training_chips
    guides/change_detection
    guides/species_distribution_modelling
    guides/spectral_unmixing
@@ -318,6 +332,14 @@ Package Overview
    rsgispy_vector
    rsgispy_vectorprocess
    rsgispy_zonalstats
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Format Specifications
+
+   formats/index
+   formats/chip_dataset
+   formats/training_pack
 
 Indices and tables
 ==================

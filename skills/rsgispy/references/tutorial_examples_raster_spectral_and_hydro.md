@@ -1,6 +1,6 @@
 # Tutorial Code Examples: Raster, Mapping, Vector, Spectral, Change, Hydrology, TileGraph & Data Access
 
-Self-contained, runnable examples distilled from sections `01`–`03`, `06`–`09`, and `12` of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) notebooks (matching `rsgispy` v0.6.0).
+Self-contained, runnable examples distilled from sections `01`–`03`, `06`–`09`, and `12` of the official [rsgispy-tutorials](https://github.com/remotesensinginfo/rsgispy-tutorials) notebooks (matching `rsgispy` v0.7.0).
 
 ---
 

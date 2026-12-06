@@ -66,8 +66,10 @@ _OPTIONAL_EXTRAS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ),
     ("unmixing", ("scipy",)),
     ("cloudmask", ("requests", "segmentation-models-pytorch", "torch")),
+    ("torch", ("torch",)),
     ("jupyter", ("ipywidgets",)),
     ("modelling", ("SALib", "scikit-learn", "scipy", "shap")),
+    ("chips", ("pyarrow", "pystac", "webdataset", "zarr")),
 )
 
 _IMPORT_NAME_OVERRIDES: Dict[str, str] = {

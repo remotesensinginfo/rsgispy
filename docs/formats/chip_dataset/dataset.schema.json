@@ -1,0 +1,989 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rsgispy chip dataset description (dataset.json), format 1.0.0",
+  "description": "Describes everything that is the same for every chip of an rsgispy chip dataset. Unknown fields are allowed and must be kept by writers.",
+  "type": "object",
+  "required": [
+    "type",
+    "schema_version",
+    "id",
+    "version",
+    "created",
+    "updated",
+    "index",
+    "index_crs",
+    "grid",
+    "inputs",
+    "targets",
+    "accepted_statuses",
+    "provenance"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "rsgispy_chip_dataset",
+      "description": "Always \"rsgispy_chip_dataset\"."
+    },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Version of this format (semver)."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+$",
+      "description": "Dataset id."
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Short title."
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Description."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Dataset version (semver)."
+    },
+    "created": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the dataset was created (ISO 8601, UTC)."
+    },
+    "updated": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When dataset.json was last written (ISO 8601, UTC)."
+    },
+    "license": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "SPDX licence id of the dataset."
+    },
+    "citation": {
+      "type": [
+        "string",
+        "object",
+        "null"
+      ],
+      "description": "How to cite the dataset."
+    },
+    "providers": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object"
+      },
+      "description": "Providers, as STAC provider objects."
+    },
+    "keywords": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Keywords."
+    },
+    "index": {
+      "type": "string",
+      "description": "File name of the chip index.",
+      "default": "chips.gpkg"
+    },
+    "index_crs": {
+      "type": "string",
+      "description": "CRS of the index geometries.",
+      "default": "EPSG:4326"
+    },
+    "grid": {
+      "$ref": "#/$defs/grid",
+      "description": "The pixel grid."
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,30}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/input"
+      },
+      "description": "Input name to input spec."
+    },
+    "targets": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,30}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/target"
+      },
+      "description": "Target name to target spec."
+    },
+    "split": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/split"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How the splits were assigned."
+    },
+    "sampling": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/sampling"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The sampling design."
+    },
+    "accepted_statuses": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "unchecked",
+          "confirmed",
+          "corrected",
+          "uncertain",
+          "rejected"
+        ]
+      },
+      "uniqueItems": true,
+      "description": "Statuses used for training by default.",
+      "default": [
+        "confirmed",
+        "corrected"
+      ]
+    },
+    "stats": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Name to path of a normalisation statistics file."
+    },
+    "history": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/history_entry"
+      },
+      "description": "Change log."
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "rsgispy_version"
+      ],
+      "properties": {
+        "rsgispy_version": {
+          "type": "string"
+        }
+      },
+      "description": "rsgispy version and the parameters used to create the dataset."
+    },
+    "user": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Free-form user fields."
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "grid": {
+      "type": "object",
+      "required": [
+        "res",
+        "chip_width",
+        "chip_height"
+      ],
+      "properties": {
+        "res": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Pixel size in native CRS units (metres)."
+        },
+        "origin": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "[x, y] grid origin.",
+          "default": [
+            0.0,
+            0.0
+          ]
+        },
+        "snap": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "description": "Chip corners are multiples of this distance from the origin (a whole multiple of res). Default res."
+        },
+        "chip_width": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Default chip width in pixels."
+        },
+        "chip_height": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Default chip height in pixels."
+        },
+        "halo": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Reserved: context pixels around inputs.",
+          "default": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "bands"
+      ],
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Description."
+        },
+        "collection": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Source collection, e.g. a STAC collection id."
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "SPDX licence id of the input data."
+        },
+        "res": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "description": "Pixel size of this input. Default grid.res."
+        },
+        "resampling": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "nearest",
+            "bilinear",
+            "cubic",
+            "cubic_spline",
+            "lanczos",
+            "average",
+            "mode",
+            "max",
+            "min",
+            "med",
+            "q1",
+            "q3",
+            "sum",
+            "rms",
+            null
+          ],
+          "description": "Resampling used when a source is warped.",
+          "default": "nearest"
+        },
+        "dtype": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "uint8",
+            "int8",
+            "uint16",
+            "int16",
+            "uint32",
+            "int32",
+            "uint64",
+            "int64",
+            "float32",
+            "float64",
+            null
+          ],
+          "description": "Stored data type."
+        },
+        "nodata": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Stored nodata value."
+        },
+        "bands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/band"
+          },
+          "minItems": 1,
+          "description": "The bands, in the order of the source rasters."
+        },
+        "mask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/mask"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional quality band."
+        },
+        "steps": {
+          "type": [
+            "integer",
+            "array",
+            "null"
+          ],
+          "minimum": 1,
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Number of time steps, or a list of step names.",
+          "default": 1
+        },
+        "required": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether a chip is invalid without this input.",
+          "default": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "band": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Band name."
+        },
+        "common_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "STAC common name, e.g. red."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Description."
+        },
+        "center_wavelength": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Centre wavelength (micrometres)."
+        },
+        "full_width_half_max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Full width at half maximum (micrometres)."
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Unit of the (scaled) values."
+        },
+        "scale": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Scale applied to stored values: value * scale + offset."
+        },
+        "offset": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Offset applied after the scale."
+        },
+        "nodata": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Band nodata value (overrides the input's)."
+        }
+      },
+      "additionalProperties": true
+    },
+    "mask": {
+      "type": "object",
+      "required": [
+        "band"
+      ],
+      "properties": {
+        "band": {
+          "type": "string",
+          "description": "Name of the quality band (one of the input's bands)."
+        },
+        "invalid_values": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "description": "Quality-band values that mark a pixel invalid.",
+          "default": []
+        },
+        "cloud_values": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "description": "Quality-band values counted in cloud_frac."
+        }
+      },
+      "additionalProperties": true
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "task"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "enum": [
+            "segmentation",
+            "pixel_regression",
+            "chip_classification",
+            "chip_multilabel",
+            "chip_regression"
+          ],
+          "description": "The task."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Description."
+        },
+        "classes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/class"
+          },
+          "description": "Classes of a categorical task."
+        },
+        "ignore_value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Label value meaning: not labelled, ignore in the loss."
+        },
+        "dtype": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "uint8",
+            "int8",
+            "uint16",
+            "int16",
+            "uint32",
+            "int32",
+            "uint64",
+            "int64",
+            "float32",
+            "float64",
+            null
+          ],
+          "description": "Stored data type of label rasters."
+        },
+        "nodata": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Nodata value of label rasters."
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Unit of regression values."
+        },
+        "valid_range": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "[min, max] of valid values."
+        },
+        "scale": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Scale of stored values."
+        },
+        "offset": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Offset of stored values."
+        },
+        "res": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "description": "Label resolution. Default grid.res."
+        },
+        "resampling": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "nearest",
+            "bilinear",
+            "cubic",
+            "cubic_spline",
+            "lanczos",
+            "average",
+            "mode",
+            "max",
+            "min",
+            "med",
+            "q1",
+            "q3",
+            "sum",
+            "rms",
+            null
+          ],
+          "description": "Resampling used when a source is warped.",
+          "default": "nearest"
+        },
+        "n_outputs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Number of bands (pixel regression) or values (chip regression).",
+          "default": 1
+        },
+        "max_time_gap": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Days an acquisition may fall outside a label's period.",
+          "default": 0
+        },
+        "auto_sources": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/auto_source"
+          },
+          "description": "Name to auto source."
+        },
+        "derived_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/derived_from"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How a chip-level label is computed from a pixel target."
+        },
+        "agreement_tolerance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Continuous targets: the difference still counted as agreement."
+        }
+      },
+      "additionalProperties": true
+    },
+    "class": {
+      "type": "object",
+      "required": [
+        "value",
+        "name"
+      ],
+      "properties": {
+        "value": {
+          "type": "integer",
+          "description": "Class value."
+        },
+        "name": {
+          "type": "string",
+          "description": "Class name."
+        },
+        "colour": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$",
+          "description": "Colour, #rrggbb or #rrggbbaa."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Description."
+        }
+      },
+      "additionalProperties": true
+    },
+    "auto_source": {
+      "type": "object",
+      "required": [
+        "uri"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "description": "The source raster (path, URI or GDAL virtual file system path)."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Title."
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Product version."
+        },
+        "valid_start": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "format": "date",
+          "description": "Default validity period of labels from this source: start."
+        },
+        "valid_end": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "format": "date",
+          "description": "Default validity period: end."
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "SPDX licence id of the source."
+        },
+        "band": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Band of the source raster to read.",
+          "default": 1
+        },
+        "class_map": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "description": "Source value (as a string) to target value; \"*\" maps unlisted values."
+        }
+      },
+      "additionalProperties": true
+    },
+    "derived_from": {
+      "type": "object",
+      "required": [
+        "target",
+        "method"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,30}$",
+          "description": "The pixel target the label is computed from."
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "majority",
+            "presence",
+            "class_fraction",
+            "class_fractions",
+            "mean",
+            "median"
+          ],
+          "description": "How the label is computed."
+        },
+        "class": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "The class for class_fraction."
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Minimum class fraction for presence."
+        }
+      },
+      "additionalProperties": true
+    },
+    "split": {
+      "type": "object",
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "spatial_block",
+            "random",
+            "manual"
+          ],
+          "description": "How splits were assigned."
+        },
+        "block_size": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "description": "Block size in metres in block_crs."
+        },
+        "block_crs": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CRS of the blocks.",
+          "default": "EPSG:6933"
+        },
+        "ratios": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "enum": [
+              "train",
+              "validate",
+              "test"
+            ]
+          },
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          },
+          "description": "Split name to share of the chips."
+        },
+        "n_folds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 2,
+          "description": "Number of cross-validation folds."
+        },
+        "stratify_target": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z][a-z0-9_]{0,30}$",
+          "description": "Target used to stratify the split."
+        },
+        "buffer": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Distance (metres) within which chips are grouped.",
+          "default": 0.0
+        },
+        "rnd_seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Random seed."
+        }
+      },
+      "additionalProperties": true
+    },
+    "sampling": {
+      "type": "object",
+      "required": [
+        "design"
+      ],
+      "properties": {
+        "design": {
+          "type": "string",
+          "enum": [
+            "systematic",
+            "simple_random",
+            "stratified_random",
+            "purposive"
+          ],
+          "description": "The sampling design."
+        },
+        "strata_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the strata were taken from."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Description."
+        }
+      },
+      "additionalProperties": true
+    },
+    "history_entry": {
+      "type": "object",
+      "required": [
+        "version",
+        "date"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "description": "Dataset version."
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "format": "date",
+          "description": "Release date."
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What changed."
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

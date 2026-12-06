@@ -61,7 +61,7 @@ If you use `rsgispy` or build on concepts from RSGISLib in academic work, please
 | Module / Subpackage | Purpose |
 | --- | --- |
 | `rsgispy` | Core `TYPE_*` / `INTERP_*` constants, typed `BBox`, `RSGISPyException`, datatype helpers, and progress bars |
-| `rsgispy.cli` | Standardised command-line tools (`rsgispyinfo`, `rsgisimginfo`, `rsgiscalcimgstats`, `rsgisvectools`, `rsgisbatchconvert2cog`, `rsgisbuildimglut`, `rsgischkgdalfile`, `rsgisfilehash`, `rsgisproj`, `rsgisuserpassfile`, `rsgiswgs84imgres`, `rsgiscopybandnames`) |
+| `rsgispy.cli` | Standardised command-line tools (`rsgispyinfo`, `rsgisimginfo`, `rsgiscalcimgstats`, `rsgisvectools`, `rsgisbatchconvert2cog`, `rsgisbuildimglut`, `rsgischips`, `rsgischkgdalfile`, `rsgisfilehash`, `rsgisproj`, `rsgisuserpassfile`, `rsgiswgs84imgres`, `rsgiscopybandnames`) |
 | `rsgispy.changedetect` | Image differencing, ratioing, CVA, ISFA, IR-MAD, and per-class outlier change detection (`pxloutlierchng`) |
 | `rsgispy.imageprocess` | Windowed raster block-processing & composable tile-graph engine, spatial intersection, and dataset validation |
 | `rsgispy.imageutils` | Raster creation, rasterisation, metadata, masking, mosaicking, tiling, VRTs, warping, and spatial helpers |
@@ -77,7 +77,7 @@ If you use `rsgispy` or build on concepts from RSGISLib in academic work, please
 | `rsgispy.dataaccess` | API clients for Copernicus OData, NASA CMR, OpenStreetMap, Planet, and USGS M2M |
 | `rsgispy.droneutils` | Drone photo organisation, EXIF metadata handling, and flightline vector generation |
 | `rsgispy.mapping` | Cartographic map composition (layout, scale bars, north arrows, raster/vector/basemap layers, and categorical legends) |
-| `rsgispy.ml` | Unified ML core (`stack`, `scaling`, `predict`, `cv`, `tune`): `ImageFeatureStack`, `FeatureScaler`, tiled raster inference, spatial CV, and Optuna tuning |
+| `rsgispy.ml` | Unified ML core (`stack`, `scaling`, `predict`, `cv`, `tune`, `chips`): `ImageFeatureStack`, `FeatureScaler`, tiled raster inference, spatial CV, Optuna tuning, and CNN training-chip datasets with label review in QGIS, WebDataset and Zarr training packs, and GeoParquet and STAC exports (formats specified in the docs' Format Specifications) |
 | `rsgispy.classification` | Supervised image classification, accuracy assessment, and in-memory post-classification majority/sieve pipelines |
 | `rsgispy.regression` | Continuous univariate and multivariate image regression with scikit-learn and GBDTs, response curves, and feature selection |
 | `rsgispy.modelling` | Environmental and species distribution modelling with SHAP explanations and Sobol sensitivity analysis |
@@ -119,7 +119,15 @@ Optional feature groups can be installed individually or all together via `pip` 
 - `imaging`: `h5py`, `imageio`, `pillow`, `pymupdf`, `qrcode`, `scikit-image`
 - `unmixing`: `scipy`
 - `jupyter`: `ipywidgets`
+- `chips`: `pyarrow`, `pystac`, `webdataset`, `zarr`, for CNN training-chip
+  datasets (`rsgispy.ml.chips`): the GeoParquet export, STAC validation, and
+  writing and reading training packs with the `webdataset` library and
+  zarr-python. Without them, rsgispy writes and reads training packs with its
+  own implementation, so the datasets and training packs need no extra
 - `all`: all optional runtime dependencies above
+- `torch`: `torch`, for the PyTorch datasets of CNN training chips
+  (`rsgispy.ml.chips.TorchChipDataset` and `TorchPackDataset`); not part of `all`, so you can install
+  the `torch` build that suits your hardware
 - `test`: `flake8`, `pylint`, `pytest`, `pytest-cov`, `numba`, `classification`, `regression`, and `stats`
 - `docs`: `sphinx`, `sphinx-rtd-theme`
 - `dev`: `all`, `test`, and `docs`

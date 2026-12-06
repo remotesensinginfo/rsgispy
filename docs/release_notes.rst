@@ -1,6 +1,180 @@
 Release notes
 =============
 
+0.7.0
+-----
+
+This release adds :mod:`rsgispy.ml.chips`, for building, reviewing and sharing
+datasets of image chips for training convolutional neural networks (semantic
+segmentation, pixel regression, and chip classification and regression): from
+labels extracted automatically from existing products, through review and
+correction in QGIS, to training packs that PyTorch reads. Each label records
+the period it is valid for and whether it has been checked, and each chip is
+stored in its own projected CRS (by default the UTM zone it falls in). The
+chip dataset and training pack formats are specified in a new **Format
+Specifications** part of the documentation, and a new command-line tool
+(``rsgischips``) and guide (:doc:`guides/cnn_training_chips`) cover the
+workflow. Two new extras support it: ``chips`` (``pyarrow``, ``pystac``,
+``webdataset`` and ``zarr``; part of ``all``) and ``torch``.
+
+Added
+~~~~~
+
+* **CNN training-chip datasets** (:mod:`rsgispy.ml.chips`). A chip dataset is
+  a folder holding a description file (``dataset.json``), a chip index
+  (``chips.gpkg``) and, optionally, chip rasters. The index records each
+  chip's box in its native CRS, the input imagery for the chip, the reference
+  label of each target with the period the label is valid for, and whether
+  each label has been checked. One format supports semantic segmentation,
+  pixel regression, chip classification (single and multi-label) and chip
+  regression, and datasets can span many UTM zones and the antimeridian.
+
+  * The format is specified in a new **Format Specifications** part of the
+    documentation (:doc:`formats/index`, :doc:`formats/chip_dataset`), with a
+    JSON Schema for ``dataset.json`` and the SQL of the chip index, both
+    generated from the code (:func:`rsgispy.ml.chips.dataset_json_schema`,
+    :func:`rsgispy.ml.chips.write_format_files`) and checked by tests.
+  * :func:`~rsgispy.ml.chips.create_chip_dataset`,
+    :func:`~rsgispy.ml.chips.open_chip_dataset`,
+    :func:`~rsgispy.ml.chips.add_input`, :func:`~rsgispy.ml.chips.add_target`
+    and :func:`~rsgispy.ml.chips.target_spec_from_class_img` create and
+    extend datasets; the spec classes
+    (:class:`~rsgispy.ml.chips.DatasetSpec` and others) read, validate and
+    write ``dataset.json`` and keep fields they do not know.
+  * :func:`~rsgispy.ml.chips.add_chips`,
+    :func:`~rsgispy.ml.chips.chips_from_aoi`,
+    :func:`~rsgispy.ml.chips.chips_from_points` and
+    :func:`~rsgispy.ml.chips.chips_from_polygons` add chips on the dataset
+    grid, each in its own UTM zone by default, with deterministic chip ids
+    (``<epsg>_<ix>_<iy>``). Footprints that cross the antimeridian are split
+    into two-part MultiPolygons.
+  * The chip index is a GeoPackage that can be reviewed and edited in QGIS.
+    SQLite triggers stored in it log every change of a label's status or
+    validity period in ``review_log`` (once per change, including QGIS
+    saves) and reject unknown statuses, malformed or reversed periods and
+    overlapping periods.
+  * :func:`~rsgispy.ml.chips.validate_chip_dataset` checks a dataset against
+    the specification and :func:`~rsgispy.ml.chips.repair_chip_index`
+    re-creates indexes and triggers dropped by tools that rewrite layers.
+    It flags labels with imagery but none in their validity period
+    (``temporal_mismatch``), and can write that flag into the labels.
+  * :func:`~rsgispy.ml.chips.assign_input_sources` attaches mosaics, scenes
+    (matched by footprint) or per-chip sources to chips, each acquisition as
+    a dated *variant*; :func:`~rsgispy.ml.chips.extract_input_chips` reads
+    each chip's box, warping sources that are not on the chip's grid, and
+    records ``valid_frac``, ``cloud_frac`` (from a quality band) and a content
+    hash. Chips can stay virtual or be written as chip GeoTIFFs; both read
+    back to the same arrays. Inputs can have their own pixel size (e.g. 10 m
+    and 20 m bands).
+  * :func:`~rsgispy.ml.chips.extract_auto_labels` extracts labels from
+    existing products (with class mapping, colour tables and label
+    statistics; the validity period comes from the product),
+    :func:`~rsgispy.ml.chips.import_labels` adds labels made elsewhere and
+    :func:`~rsgispy.ml.chips.derive_chip_targets` computes chip-level targets
+    (majority, presence, class fractions, mean, median) from pixel targets.
+    :func:`~rsgispy.ml.chips.chips_from_class_sample` places chips on a
+    stratified random sample of a class image, recording strata and
+    inclusion probabilities.
+  * Per-chip work runs in parallel (``n_jobs``) or as HPC batch jobs:
+    ``write_index=False`` returns index records that
+    :func:`~rsgispy.ml.chips.write_chip_records` saves and
+    :func:`~rsgispy.ml.chips.collect_chip_records` writes in one transaction,
+    giving the same index as a serial run.
+  * :func:`~rsgispy.ml.chips.select_chips`,
+    :func:`~rsgispy.ml.chips.select_labels` and
+    :func:`~rsgispy.ml.chips.select_samples` select places, labels and
+    training samples; samples pair each label with acquisitions inside its
+    validity period (widened by ``max_time_gap``), choosing variants with the
+    ``all``, ``random`` or ``nearest`` policy
+    (:mod:`rsgispy.ml.chips.pairing`). :func:`~rsgispy.ml.chips.read_chip`
+    and :func:`~rsgispy.ml.chips.read_sample` read them as arrays with valid
+    masks and metadata.
+  * Review: :func:`~rsgispy.ml.chips.set_review_status` and
+    :func:`~rsgispy.ml.chips.set_label_validity` record reviews with the
+    content hash of what was reviewed, so
+    :func:`~rsgispy.ml.chips.reset_stale_reviews` finds labels that changed
+    afterwards; :func:`~rsgispy.ml.chips.sync_reviews` records the hash of
+    reviews made in QGIS. :func:`~rsgispy.ml.chips.apply_label_edits` burns
+    correction polygons (scoped to a label, a period or every label of a
+    chip) into the automated labels, and
+    :func:`~rsgispy.ml.chips.calc_label_agreement` measures how far labels
+    moved from them.
+  * :func:`~rsgispy.ml.chips.select_review_sample` draws a (stratified)
+    random sample to review and
+    :func:`~rsgispy.ml.chips.estimate_auto_label_accuracy` estimates the
+    accuracy of the automated labels from it, weighted by the chips'
+    inclusion probabilities, with confidence intervals;
+    :func:`~rsgispy.ml.chips.review_summary` counts labels by status.
+  * :func:`~rsgispy.ml.chips.build_review_vrts` mosaics label and input
+    chips for viewing (one VRT per CRS, optionally for labels valid on a
+    date) and :func:`~rsgispy.ml.chips.write_qgis_styles` stores QGIS styles
+    in the index: labels coloured by status, a status drop-down, date
+    pickers, temporal properties on the validity period and the reviewer
+    filled in from the QGIS user name.
+  * :func:`~rsgispy.ml.chips.assign_splits` assigns chips to the training,
+    validation and test splits (and cross-validation folds) in groups, so the
+    same place never appears in two splits: overlapping, touching and nearby
+    chips share a group, and so do the chips in the same equal-area spatial
+    block. The assignment can be stratified by a target's classes or values,
+    and keeps existing splits when chips are added.
+    :func:`~rsgispy.ml.chips.check_split_leakage` (and a new
+    ``split_leakage`` check of :func:`~rsgispy.ml.chips.validate_chip_dataset`)
+    finds chips in different splits that overlap, touch, lie within a buffer
+    or share a group.
+  * :func:`~rsgispy.ml.chips.calc_norm_stats` computes per-band
+    normalisation statistics of an input over the training samples (mean,
+    standard deviation, range, percentiles, median and MAD) and writes them
+    into the dataset, tied to its version and the selection used;
+    :func:`~rsgispy.ml.chips.norm_stats_to_scaler` turns them into a fitted
+    :class:`~rsgispy.ml.scaling.FeatureScaler` for inference. The statistics
+    file format is part of the chip dataset specification.
+  * :func:`~rsgispy.ml.chips.iter_samples` reads samples one by one, and
+    :class:`~rsgispy.ml.chips.TorchChipDataset` is a PyTorch dataset of them
+    (normalised with the statistics, with a new label variant drawn at each
+    read for temporal augmentation). ``torch`` is optional: install it with
+    the new ``torch`` extra (``pip install "rsgispy[torch]"``); it is imported
+    only when the dataset class is used.
+  * :func:`~rsgispy.ml.chips.export_training_pack` writes a **training
+    pack**: a frozen, shuffled copy of a selection of samples for fast
+    training, which is read without the dataset. There are two encodings:
+    WebDataset tar shards (``fmt="webdataset"``, the default; streamed) and
+    a Zarr v3 store (``fmt="zarr"``; random access, and readable by xarray).
+    rsgispy writes and reads them with the ``webdataset`` library and
+    zarr-python when these are installed (the ``chips`` extra), and
+    otherwise with its own implementation, which needs only the standard
+    library and numpy. Either implementation reads the packs the other
+    writes, and ``RSGISPY_DISABLE_WEBDATASET=1`` or
+    ``RSGISPY_DISABLE_ZARR=1`` selects rsgispy's own although the library is
+    installed. A pack's ``manifest.json`` records the selection, the dataset
+    version, the band scales, the normalisation statistics and the size and
+    SHA-256 hash of every file. :func:`~rsgispy.ml.chips.open_training_pack`,
+    :func:`~rsgispy.ml.chips.iter_training_pack` and
+    :func:`~rsgispy.ml.chips.validate_training_pack` read and check packs,
+    and :class:`~rsgispy.ml.chips.TorchPackDataset` reads them in PyTorch:
+    over WebDataset shards it streams the shards in a new order each epoch
+    through a shuffle buffer and gives each sample exactly once per epoch
+    across ``DataLoader`` workers and distributed ranks; over Zarr it has
+    random access. The pack format is specified in
+    :doc:`formats/training_pack`.
+  * :func:`~rsgispy.ml.chips.export_geoparquet` writes the chips, or the
+    labels of a target with their chips, as GeoParquet (optionally with STAC
+    column names), and :func:`~rsgispy.ml.chips.export_stac` writes a static
+    STAC 1.1 catalogue with a collection per target and an item per label,
+    using the label, ml-aoi and projection extensions (validity periods
+    become ``start_datetime`` and ``end_datetime``).
+  * A new command-line tool, ``rsgischips``, creates datasets, adds chips,
+    extracts inputs and labels, sets review statuses and validity periods,
+    applies label edits, validates and summarises datasets, and exports
+    training packs, GeoParquet and STAC.
+  * A new guide, :doc:`guides/cnn_training_chips`, goes from automated
+    labels to a trained CNN, with code from an example script that the test
+    suite runs.
+  * A new ``chips`` extra (``pyarrow``, ``pystac``, ``webdataset``,
+    ``zarr``) for the GeoParquet export, STAC validation, and training packs
+    written and read with the ``webdataset`` library and zarr-python; it is
+    part of ``all``. ``rsgispyinfo`` reports the ``chips`` and ``torch``
+    extras.
+
 0.6.0
 -----
 
