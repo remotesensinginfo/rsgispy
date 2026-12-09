@@ -112,6 +112,84 @@ def test_validate_crs_and_res_and_intersection(tmp_path):
             )
 
 
+@pytest.mark.parametrize(
+    "crs_a, crs_b, expected",
+    [
+        ("EPSG:4326", "EPSG:4326", True),
+        ("EPSG:4326", "EPSG:4979", True),  # WGS 84 2D vs 3D
+        ("EPSG:4326", "EPSG:4326+3855", True),  # + EGM2008 height
+        ("EPSG:32630", "EPSG:32630+5701", True),  # UTM 30N + ODN height
+        ("EPSG:4326", "EPSG:32630", False),
+        ("EPSG:4979", "EPSG:4258", False),  # different datum
+        ("EPSG:4326+3855", "EPSG:32630+3855", False),
+    ],
+)
+def test_crs_horizontal_equal(crs_a, crs_b, expected):
+    """Test crs_horizontal_equal ignores vertical components only."""
+    from rasterio.crs import CRS
+
+    assert (
+        rsgispy.imageprocess.crs_horizontal_equal(
+            CRS.from_user_input(crs_a), CRS.from_user_input(crs_b)
+        )
+        is expected
+    )
+
+
+def test_crs_horizontal_equal_none():
+    """Test crs_horizontal_equal with missing CRSs."""
+    from rasterio.crs import CRS
+
+    assert rsgispy.imageprocess.crs_horizontal_equal(None, None) is True
+    assert rsgispy.imageprocess.crs_horizontal_equal(None, CRS.from_epsg(4326)) is False
+    assert rsgispy.imageprocess.crs_horizontal_equal(CRS.from_epsg(4326), None) is False
+
+
+def test_band_maths_3d_and_2d_crs(tmp_path):
+    """
+    A raster in a 3D CRS (EPSG:4979, e.g. a DEM) can be combined with one in
+    the matching 2D CRS (EPSG:4326) on the same grid, and a different
+    horizontal CRS is still rejected.
+    """
+    from rsgispy.imagecalc.maths import BandDefn, band_maths
+
+    img_2d = tmp_path / "img_2d.tif"
+    img_3d = tmp_path / "img_3d.tif"
+    img_utm = tmp_path / "img_utm.tif"
+    _create_test_raster(img_2d, np.full((1, 4, 4), 2.0), crs="EPSG:4326")
+    _create_test_raster(img_3d, np.full((1, 4, 4), 5.0), crs="EPSG:4979")
+    _create_test_raster(img_utm, np.full((1, 4, 4), 5.0), crs="EPSG:32630")
+
+    with ExitStack() as stack:
+        ds_2d = stack.enter_context(rasterio.open(img_2d))
+        ds_3d = stack.enter_context(rasterio.open(img_3d))
+        rsgispy.imageprocess.validate_crs_and_res({str(img_2d): ds_2d, str(img_3d): ds_3d})
+        grid = rsgispy.imageprocess.compute_spatial_intersection(
+            {str(img_2d): ds_2d, str(img_3d): ds_3d}
+        )
+        assert (grid.width, grid.height) == (4, 4)
+        assert grid.crs == ds_2d.crs
+
+    out_img = tmp_path / "out.tif"
+    band_maths(
+        str(out_img),
+        "a + b",
+        [BandDefn("a", str(img_2d), 1), BandDefn("b", str(img_3d), 1)],
+        use_pbar=False,
+    )
+    with rasterio.open(out_img) as ds:
+        assert ds.crs.to_epsg() == 4326
+        np.testing.assert_array_equal(ds.read(1), np.full((4, 4), 7.0))
+
+    with pytest.raises(rsgispy.RSGISPyException):
+        band_maths(
+            str(tmp_path / "out_utm.tif"),
+            "a + b",
+            [BandDefn("a", str(img_2d), 1), BandDefn("b", str(img_utm), 1)],
+            use_pbar=False,
+        )
+
+
 def test_cast_result_block():
     """Test cast_result_block with scalar, 2D/3D arrays, and NaN/Inf integer conversion."""
     scalar_block = rsgispy.imageprocess.cast_result_block(

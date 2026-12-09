@@ -5,6 +5,7 @@ overlap extraction, and single-band array readers for
 """
 
 from dataclasses import dataclass
+import functools
 import math
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -168,12 +169,64 @@ def normalise_band_defs(
     return normalised
 
 
+@functools.lru_cache(maxsize=256)
+def _horizontal_crs_equal_wkt(wkt_a: str, wkt_b: str) -> bool:
+    """Compare the horizontal components of two CRSs given as WKT."""
+
+    def _horizontal(wkt: str) -> pyproj.CRS:
+        crs = pyproj.CRS.from_user_input(wkt)
+        if crs.is_compound:
+            crs = crs.sub_crs_list[0]
+        return crs.to_2d()
+
+    try:
+        return _horizontal(wkt_a).equals(_horizontal(wkt_b))
+    except pyproj.exceptions.CRSError:
+        return False
+
+
+def crs_horizontal_equal(
+    crs_a: Optional[rasterio.crs.CRS], crs_b: Optional[rasterio.crs.CRS]
+) -> bool:
+    """
+    Test whether two CRSs share the same horizontal coordinate system, so that
+    rasters on the same pixel grid can be combined pixel by pixel.
+
+    Vertical information is ignored: a 3D CRS (e.g. EPSG:4979, WGS 84 3D) and
+    a compound CRS with a vertical datum (e.g. EPSG:4326+3855, WGS 84 +
+    EGM2008 height) both match their 2D horizontal CRS (EPSG:4326). Two
+    ``None`` values are equal; ``None`` and a defined CRS are not.
+
+    :param crs_a: First CRS (``rasterio.crs.CRS``) or ``None``.
+    :param crs_b: Second CRS (``rasterio.crs.CRS``) or ``None``.
+    :return: ``True`` if the horizontal CRSs are the same.
+
+    .. code:: python
+
+        from rasterio.crs import CRS
+        import rsgispy.imageprocess
+
+        rsgispy.imageprocess.crs_horizontal_equal(
+            CRS.from_epsg(4326), CRS.from_epsg(4979)
+        )  # True
+    """
+    if crs_a is None or crs_b is None:
+        return crs_a is None and crs_b is None
+    if crs_a == crs_b:
+        return True
+    return _horizontal_crs_equal_wkt(crs_a.to_wkt(), crs_b.to_wkt())
+
+
 def validate_crs_and_res(
     datasets: Dict[str, DatasetReader],
     first_ds: Optional[DatasetReader] = None,
 ) -> None:
     """
     Validate that all datasets share the same CRS and pixel resolution.
+
+    CRSs are compared on their horizontal component only (see
+    :func:`crs_horizontal_equal`), so a 3D or compound CRS matches its 2D
+    horizontal CRS.
 
     :param datasets: Mapping of file path to opened rasterio DatasetReader.
     :param first_ds: Reference dataset (defaults to the first dataset in ``datasets``).
@@ -196,7 +249,7 @@ def validate_crs_and_res(
     first_res_y = abs(first_ds.transform.e)
 
     for path, ds in datasets.items():
-        if ds.crs != first_ds.crs:
+        if not crs_horizontal_equal(ds.crs, first_ds.crs):
             raise rsgispy.RSGISPyException(
                 f"Input image '{path}' has a different CRS ({ds.crs}) "
                 f"from '{first_ds.name}' ({first_ds.crs})."
@@ -249,7 +302,8 @@ def same_pixel_grid(
     same width and height, transforms equal to within ``1e-6`` of the pixel
     size (:data:`GRID_ALIGN_TOL`), and the same CRS.
 
-    The CRS rule: two defined CRSs must be equal. When one or both are
+    The CRS rule: two defined CRSs must share the same horizontal CRS
+    (:func:`crs_horizontal_equal`; vertical components are ignored). When one or both are
     ``None``, the grids match only if both are ``None``, unless
     ``missing_crs_matches=True``, in which case a missing CRS matches any CRS
     (for inputs that are known to share a CRS but may not record it).
@@ -270,7 +324,7 @@ def same_pixel_grid(
         return False
     if ds_a.crs is None or ds_b.crs is None:
         return missing_crs_matches or (ds_a.crs is None and ds_b.crs is None)
-    return ds_a.crs == ds_b.crs
+    return crs_horizontal_equal(ds_a.crs, ds_b.crs)
 
 
 def compute_spatial_intersection(
