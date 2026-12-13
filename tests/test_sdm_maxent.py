@@ -298,3 +298,50 @@ def test_end_to_end_with_sdm_functions(tmp_path):
         mdl, train_gdf, None, analysis_vars, None, None, n_samples=10
     )
     assert "temp_resp" in resp.columns
+
+
+# --------------------------------------------------------------------------
+# scikit-learn compatibility of the L1 logistic regression
+# --------------------------------------------------------------------------
+
+
+class _LROld:
+    """``LogisticRegression`` before scikit-learn 1.8: ``penalty`` is real."""
+
+    def __init__(self, penalty="l2", C=1.0, l1_ratio=None, **kwargs):
+        self.kwargs = dict(kwargs, penalty=penalty, C=C, l1_ratio=l1_ratio)
+
+
+class _LRDeprecated:
+    """scikit-learn 1.8 and 1.9: ``penalty`` is deprecated."""
+
+    def __init__(self, penalty="deprecated", C=1.0, l1_ratio=0.0, **kwargs):
+        self.kwargs = dict(kwargs, penalty=penalty, C=C, l1_ratio=l1_ratio)
+
+
+class _LRRemoved:
+    """scikit-learn 1.10 and later: ``penalty`` is removed."""
+
+    def __init__(self, C=1.0, l1_ratio=0.0, **kwargs):
+        self.kwargs = dict(kwargs, C=C, l1_ratio=l1_ratio)
+
+
+@pytest.mark.parametrize(
+    "lr_cls, exp_penalty, exp_l1_ratio",
+    [
+        (_LROld, "l1", None),
+        (_LRDeprecated, "deprecated", 1.0),
+        (_LRRemoved, None, 1.0),
+    ],
+)
+def test_l1_logistic_sklearn_versions(monkeypatch, lr_cls, exp_penalty, exp_l1_ratio):
+    """The L1 penalty is set through ``penalty`` or ``l1_ratio``, whichever
+    the installed scikit-learn has (it removed ``penalty`` in 1.10)."""
+    import rsgispy.modelling._maxent as maxent_mod
+
+    monkeypatch.setattr(maxent_mod, "LogisticRegression", lr_cls)
+    mdl = maxent_mod._l1_logistic(0.5, "liblinear", 100, 1e-6, None)
+    assert isinstance(mdl, lr_cls)
+    assert mdl.kwargs.get("penalty") == exp_penalty
+    assert mdl.kwargs["l1_ratio"] == exp_l1_ratio
+    assert mdl.kwargs["C"] == 0.5

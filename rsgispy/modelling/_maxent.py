@@ -420,7 +420,10 @@ def _l1_logistic(c_val: float, solver: str, max_iter: int, tol: float, rnd: Any)
     }
     if solver == "liblinear":
         kwargs["intercept_scaling"] = _LIBLINEAR_INTERCEPT_SCALING
-    if "l1_ratio" in params and params["penalty"].default == "deprecated":
+    # scikit-learn 1.8 deprecated ``penalty`` in favour of ``l1_ratio``
+    # (``l1_ratio=1`` is the L1 penalty), and later releases removed it.
+    penalty = params.get("penalty")
+    if "l1_ratio" in params and (penalty is None or penalty.default == "deprecated"):
         kwargs["l1_ratio"] = 1.0
     else:
         kwargs["penalty"] = "l1"
