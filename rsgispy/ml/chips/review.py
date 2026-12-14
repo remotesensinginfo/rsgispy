@@ -36,6 +36,7 @@ from rsgispy.ml.chips.extract import (
     _run_batches,
     _worker_dataset,
     chip_box,
+    read_input_box,
     write_label_file,
 )
 from rsgispy.ml.chips.labels import (
@@ -662,11 +663,14 @@ def _edit_label_one(ds: ChipDataset, common: Mapping[str, Any], task: Mapping[st
             f"chip's {tuple(shape)}."
         )
     transform = _raster.box_transform(box, res)
+    allowed = _edit_allowed_masks(ds, common.get("edit_masks"), task, box, tuple(shape))
     arr = auto.copy()
     applied: List[int] = []
     for edit_id, value, wkb in task["edits"]:
         mask = rasterio.features.geometry_mask([shapely.from_wkb(wkb)], out_shape=tuple(shape),
                                                transform=transform, invert=True)
+        if float(value) in allowed:
+            mask &= allowed[float(value)]
         if mask.any():
             arr[:, mask] = _burn_value(value, arr.dtype)
             applied.append(int(edit_id))
@@ -687,6 +691,86 @@ def _edit_label_one(ds: ChipDataset, common: Mapping[str, Any], task: Mapping[st
                      task["proj_code"], box, common["creation_opts"])
     out.update(label_path=final_rel, sha=sha, stats=pixel_label_stats(arr, tspec),
                agreement=pixel_agreement(arr, auto, tspec)[1])
+    return out
+
+
+def _check_edit_masks(ds: ChipDataset, tspec: TargetSpec,
+                      edit_masks: Optional[Mapping[Any, Tuple[str, str, Sequence[Any]]]]
+                      ) -> Dict[float, Tuple[str, int, List[float]]]:
+    """
+    Check ``edit_masks`` of :func:`apply_label_edits` and return it as edit
+    value to ``(input, 0-based band index, allowed values)``.
+    """
+    out: Dict[float, Tuple[str, int, List[float]]] = {}
+    for value, rule in (edit_masks or {}).items():
+        why = _check_edit_value(value, tspec)
+        if why is not None:
+            raise rsgispy.RSGISPyException(f"edit_masks: {why}.")
+        try:
+            name, band, values = rule
+        except (TypeError, ValueError) as exc:
+            raise rsgispy.RSGISPyException(
+                f"edit_masks[{value}] must be (input, band name, values), not {rule!r}."
+            ) from exc
+        if name not in ds.spec.inputs:
+            raise rsgispy.RSGISPyException(f"edit_masks[{value}]: unknown input '{name}'.")
+        ispec = ds.spec.inputs[name]
+        if ispec.n_steps != 1:
+            raise rsgispy.RSGISPyException(
+                f"edit_masks[{value}]: input '{name}' has {ispec.n_steps} steps; only an input "
+                "with one step can mask edits."
+            )
+        if band not in ispec.band_names:
+            raise rsgispy.RSGISPyException(
+                f"edit_masks[{value}]: input '{name}' has no band '{band}' "
+                f"({', '.join(ispec.band_names)})."
+            )
+        vals = [values] if np.isscalar(values) else list(values)
+        out[float(value)] = (name, ispec.band_names.index(band), [float(v) for v in vals])
+    return out
+
+
+def _edit_mask_paths(ds: ChipDataset, chip_ids: Sequence[str], names: Sequence[str]
+                     ) -> Dict[Tuple[str, str], str]:
+    """``(chip_id, input)`` to the path of the input chip (variant 0) used to mask edits."""
+    if not names or not chip_ids:
+        return {}
+    with _gpkg.open_index(ds.index_path, readonly=True) as con:
+        rows = _read_where_in(con, _schema.CHIP_INPUTS_TABLE, "chip_id", list(chip_ids),
+                              columns=["chip_id", "input", "step", "variant", "path"])
+    rows = rows[rows["input"].isin(list(names)) & (rows["variant"] == 0) & (rows["step"] == 0)]
+    paths = {(r.chip_id, r.input): r.path for r in rows.itertuples(index=False)}
+    missing = [(c, n) for c in chip_ids for n in names if (c, n) not in paths]
+    if missing:
+        raise rsgispy.RSGISPyException(
+            f"{len(missing)} chip(s) have no input to mask the edits with, e.g. input "
+            f"'{missing[0][1]}' of chip '{missing[0][0]}' (run assign_input_sources)."
+        )
+    return paths
+
+
+def _edit_allowed_masks(ds: ChipDataset, rules: Optional[Mapping[float, Tuple[str, int, List[float]]]],
+                        task: Mapping[str, Any], box: Any, shape: Tuple[int, int]
+                        ) -> Dict[float, np.ndarray]:
+    """Edit value to the pixels of the chip that an edit with that value may change."""
+    if not rules:
+        return {}
+    used = {float(v) for _, v, _ in task["edits"]} & set(rules)
+    bands: Dict[str, np.ndarray] = {}
+    out: Dict[float, np.ndarray] = {}
+    with _raster.RasterCache() as cache:
+        for value in sorted(used):
+            name, bidx, values = rules[value]
+            if name not in bands:
+                arr, _, _ = read_input_box(ds, name, task["mask_paths"][name],
+                                           task["proj_code"], box, cache)
+                if arr.shape[1:] != shape:
+                    raise rsgispy.RSGISPyException(
+                        f"Input '{name}' of chip '{task['chip_id']}' is {arr.shape[1:]} pixels, "
+                        f"not the label's {shape}."
+                    )
+                bands[name] = arr
+            out[value] = np.isin(bands[name][bidx], values)
     return out
 
 
@@ -729,6 +813,7 @@ def apply_label_edits(
     target: str,
     *,
     label_ids: Optional[Sequence[str]] = None,
+    edit_masks: Optional[Mapping[Any, Tuple[str, str, Sequence[Any]]]] = None,
     reviewer: Optional[str] = None,
     n_jobs: int = 1,
     creation_opts: Optional[Mapping[str, Any]] = None,
@@ -748,6 +833,14 @@ def apply_label_edits(
     inside the edit. Use the target's ``ignore_value`` to blank out an
     ambiguous area.
 
+    ``edit_masks`` limits where edits of a value may change the label: an
+    edit whose value is a key changes only the pixels inside it where the
+    named band of the input chip (variant 0 of a one-step input) has one of
+    the listed values; the other pixels keep the automated label (or an
+    earlier edit). For example, driver classes of a change mask can be kept
+    to the pixels of their change type, however loosely the polygons are
+    drawn. Edit values that are not keys are burnt wherever the edit covers.
+
     The result is written to ``labels/<target>/final/<label_id>.tif``. The
     label then has that ``label_path``, the method ``automated_edited``, the
     status ``corrected``, the ids of the edits applied (``edit_ids``), its
@@ -765,6 +858,10 @@ def apply_label_edits(
     :param ds: The dataset (or its folder).
     :param target: A pixel target (not a derived target).
     :param label_ids: Only these labels (Default = every label of the target).
+    :param edit_masks: Edit value to ``(input, band name, values)``: edits of
+                       that value change only the pixels where the band of
+                       the input has one of the values (Default = edits
+                       change every pixel they cover).
     :param reviewer: Recorded as the reviewer of the corrected labels
                      (Default = the editors of the edits applied, else the
                      session's user name).
@@ -778,6 +875,12 @@ def apply_label_edits(
         from rsgispy.ml.chips import apply_label_edits
 
         changed = apply_label_edits("my_chips", "mangrove")
+
+        # Loss drivers only on loss pixels (band chng = 1), gain drivers only
+        # on gain pixels (chng = 2).
+        masks = {1: ("change", "chng", [1]), 2: ("change", "chng", [1]),
+                 3: ("change", "chng", [2])}
+        changed = apply_label_edits("my_chips", "drivers", edit_masks=masks)
     """
     # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-arguments
     import shapely  # pylint: disable=import-outside-toplevel
@@ -846,6 +949,9 @@ def apply_label_edits(
         raise rsgispy.RSGISPyException(
             f"{len(bad)} label edit(s) of target '{target}' cannot be applied: " + "; ".join(bad[:5])
         )
+    rules = _check_edit_masks(ds, tspec, edit_masks)
+    mask_paths = _edit_mask_paths(ds, sorted({label.chip_id for label, _ in wanted}),
+                                  sorted({name for name, _, _ in rules.values()}))
     codes = sorted({chips.loc[label.chip_id, "proj_code"] for label, _ in wanted})
     native = _edit_geoms_native(edits, ds.spec.index_crs, codes) if len(edits) and wanted else {}
     tasks = []
@@ -856,11 +962,14 @@ def apply_label_edits(
             "box": chip_box(chip), "auto_label_path": label.auto_label_path,
             "label_path": label.label_path, "edit_ids": _edit_ids(label.edit_ids),
             "reviewed_sha256": None if _is_null(label.reviewed_sha256) else label.reviewed_sha256,
+            "mask_paths": {name: mask_paths[(label.chip_id, name)]
+                           for name in {n for n, _, _ in rules.values()}},
             "edits": [(int(edits.iloc[p]["edit_id"]), float(edits.iloc[p]["value"]),
                        native[(p, chip.proj_code)]) for p in positions],
         })
     common = {"dataset_dir": ds.dataset_dir, "spec": ds.spec.to_dict(), "target": target,
-              "creation_opts": dict(creation_opts) if creation_opts else None}
+              "creation_opts": dict(creation_opts) if creation_opts else None,
+              "edit_masks": rules}
     results = _run_batches(_edit_worker, common, tasks, n_jobs, use_pbar)
     now = review_time()
     records = []
