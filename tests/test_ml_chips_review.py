@@ -320,6 +320,43 @@ def test_ignore_value_edit_on_part_of_a_label(ds):
     assert row["agreement"] == pytest.approx(0.75)
 
 
+def test_apply_label_edits_edit_masks(ds, tmp_path):
+    """Edits of a masked value change only the pixels where the input band has an allowed value."""
+    a_id, b_id, _ = _ids(ds)
+    data = np.ones((2, 48, 48), dtype="uint16")
+    data[0, 8:, :] = 2  # B04: 1 in the top 8 rows, 2 below
+    path = str(write_raster(tmp_path / "s2.tif", data, nodata=0, crs=CODE, origin=(X0, Y0),
+                            pixel_size=10.0, dtype="uint16"))
+    chips.assign_input_sources(ds, "s2", [path], dates={path: "2019-07-01"})
+    chips.extract_input_chips(ds, "s2", chip_ids=[a_id], use_pbar=False)
+    lid = f"{a_id}_1"
+    e1 = _add_edit(ds, _left_half(X0, Y0), 1, label_id=lid, created="2026-01-01T00:00:01")
+    e2 = _add_edit(ds, _left_half(X0, Y0), 255, label_id=lid, created="2026-01-01T00:00:02")
+    with pytest.raises(rsgispy.RSGISPyException, match="no band 'B03'"):
+        chips.apply_label_edits(ds, "water", edit_masks={1: ("s2", "B03", [1])}, use_pbar=False)
+    with pytest.raises(rsgispy.RSGISPyException, match="unknown input"):
+        chips.apply_label_edits(ds, "water", edit_masks={1: ("s1", "VV", [1])}, use_pbar=False)
+    with pytest.raises(rsgispy.RSGISPyException, match="not a class value"):
+        chips.apply_label_edits(ds, "water", edit_masks={9: ("s2", "B04", [1])}, use_pbar=False)
+    masks = {1: ("s2", "B04", [1]), 255: ("s2", "B04", 3)}
+    assert chips.apply_label_edits(ds, "water", label_ids=[lid], edit_masks=masks,
+                                   use_pbar=False) == [lid]
+    row = _label(ds, lid)
+    expect = np.zeros((1, 16, 16), dtype="uint8")
+    expect[:, :8, :8] = 1  # class 1 only where B04 is 1; the 255 edit changes nothing
+    np.testing.assert_array_equal(_file_array(ds, row["label_path"]), expect)
+    assert json.loads(row["edit_ids"]) == [e1]
+    del e2
+    # without the masks the edits cover the whole left half
+    assert chips.apply_label_edits(ds, "water", label_ids=[lid], use_pbar=False) == [lid]
+    assert (_file_array(ds, _label(ds, lid)["label_path"])[0, :, :8] == 255).all()
+    # every chip with an edit needs the input
+    _add_edit(ds, (X0 + 160, Y0 - 160, X0 + 320, Y0), 1, label_id=f"{b_id}_1")
+    _sql(ds, "DELETE FROM chip_inputs WHERE chip_id = ?", [b_id])
+    with pytest.raises(rsgispy.RSGISPyException, match="no input to mask"):
+        chips.apply_label_edits(ds, "water", edit_masks=masks, use_pbar=False)
+
+
 def test_apply_label_edits_refusals_and_skips(ds):
     a_id, b_id, c_id = _ids(ds)
     bad = _add_edit(ds, _left_half(X0, Y0), 7, label_id=f"{a_id}_1")
