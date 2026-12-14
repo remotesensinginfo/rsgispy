@@ -16,6 +16,11 @@ blocks with a halo equal to the search radius, so tiled and whole-image runs
 give identical results, and the blocks can be processed on several threads.
 :func:`geomorphons_array` runs the same kernel on an in-memory array.
 
+The node builders :func:`geomorphons_node` (the classes) and
+:func:`geomorphons_ternary_node` (the ternary codes) chain geomorphons with
+other operations in a :class:`~rsgispy.imageprocess.TileGraph` without
+intermediate files; :func:`geomorphons` is built on the same node.
+
 References
 ----------
 Jasiewicz, J., Stepinski, T.F., 2013. Geomorphons - a pattern recognition
@@ -24,13 +29,23 @@ approach to classification and mapping of landforms. Geomorphology 182,
 """
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 import rasterio
 
 import rsgispy
-from rsgispy._io import DiskSink, RasterSource, SelectBands, TileGraph, WindowOp
+from rsgispy._io import (
+    DiskSink,
+    NodeMeta,
+    RasterSource,
+    SelectBands,
+    TileContext,
+    TileGraph,
+    TileNode,
+    TileTensor,
+)
 from rsgispy._numba import (
     NUMBA_INSTALLED,
     is_numba_available,
@@ -38,7 +53,7 @@ from rsgispy._numba import (
     numba_enabled,
     warn_numba_fallback,
 )
-from rsgispy.elevation._helpers import reject_geographic_crs
+from rsgispy.elevation._helpers import pixel_size_from_ctx, reject_geographic_crs
 from rsgispy.imageprocess import (
     build_valid_mask,
     ensure_file_exists,
@@ -46,10 +61,13 @@ from rsgispy.imageprocess import (
 )
 
 __all__ = [
+    "GEOMORPHON_CLASSES",
     "GEOMORPHON_CLASS_COLOURS",
     "GEOMORPHON_CLASS_NAMES",
     "geomorphons",
     "geomorphons_array",
+    "geomorphons_node",
+    "geomorphons_ternary_node",
 ]
 
 #: Names of the geomorphon classes in the output image (``0`` is no data).
@@ -78,6 +96,14 @@ GEOMORPHON_CLASS_COLOURS: dict[int, str] = {
     8: "#3cfa96",
     9: "#0000ff",
     10: "#000038",
+}
+
+#: Class names and colours as ``{value: (name, colour)}``, e.g. for the
+#: ``classes`` of a :class:`~rsgispy.imageprocess.DiskSink` writing
+#: :func:`geomorphons_node`.
+GEOMORPHON_CLASSES: dict[int, tuple[str, str]] = {
+    val: (name, GEOMORPHON_CLASS_COLOURS[val])
+    for val, name in GEOMORPHON_CLASS_NAMES.items()
 }
 
 # No-data value of the optional ternary-code image (codes are 0 to 6560).
@@ -436,7 +462,7 @@ def geomorphons_array(
     Examples
     --------
     >>> import numpy as np
-    >>> from rsgispy.elevation import geomorphons_array
+    >>> from rsgispy.elevation.geomorphons import geomorphons_array
     >>> yy, xx = np.mgrid[0:41, 0:41]
     >>> cone = 100.0 - np.hypot(yy - 20, xx - 20)
     >>> int(geomorphons_array(cone, 10.0, 10.0, search=10)[20, 20])
@@ -460,38 +486,293 @@ def geomorphons_array(
     return forms
 
 
-def _make_block_fn(
-    no_data_val: float | None,
-    x_res: float,
-    y_res: float,
-    search: int,
-    skip: int,
-    flat_thres: float,
-    flat_dist: float,
-    use_numba: bool,
-) -> Any:
-    """``WindowOp`` function returning the classes and ternary codes."""
-    # pylint: disable=too-many-arguments
+_OUTPUTS = ("classes", "ternary")
+_OUT_DTYPE = {"classes": np.dtype(np.uint8), "ternary": np.dtype(np.uint16)}
+_OUT_NODATA = {"classes": 0, "ternary": _TERNARY_NODATA}
+_OUT_BAND_NAME = {"classes": "geomorphons", "ternary": "geomorphons_ternary"}
 
-    def _block(arr: np.ndarray, ctx: Any) -> np.ndarray:
-        dem = _to_nan_float(arr[0], no_data_val)
-        # Cells outside the image are no data (the WindowOp border pads them).
-        h, w = dem.shape
-        dem[: ctx.oob_top, :] = np.nan
-        dem[h - ctx.oob_bottom :, :] = np.nan
-        dem[:, : ctx.oob_left] = np.nan
-        dem[:, w - ctx.oob_right :] = np.nan
-        forms, ternary = _run_padded(
-            dem, search, x_res, y_res, search, skip, flat_thres, flat_dist, use_numba
+
+class _GeomorphonsNode(TileNode):
+    """
+    Tile-graph node of the geomorphons of a single-band DEM node, with one
+    band per item of ``outputs`` (``'classes'`` and/or ``'ternary'``). The
+    halo radius is ``search``; cells outside the image are no data.
+    """
+
+    # pylint: disable=too-many-arguments,too-many-instance-attributes
+
+    def __init__(
+        self,
+        source: TileNode,
+        search: int,
+        skip: int,
+        flat_thres: float,
+        flat_dist: float,
+        use_numba: bool,
+        outputs: tuple[str, ...],
+        *,
+        no_data_val: float | None = None,
+        name: str | None = None,
+    ) -> None:
+        if not isinstance(source, TileNode):
+            raise rsgispy.RSGISPyException(
+                "geomorphons node source must be a TileNode, got "
+                f"{type(source).__name__}."
+            )
+        _validate_params(search, skip, flat_thres, flat_dist)
+        super().__init__(inputs=(source,), name=name)
+        self.search = int(search)
+        self.skip = int(skip)
+        self.flat_thres = float(flat_thres)
+        self.flat_dist = float(flat_dist)
+        self.use_numba = bool(use_numba)
+        self.outputs = tuple(outputs)
+        self.no_data_val = no_data_val
+        # Resolved from the input's metadata by infer_meta().
+        self._eff_nd: float | None = no_data_val
+        # uint8 for the classes alone, otherwise uint16 (the ternary codes).
+        self._block_dtype = max(
+            (_OUT_DTYPE[o] for o in self.outputs), key=lambda d: d.itemsize
         )
-        ternary = np.where(ternary < 0, _TERNARY_NODATA, ternary)
-        # Pad the core back to the input size; the WindowOp crops the halo.
-        out = np.zeros((2, h, w), dtype=np.float64)
-        out[0, search : h - search, search : w - search] = forms
-        out[1, search : h - search, search : w - search] = ternary
-        return out
 
-    return _block
+    @property
+    def halo_radius(self) -> tuple[int, int]:
+        return (self.search, self.search)
+
+    def input_halos(self, halo_y: int, halo_x: int) -> list[tuple[int, int]]:
+        return [(halo_y + self.search, halo_x + self.search)]
+
+    def infer_meta(self, inputs: Sequence[NodeMeta]) -> NodeMeta:
+        meta = inputs[0]
+        if meta.n_bands is not None and meta.n_bands != 1:
+            raise rsgispy.RSGISPyException(
+                f"{self.label}: the DEM input must have 1 band, got "
+                f"{meta.n_bands} (select one with SelectBands)."
+            )
+        self._eff_nd = self.no_data_val if self.no_data_val is not None else meta.nodata
+        nodata = _OUT_NODATA[self.outputs[0]] if len(self.outputs) == 1 else None
+        return NodeMeta(
+            n_bands=len(self.outputs),
+            band_names=tuple(_OUT_BAND_NAME[o] for o in self.outputs),
+            dtype=self._block_dtype,
+            nodata=nodata,
+        )
+
+    def evaluate(
+        self,
+        inputs: Sequence[TileTensor],
+        halo_y: int,
+        halo_x: int,
+        ctx: TileContext,
+        state: Any = None,
+    ) -> TileTensor:
+        pad = self.search
+        dem_t = inputs[0].crop(halo_y + pad, halo_x + pad)
+        if dem_t.data.shape[0] != 1:
+            raise rsgispy.RSGISPyException(
+                f"{self.label}: the DEM input must have 1 band, got "
+                f"{dem_t.data.shape[0]}."
+            )
+        x_res, y_res = pixel_size_from_ctx(ctx, self.label)
+        dem = _to_nan_float(dem_t.data[0], self._eff_nd)
+        # Cells outside the image are no data, so lines of sight stop there.
+        h, w = dem.shape
+        dem[: dem_t.oob_top, :] = np.nan
+        dem[h - dem_t.oob_bottom :, :] = np.nan
+        dem[:, : dem_t.oob_left] = np.nan
+        dem[:, w - dem_t.oob_right :] = np.nan
+        forms, ternary = _run_padded(
+            dem,
+            pad,
+            x_res,
+            y_res,
+            self.search,
+            self.skip,
+            self.flat_thres,
+            self.flat_dist,
+            self.use_numba,
+        )
+        bands = {
+            "classes": forms,
+            "ternary": np.where(ternary < 0, _TERNARY_NODATA, ternary),
+        }
+        out = np.stack([bands[o] for o in self.outputs]).astype(self._block_dtype)
+        return TileTensor(
+            data=out,
+            halo_y=halo_y,
+            halo_x=halo_x,
+            oob_top=max(0, dem_t.oob_top - pad),
+            oob_bottom=max(0, dem_t.oob_bottom - pad),
+            oob_left=max(0, dem_t.oob_left - pad),
+            oob_right=max(0, dem_t.oob_right - pad),
+        )
+
+    def describe_params(self) -> str:
+        nd = "from input" if self.no_data_val is None else repr(self.no_data_val)
+        return (
+            f"search={self.search} skip={self.skip} flat_thres={self.flat_thres} "
+            f"flat_dist={self.flat_dist} outputs={','.join(self.outputs)} "
+            f"no_data_val={nd}"
+        )
+
+
+def geomorphons_node(
+    source: TileNode,
+    search: int = 50,
+    skip: int = 0,
+    flat_thres: float = 1.0,
+    flat_dist: float = 0.0,
+    use_numba: bool = True,
+    *,
+    no_data_val: float | None = None,
+    name: str | None = None,
+) -> TileNode:
+    """
+    Tile-graph node of :func:`geomorphons`: the geomorphons landform classes
+    of a single-band DEM node, for chaining in a
+    :class:`~rsgispy.imageprocess.TileGraph` without intermediate files
+    (e.g. smoothing the DEM first, or recoding the classes after).
+
+    The pixel size is that of the graph grid (the DEM's geotransform, in
+    metres; a geographic CRS raises :class:`rsgispy.RSGISPyException` when
+    the graph runs). The node has a halo radius of ``search`` and treats
+    cells outside the image as no data, so the result does not depend on the
+    block size. It outputs one ``uint8`` band named ``'geomorphons'``, with
+    the classes 1 to 10 (:data:`GEOMORPHON_CLASS_NAMES`) and 0, the node's
+    no-data value, where the DEM is no data. Written with a
+    :class:`~rsgispy.imageprocess.DiskSink` with
+    ``classes=GEOMORPHON_CLASSES``, the output equals that of
+    :func:`geomorphons`.
+
+    Parameters
+    ----------
+    source : TileNode
+        Single-band DEM node (e.g. a
+        :class:`~rsgispy.imageprocess.RasterSource` with ``bands=1``).
+    search : int, optional
+        Outer search radius in cells (default 50).
+    skip : int, optional
+        Inner radius in cells ignored along each line of sight (default 0).
+    flat_thres : float, optional
+        Flatness threshold in degrees (default 1.0).
+    flat_dist : float, optional
+        Flatness distance in map units (default 0.0: disabled); see
+        :func:`geomorphons`.
+    use_numba : bool, optional
+        Use the compiled ``numba`` kernel when available (default ``True``).
+    no_data_val : float, optional
+        DEM no-data value (default ``None``: the no-data value of
+        ``source``, e.g. the DEM file's).
+    name : str, optional
+        Node name (default ``'geomorphons'``).
+
+    Returns
+    -------
+    TileNode
+        The geomorphons node.
+
+    Raises
+    ------
+    rsgispy.RSGISPyException
+        If ``source`` is not a node or a parameter is invalid.
+
+    Examples
+    --------
+    Smooth the DEM, classify it and write the classes with their names and
+    colours, in one pass:
+
+    .. code:: python
+
+        from rsgispy.elevation.geomorphons import (
+            GEOMORPHON_CLASSES,
+            geomorphons_node,
+        )
+        from rsgispy.imagefilter.smooth import gaussian_smooth_filter_node
+        from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph
+
+        dem = RasterSource("dem.tif", bands=1)
+        smooth = gaussian_smooth_filter_node(dem, 5, no_data_val=-9999)
+        forms = geomorphons_node(smooth, search=30, skip=2, no_data_val=-9999)
+        TileGraph(
+            DiskSink(forms, "geomorphons.kea", gdalformat="KEA",
+                     classes=GEOMORPHON_CLASSES)
+        ).run(n_jobs=4)
+    """
+    # pylint: disable=too-many-arguments
+    return _GeomorphonsNode(
+        source,
+        search,
+        skip,
+        flat_thres,
+        flat_dist,
+        use_numba,
+        ("classes",),
+        no_data_val=no_data_val,
+        name=name or "geomorphons",
+    )
+
+
+def geomorphons_ternary_node(
+    source: TileNode,
+    search: int = 50,
+    skip: int = 0,
+    flat_thres: float = 1.0,
+    flat_dist: float = 0.0,
+    use_numba: bool = True,
+    *,
+    no_data_val: float | None = None,
+    name: str | None = None,
+) -> TileNode:
+    """
+    Tile-graph node of the 8-direction ternary codes of :func:`geomorphons`
+    (its ``output_ternary_img``) for a single-band DEM node.
+
+    As :func:`geomorphons_node`, but the node outputs one ``uint16`` band
+    named ``'geomorphons_ternary'`` with the code
+    ``sum((v_i + 1) * 3**i)`` of the direction values ``v_i`` (-1, 0 or +1)
+    in the order N, NE, E, SE, S, SW, W, NW (0 to 6560), and 65535, the
+    node's no-data value, where the DEM is no data. The code is not rotated
+    to a canonical form (unlike GRASS ``r.geomorphon``).
+
+    Parameters
+    ----------
+    source : TileNode
+        Single-band DEM node.
+    search, skip, flat_thres, flat_dist, use_numba
+        As :func:`geomorphons_node`.
+    no_data_val : float, optional
+        DEM no-data value (default ``None``: the no-data value of
+        ``source``).
+    name : str, optional
+        Node name (default ``'geomorphons_ternary'``).
+
+    Returns
+    -------
+    TileNode
+        The ternary-code node.
+
+    Examples
+    --------
+    .. code:: python
+
+        from rsgispy.elevation.geomorphons import geomorphons_ternary_node
+        from rsgispy.imageprocess import DiskSink, RasterSource, TileGraph
+
+        codes = geomorphons_ternary_node(RasterSource("dem.tif", bands=1), 30)
+        TileGraph(DiskSink(codes, "ternary.tif")).run()
+    """
+    # pylint: disable=too-many-arguments
+    return _GeomorphonsNode(
+        source,
+        search,
+        skip,
+        flat_thres,
+        flat_dist,
+        use_numba,
+        ("ternary",),
+        no_data_val=no_data_val,
+        name=name or "geomorphons_ternary",
+    )
 
 
 def geomorphons(
@@ -603,9 +884,9 @@ def geomorphons(
     --------
     .. code:: python
 
-        import rsgispy.elevation
+        import rsgispy.elevation.geomorphons
 
-        rsgispy.elevation.geomorphons(
+        rsgispy.elevation.geomorphons.geomorphons(
             "dem.tif",
             "geomorphons.kea",
             search=30,
@@ -620,37 +901,35 @@ def geomorphons(
     ensure_file_exists(input_img)
     with rasterio.open(input_img) as src:
         validate_band_index(img_band, src.count, input_img)
+        # Checked before the outputs are created (the node checks it again).
         reject_geographic_crs(src.crs, "geomorphons")
-        x_res, y_res = _validate_res(src.transform.a, src.transform.e)
-        eff_nd = no_data_val
-        if eff_nd is None:
-            eff_nd = src.nodatavals[img_band - 1]
     eff_dtype = rsgispy.TYPE_8UINT if datatype is None else int(datatype)
     out_np_dtype = np.dtype(rsgispy.get_numpy_datatype(eff_dtype))
 
-    node = WindowOp(
+    # One node computes both outputs, so the DEM is only classified once.
+    outputs = ("classes",) if output_ternary_img is None else _OUTPUTS
+    node = _GeomorphonsNode(
         RasterSource(input_img, bands=img_band),
-        int(search),
-        _make_block_fn(
-            eff_nd, x_res, y_res, search, skip, flat_thres, flat_dist, use_numba
-        ),
-        pass_ctx=True,
+        search,
+        skip,
+        flat_thres,
+        flat_dist,
+        use_numba,
+        outputs,
+        no_data_val=no_data_val,
         name="geomorphons",
     )
     cls_kwargs: dict[str, Any] = {}
     if out_np_dtype in (np.dtype(np.uint8), np.dtype(np.uint16)):
-        cls_kwargs["classes"] = {
-            val: (name, GEOMORPHON_CLASS_COLOURS[val])
-            for val, name in GEOMORPHON_CLASS_NAMES.items()
-        }
+        cls_kwargs["classes"] = GEOMORPHON_CLASSES
     sinks = [
         DiskSink(
-            SelectBands(node, 1),
+            node if len(outputs) == 1 else SelectBands(node, 1),
             output_img,
             gdalformat=gdalformat,
             datatype=eff_dtype,
-            nodata=0,
-            band_names=["geomorphons"],
+            nodata=_OUT_NODATA["classes"],
+            band_names=[_OUT_BAND_NAME["classes"]],
             calc_stats=calc_stats,
             inherit_meta=False,
             **cls_kwargs,
@@ -663,8 +942,8 @@ def geomorphons(
                 output_ternary_img,
                 gdalformat=gdalformat,
                 datatype=rsgispy.TYPE_16UINT,
-                nodata=_TERNARY_NODATA,
-                band_names=["geomorphons_ternary"],
+                nodata=_OUT_NODATA["ternary"],
+                band_names=[_OUT_BAND_NAME["ternary"]],
                 calc_stats=calc_stats,
                 inherit_meta=False,
             )

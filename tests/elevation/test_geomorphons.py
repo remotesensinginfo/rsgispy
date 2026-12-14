@@ -2,22 +2,17 @@
 Tests for rsgispy.elevation.geomorphons.
 """
 
-import importlib
-
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
 
 import rsgispy
+import rsgispy.elevation.geomorphons as rgeom
 from rsgispy._numba import is_numba_available
-from rsgispy.elevation import geomorphons, geomorphons_array
+from rsgispy.elevation.geomorphons import geomorphons, geomorphons_array
 from rsgispy.imageprocess import reset_default_block_size, set_default_block_size
 from rsgispy.imageutils.colourtable import get_thematic_classes
-
-# rsgispy.elevation.geomorphons is also the name of the exported function, so
-# get the module itself from the import system.
-rgeom = importlib.import_module("rsgispy.elevation.geomorphons")
 
 FL, PK, RI, SH, SP, SL, HL, FS, VL, PT = range(1, 11)
 RES = 10.0

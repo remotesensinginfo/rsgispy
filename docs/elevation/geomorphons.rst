@@ -156,6 +156,46 @@ To regenerate the figures, run the command above and copy the PNGs from
 colour: reducing them to 256 colours merges the similar class colours
 (e.g. spur and slope) and bands the colour bar.
 
+Chaining in a tile graph
+------------------------
+
+:func:`~rsgispy.elevation.geomorphons.geomorphons_node` (the classes) and
+:func:`~rsgispy.elevation.geomorphons.geomorphons_ternary_node` (the
+ternary codes) are the tile-graph nodes of
+:func:`~rsgispy.elevation.geomorphons.geomorphons`, which is built on
+them, so they chain it with other operations in one pass, without
+intermediate files (see :doc:`../guides/tile_graph`). They take a
+single-band DEM node; ``no_data_val`` defaults to the no-data value of that
+node (e.g. the DEM file's), and the pixel size is that of the DEM's
+geotransform. The nodes have a halo radius of ``search`` and treat cells
+outside the image as no data. The classes are ``uint8`` with no data 0;
+pass ``classes=GEOMORPHON_CLASSES`` to the
+:class:`~rsgispy.imageprocess.DiskSink` to store the class names and
+colours, as :func:`~rsgispy.elevation.geomorphons.geomorphons` does.
+
+For example, to smooth a noisy DEM before classifying it, and keep only the
+ridges and valleys:
+
+.. code-block:: python
+
+   import rsgispy
+   from rsgispy.elevation.geomorphons import GEOMORPHON_CLASSES, geomorphons_node
+   from rsgispy.imagefilter.smooth import gaussian_smooth_filter_node
+   from rsgispy.imageprocess import BandMathOp, DiskSink, RasterSource, TileGraph
+
+   dem = RasterSource("dem.tif", bands=1)
+   smooth = gaussian_smooth_filter_node(dem, 5, no_data_val=-9999)
+   forms = geomorphons_node(smooth, search=30, skip=2, no_data_val=-9999)
+   ridges_valleys = BandMathOp({"g": forms}, "(g == 3) || (g == 9) ? g : 0")
+   TileGraph(
+       [
+           DiskSink(forms, "geomorphons.kea", gdalformat="KEA",
+                    classes=GEOMORPHON_CLASSES),
+           DiskSink(ridges_valleys, "ridges_valleys.kea", gdalformat="KEA",
+                    datatype=rsgispy.TYPE_8UINT, nodata=0),
+       ]
+   ).run(n_jobs=4)
+
 API
 ---
 

@@ -341,6 +341,10 @@ same builder.
        ``hillshade_pxl_res_img_node``,
        :func:`~rsgispy.elevation.illumination.local_incidence_angle_node`,
        :func:`~rsgispy.elevation.illumination.local_exitance_angle_node`
+   * - :func:`~rsgispy.elevation.geomorphons.geomorphons` (classes and the
+       ``output_ternary_img`` codes)
+     - :func:`~rsgispy.elevation.geomorphons.geomorphons_node`,
+       :func:`~rsgispy.elevation.geomorphons.geomorphons_ternary_node`
    * - ``rsgispy.imagemorphology.image_dilate``, ``image_erode``,
        ``image_gradient``, ``image_local_minima`` (binary output),
        ``image_opening``, ``image_closing``, ``image_white_top_hat``,

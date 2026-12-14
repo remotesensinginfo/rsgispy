@@ -13,10 +13,5 @@ model (DEM) analysis using ``rasterio`` and ``numpy``:
 """
 
 from rsgispy.elevation import hydrology
-from rsgispy.elevation.geomorphons import geomorphons, geomorphons_array
 
-__all__ = [
-    "geomorphons",
-    "geomorphons_array",
-    "hydrology",
-]
+__all__ = ["hydrology"]

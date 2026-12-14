@@ -68,7 +68,7 @@ def run_example(
     # [end-step-1-mask-sea]
 
     # [step-2-geomorphons]
-    from rsgispy.elevation import geomorphons
+    from rsgispy.elevation.geomorphons import geomorphons
 
     geom_img = os.path.join(out_dir, "geomorphons.tif")
     geomorphons(
