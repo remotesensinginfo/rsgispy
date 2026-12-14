@@ -9,10 +9,9 @@ model (DEM) analysis using ``rasterio`` and ``numpy``:
 * :mod:`rsgispy.elevation.roughness` — surface roughness metrics
 * :mod:`rsgispy.elevation.hydrology` — hydrological conditioning, flow routing,
   stream networks, watersheds, HAND, and terrain indices
+* :mod:`rsgispy.elevation.geomorphons` — geomorphons landform classification
 """
 
 from rsgispy.elevation import hydrology
 
-__all__ = [
-    "hydrology",
-]
+__all__ = ["hydrology"]

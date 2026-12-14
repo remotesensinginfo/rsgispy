@@ -16,6 +16,8 @@ Terrain Derivatives & Illumination
 * :doc:`elevation/terrain` — Slope, aspect, and aspect categorisation.
 * :doc:`elevation/illumination` — Hillshade, shadow masks, local incidence and exitance angles.
 * :doc:`elevation/roughness` — Surface roughness profile and Smith roughness metrics.
+* :doc:`elevation/geomorphons` — Geomorphons landform classification, with a
+  worked example and maps.
 
 .. toctree::
    :maxdepth: 1
@@ -23,6 +25,7 @@ Terrain Derivatives & Illumination
    elevation/terrain
    elevation/illumination
    elevation/roughness
+   elevation/geomorphons
 
 Chaining
 --------
@@ -63,6 +66,9 @@ functions are built on them):
      - :func:`~rsgispy.elevation.illumination.local_incidence_angle_node`
    * - :func:`~rsgispy.elevation.illumination.local_exitance_angle`
      - :func:`~rsgispy.elevation.illumination.local_exitance_angle_node`
+   * - :func:`~rsgispy.elevation.geomorphons.geomorphons`
+     - :func:`~rsgispy.elevation.geomorphons.geomorphons_node`,
+       :func:`~rsgispy.elevation.geomorphons.geomorphons_ternary_node`
 
 The builders take a single-band DEM node (e.g. ``RasterSource("dem.tif",
 bands=1)``); the ``*_pxl_res_img_node`` builders take the pixel-resolution
@@ -75,6 +81,10 @@ file's, or the one a previous node sets), as the file-based functions read
 it from the DEM header. The slope, aspect and angle nodes output
 ``float64`` (write them as ``rsgispy.TYPE_32FLOAT`` to match the file-based
 functions); the hillshade and aspect-class nodes output ``uint8``.
+The geomorphons nodes have a halo radius of ``search`` and treat cells
+outside the image as no data; they output ``uint8`` classes (no data 0;
+write them with ``classes=GEOMORPHON_CLASSES`` for the class names and
+colours) and ``uint16`` ternary codes (no data 65535).
 
 .. code-block:: python
 

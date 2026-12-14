@@ -22,12 +22,18 @@ Covers `rsgispy.elevation.*`, `rsgispy.segmentation.*`, `rsgispy.imagefilter.*`,
 - `local_incidence_angle(input_img, output_img, azimuth, zenith, *, ...)`
 - `local_exitance_angle(input_img, output_img, azimuth, zenith, *, ...)`
 
+### Geomorphons Landform Classification (`rsgispy.elevation.geomorphons`)
+- `geomorphons(input_img, output_img, search=50, skip=0, flat_thres=1.0, flat_dist=0.0, img_band=1, output_ternary_img=None, use_numba=True, *, gdalformat='GTIFF', datatype=None, no_data_val=None, calc_stats=True, use_pbar=True, n_jobs=1)` — Jasiewicz & Stepinski (2013) classes 1-10 (`GEOMORPHON_CLASS_NAMES`: flat, peak, ridge, shoulder, spur, slope, hollow, footslope, valley, pit), `uint8`, 0 = no data, band name `'geomorphons'`, class names + GRASS colours stored. `search`/`skip` in cells, `flat_thres` in degrees, `flat_dist` in map units. Optional `output_ternary_img`: `uint16` base-3 direction code (N, NE, ..., NW; no data 65535). Out of core with halo `search` (tiles match a whole-image run); `n_jobs` threads. Projected CRS only (geographic raises `RSGISPyException`).
+- `geomorphons_array(dem, x_res, y_res, search=50, skip=0, flat_thres=1.0, flat_dist=0.0, no_data_val=None, use_numba=True) -> np.ndarray[uint8]`.
+- Import from the module, like `terrain`: `from rsgispy.elevation.geomorphons import geomorphons, geomorphons_node, GEOMORPHON_CLASSES` (they are not exported from `rsgispy.elevation`).
+
 ### Chaining terrain in a tile graph (node builders)
 Each terrain/illumination function above (except `shadow_mask`) has a node builder for an in-memory `TileGraph` (one pass, no intermediate files; same output as the file function, which is built on it). Signature `builder(dem_node, <params>, *, no_data_val=None, name=None)`; `no_data_val=None` uses the **input node's** no-data value (unlike the filter builders):
 - `terrain.slope_node(dem, unit='degrees')`, `terrain.aspect_node(dem)`, `terrain.categorise_aspect_node(aspect_node)` (pixel-wise, `uint8`, no nodata)
 - `terrain.slope_pxl_res_img_node(dem, pxl_res, unit='degrees')`, `terrain.aspect_pxl_res_img_node(dem, pxl_res)` (`pxl_res`: node with EW/NS resolution in bands 1/2, same grid as the DEM)
 - `illumination.hillshade_node(dem, azimuth, zenith)` (`uint8`), `illumination.hillshade_pxl_res_img_node(dem, pxl_res, azimuth, zenith)`
 - `illumination.local_incidence_angle_node(dem, azimuth, zenith)`, `illumination.local_exitance_angle_node(dem, azimuth, zenith)`
+- `geomorphons.geomorphons_node(dem, search=50, skip=0, flat_thres=1.0, flat_dist=0.0, use_numba=True)` (`uint8` classes, no data 0; write with `DiskSink(..., classes=GEOMORPHON_CLASSES)` for names/colours), `geomorphons.geomorphons_ternary_node(dem, ...)` (`uint16` codes, no data 65535). Halo radius `search`; cells outside the image are no data.
 
 The DEM node must be single-band (`RasterSource("dem.tif", bands=1)` or `SelectBands`). Horn 3x3 nodes: halo radius 1, edge padding, pixel size from the DEM geotransform (an `ArraySource` needs a `transform`). Slope/aspect/angle nodes output `float64` (write with `DiskSink(..., datatype=rsgispy.TYPE_32FLOAT)` to match the file functions); hillshade writes as `rsgispy.TYPE_8UINT`. `shadow_mask` is not chainable (rays cross the whole DEM).
 ```python
