@@ -355,14 +355,14 @@ def wget_download_file(
 
 
 def create_file_listings_db(
-    db_json: str,
+    db_file: str,
     file_urls: Dict[str, str],
     use_pbar: bool = True,
 ) -> None:
     """
     Build a SQLite tracking database for HTTP file URLs.
 
-    :param db_json: Path to the SQLite database file.
+    :param db_file: Path to the SQLite database file.
     :param file_urls: Mapping of ``filename -> URL``.
     :param use_pbar: If ``True``, display a tqdm progress bar during processing
                      (Default = ``True``).
@@ -384,11 +384,11 @@ def create_file_listings_db(
         }
         for c_file in tqdm_cls(file_urls, disable=not use_pbar)
     ]
-    write_download_queue_db(db_json, db_data)
+    write_download_queue_db(db_file, db_data)
 
 
 def download_http_files_use_lst_db(
-    db_json: str,
+    db_file: str,
     out_dir_path: str,
     http_user: Optional[str] = None,
     http_pass: Optional[str] = None,
@@ -400,7 +400,7 @@ def download_http_files_use_lst_db(
     """
     Download pending files listed in a SQLite tracking database via HTTP or ``wget``.
 
-    :param db_json: Path to the SQLite database file.
+    :param db_file: Path to the SQLite database file.
     :param out_dir_path: Output directory where files will be saved.
     :param http_user: Optional HTTP username.
     :param http_pass: Optional HTTP password.
@@ -457,5 +457,5 @@ def download_http_files_use_lst_db(
         return dwnlded, lcl_path
 
     process_download_queue_db(
-        db_json, _download_record, use_pbar=use_pbar
+        db_file, _download_record, use_pbar=use_pbar
     )

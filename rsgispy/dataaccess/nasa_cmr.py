@@ -433,7 +433,7 @@ def get_total_file_size(granule_lst: List[Dict]) -> float:
 
 
 def create_cmr_dwnld_db(
-    db_json: str,
+    db_file: str,
     granule_lst: List[Dict],
     dwnld_file_mime_type: str,
     use_pbar: bool = True,
@@ -441,7 +441,7 @@ def create_cmr_dwnld_db(
     """
     Build a SQLite download-tracking database from a CMR granule list.
 
-    :param db_json: Path to the SQLite database file.
+    :param db_file: Path to the SQLite database file.
     :param granule_lst: List of granules from :func:`find_granules` or
                         :func:`find_all_granules`.
     :param dwnld_file_mime_type: Link MIME type (e.g., ``"application/x-hdfeos"``).
@@ -455,7 +455,7 @@ def create_cmr_dwnld_db(
 
         granules = nasa_cmr.find_granules("ATL08", "006", bbox=[-5.0, -3.0, 52.0, 53.0])
         missing = nasa_cmr.create_cmr_dwnld_db(
-            db_json="cmr_downloads.db",
+            db_file="cmr_downloads.db",
             granule_lst=granules,
             dwnld_file_mime_type="application/x-hdfeos",
         )
@@ -486,13 +486,13 @@ def create_cmr_dwnld_db(
         else:
             granules_no_url.append(producer_granule_id)
 
-    write_download_queue_db(db_json, db_data)
+    write_download_queue_db(db_file, db_data)
 
     return granules_no_url
 
 
 def download_granules_use_dwnld_db(
-    db_json: str,
+    db_file: str,
     out_path: str,
     user_pass_file: str,
     use_wget: bool = False,
@@ -502,7 +502,7 @@ def download_granules_use_dwnld_db(
     Download pending granules recorded in a SQLite database created by
     :func:`create_cmr_dwnld_db`.
 
-    :param db_json: Path to the SQLite database file.
+    :param db_file: Path to the SQLite database file.
     :param out_path: Local directory for downloaded files.
     :param user_pass_file: Path to the base64-encoded username/password file.
     :param use_wget: If ``True``, download using ``wget`` instead of ``requests``.
@@ -514,7 +514,7 @@ def download_granules_use_dwnld_db(
         import rsgispy.dataaccess.nasa_cmr as nasa_cmr
 
         nasa_cmr.download_granules_use_dwnld_db(
-            db_json="cmr_downloads.db",
+            db_file="cmr_downloads.db",
             out_path="./downloads",
             user_pass_file="earthdata_creds.txt",
         )
@@ -553,5 +553,5 @@ def download_granules_use_dwnld_db(
         return dwn_success, out_file_path
 
     process_download_queue_db(
-        db_json, _download_record, use_pbar=use_pbar
+        db_file, _download_record, use_pbar=use_pbar
     )

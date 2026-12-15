@@ -187,7 +187,7 @@ def get_ftp_file_listings(
 
 
 def create_file_listings_db(
-    db_json: str,
+    db_file: str,
     ftp_url: str,
     ftp_path: str,
     ftp_user: str = "",
@@ -201,7 +201,7 @@ def create_file_listings_db(
     Traverse an FTP server directory tree and save file listings to a SQLite
     tracking database.
 
-    :param db_json: Path to the output JSON database file.
+    :param db_file: Path to the output SQLite database file.
     :param ftp_url: FTP server hostname.
     :param ftp_path: Root path on the FTP server.
     :param ftp_user: FTP username.
@@ -239,11 +239,11 @@ def create_file_listings_db(
         }
         for c_file in tqdm_cls(non_dirs_lst, disable=not use_pbar)
     ]
-    write_download_queue_db(db_json, db_data)
+    write_download_queue_db(db_file, db_data)
 
 
 def filter_file_listings_db(
-    db_json: str,
+    db_file: str,
     filter_vals: List[str],
     out_db_file: str,
     filter_path: bool = False,
@@ -253,7 +253,7 @@ def filter_file_listings_db(
     Filter a SQLite FTP listings database for paths/filenames containing any
     string in ``filter_vals`` and write matching records to ``out_db_file``.
 
-    :param db_json: Input SQLite database file path.
+    :param db_file: Input SQLite database file path.
     :param filter_vals: Substrings to match.
     :param out_db_file: Output filtered SQLite database file path.
     :param filter_path: Match against full remote path when ``True`` (Default = ``False``).
@@ -268,7 +268,7 @@ def filter_file_listings_db(
         )
     """
     tqdm_cls = rsgispy.get_tqdm()
-    db_data = read_download_queue_db(db_json)
+    db_data = read_download_queue_db(db_file)
 
     out_db_data = []
     for file_rcd in tqdm_cls(db_data, disable=not use_pbar):
@@ -425,7 +425,7 @@ def download_curl_ftp_file(
 
 
 def download_files_use_lst_db(
-    db_json: str,
+    db_file: str,
     out_dir_path: str,
     ftp_timeout: int = 300,
     ftp_user: Optional[str] = None,
@@ -437,7 +437,7 @@ def download_files_use_lst_db(
     """
     Download pending files listed in a SQLite FTP listings database.
 
-    :param db_json: Path to the SQLite database file.
+    :param db_file: Path to the SQLite database file.
     :param out_dir_path: Local output root directory.
     :param ftp_timeout: Timeout in seconds (Default = ``300``).
     :param ftp_user: Optional FTP username.
@@ -476,7 +476,7 @@ def download_files_use_lst_db(
         return dwnlded, local_path
 
     process_download_queue_db(
-        db_json, _download_record, use_pbar=use_pbar
+        db_file, _download_record, use_pbar=use_pbar
     )
 
 

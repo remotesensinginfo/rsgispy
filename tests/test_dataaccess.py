@@ -159,10 +159,12 @@ def test_nasa_cmr_queries_and_download(tmp_path, monkeypatch):
             }
         ]
         assert nasa_cmr.get_total_file_size(granules) == 12.5
-        db_json = str(tmp_path / "cmr.db")
+        db_file = str(tmp_path / "cmr.db")
         assert (
             nasa_cmr.create_cmr_dwnld_db(
-                db_json, granules, "application/x-hdfeos"
+                db_file=db_file,
+                granule_lst=granules,
+                dwnld_file_mime_type="application/x-hdfeos",
             )
             == []
         )
@@ -224,9 +226,11 @@ def test_nasa_cmr_queries_and_download(tmp_path, monkeypatch):
     assert len(granules) == 2
     assert nasa_cmr.get_total_file_size(granules) == 20.0
 
-    db_json = str(tmp_path / "cmr.db")
+    db_file = str(tmp_path / "cmr.db")
     missing = nasa_cmr.create_cmr_dwnld_db(
-        db_json, granules, "application/x-hdfeos"
+        db_file=db_file,
+        granule_lst=granules,
+        dwnld_file_mime_type="application/x-hdfeos",
     )
     assert missing == ["granule2.h5"]
 
@@ -567,11 +571,18 @@ def test_optional_requests_missing_dataaccess(tmp_path):
             assert hasattr(cmr_mod, sym_name)
             assert sym_name in cmr_mod.__all__
 
-        db_json = str(tmp_path / "cmr.db")
-        cmr_mod.create_cmr_dwnld_db(db_json, [], "application/x-hdfeos")
+        db_file = str(tmp_path / "cmr.db")
+        cmr_mod.create_cmr_dwnld_db(
+            db_file=db_file,
+            granule_lst=[],
+            dwnld_file_mime_type="application/x-hdfeos",
+        )
         with pytest.raises(rsgispy.RSGISPyException):
             cmr_mod.download_granules_use_dwnld_db(
-                db_json, str(tmp_path), "unused_creds.txt", use_wget=False
+                db_file=db_file,
+                out_path=str(tmp_path),
+                user_pass_file="unused_creds.txt",
+                use_wget=False,
             )
     finally:
         sys.modules["rsgispy.dataaccess.copernicus_odata"] = orig_odata
