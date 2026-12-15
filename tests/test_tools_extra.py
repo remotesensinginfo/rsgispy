@@ -267,7 +267,7 @@ def test_web_http_and_ftp(tmp_path, monkeypatch):
     # http
     http_db = str(tmp_path / "http_db.db")
     http.create_file_listings_db(
-        http_db, {"f1.txt": "https://example.com/f1.txt"}
+        db_file=http_db, file_urls={"f1.txt": "https://example.com/f1.txt"}
     )
 
     if http.HAVE_REQUESTS:
@@ -298,7 +298,9 @@ def test_web_http_and_ftp(tmp_path, monkeypatch):
         monkeypatch.setattr(http.requests, "Session", _FakeHTTPSession)
         out_http_dir = tmp_path / "http_dl"
         out_http_dir.mkdir()
-        http.download_http_files_use_lst_db(http_db, str(out_http_dir))
+        http.download_http_files_use_lst_db(
+            db_file=http_db, out_dir_path=str(out_http_dir)
+        )
         assert (out_http_dir / "f1.txt").read_bytes() == b"abc123"
 
     # ftp
@@ -341,13 +343,17 @@ def test_web_http_and_ftp(tmp_path, monkeypatch):
     assert "/root/sub/file2.tif" in file_paths
 
     ftp_db = str(tmp_path / "ftp_db.db")
-    ftp.create_file_listings_db(ftp_db, "ftp.example.com", "/root")
+    ftp.create_file_listings_db(
+        db_file=ftp_db, ftp_url="ftp.example.com", ftp_path="/root"
+    )
     filtered_db = str(tmp_path / "ftp_filtered.db")
-    ftp.filter_file_listings_db(ftp_db, [".tif"], filtered_db)
+    ftp.filter_file_listings_db(
+        db_file=ftp_db, filter_vals=[".tif"], out_db_file=filtered_db
+    )
 
     ftp_out = tmp_path / "ftp_dl"
     ftp_out.mkdir()
-    ftp.download_files_use_lst_db(filtered_db, str(ftp_out))
+    ftp.download_files_use_lst_db(db_file=filtered_db, out_dir_path=str(ftp_out))
     assert (ftp_out / "file2.tif").read_bytes() == b"ftp-data"
 
     up_file = tmp_path / "upload.txt"
@@ -731,7 +737,9 @@ def test_ftp_and_cmr_downloads_stay_in_out_dir(tmp_path, monkeypatch):
         {"ftp_url": "h", "rmt_path": "/pub/../../evil.txt"},
         {"ftp_url": "h", "rmt_path": "/pub/data/ok.txt"},
     ]))
-    ftp_mod.download_files_use_lst_db("db.json", str(out_dir), create_dir_struct=True)
+    ftp_mod.download_files_use_lst_db(
+        db_file="queue.db", out_dir_path=str(out_dir), create_dir_struct=True
+    )
     assert written == ["rejected", str(out_dir / "pub" / "data" / "ok.txt")]
 
     written.clear()
@@ -742,7 +750,9 @@ def test_ftp_and_cmr_downloads_stay_in_out_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(cmr_mod, "process_download_queue_db", _run_queue([
         {"producer_granule_id": "../../evil.h5", "granule_url": "https://x/a"},
     ]))
-    cmr_mod.download_granules_use_dwnld_db("db.json", str(out_dir), "creds.txt")
+    cmr_mod.download_granules_use_dwnld_db(
+        db_file="queue.db", out_path=str(out_dir), user_pass_file="creds.txt"
+    )
     assert written == [str(out_dir / "evil.h5")]
 
 

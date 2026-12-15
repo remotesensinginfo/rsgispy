@@ -335,16 +335,35 @@ def test_required_positional_are_input_and_output_img(func):
     assert _required_positional(func) == ["input_img", "output_img"], func
 
 
+DOWNLOAD_DB_FUNCS = [
+    "rsgispy.tools.http:create_file_listings_db",
+    "rsgispy.tools.http:download_http_files_use_lst_db",
+    "rsgispy.tools.ftp:create_file_listings_db",
+    "rsgispy.tools.ftp:filter_file_listings_db",
+    "rsgispy.tools.ftp:download_files_use_lst_db",
+    "rsgispy.dataaccess.nasa_cmr:create_cmr_dwnld_db",
+    "rsgispy.dataaccess.nasa_cmr:download_granules_use_dwnld_db",
+]
+
+
 @pytest.mark.parametrize(
     "func, param",
     [
         ("rsgispy.segmentation.clump:clump", "add_to_rat"),
         ("rsgispy.segmentation.clump:union_of_clumps", "add_to_rat"),
-    ],
+    ]
+    + [(func, "db_json") for func in DOWNLOAD_DB_FUNCS],
 )
 def test_param_removed(func, param):
     """The argument is no longer in the signature."""
     assert param not in inspect.signature(_obj(func)).parameters
+
+
+@pytest.mark.parametrize("func", DOWNLOAD_DB_FUNCS)
+def test_download_db_funcs_take_db_file(func):
+    """SQLite download-tracking functions accept db_file as their first parameter."""
+    params = list(inspect.signature(_obj(func)).parameters.values())
+    assert params[0].name == "db_file"
 
 
 def test_segmentation_is_numba_available_returns_bool():
