@@ -24,6 +24,9 @@ same look. All the functions follow the :ref:`plotting_conventions`.
    :tutorial:`spectral unmixing <07_spectral_analysis/03_spectral_unmixing.ipynb>`.
    See :doc:`../tutorials` for how to get them and their data.
 
+The maps and plots of :mod:`rsgispy.modelling.prioritisation` are shown in the
+:doc:`prioritisation` guide.
+
 The images below were drawn by ``docs/examples/plot_gallery.py``. Where a
 plot is about data, it shows real data from the rsgispy tutorials:
 

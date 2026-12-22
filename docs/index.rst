@@ -51,8 +51,8 @@ Additional functionality uses optional third-party packages defined under
        installable individually as ``xgboost``, ``lightgbm``, or ``catboost``).
    * - ``modelling``
      - ``SALib``, ``scikit-learn``, ``scipy``, ``shap``
-     - Species distribution modelling, SHAP model explanations, and SALib
-       Sobol global sensitivity analysis.
+     - Species distribution modelling, conservation prioritisation, SHAP
+       model explanations, and SALib Sobol global sensitivity analysis.
    * - ``changedetect``
      - ``pyod``
      - PyOD outlier detectors for per-class change detection.
@@ -225,6 +225,7 @@ that cover the same methods.
 * :doc:`guides/cnn_training_chips` — Image chips for training CNNs: automated labels, review in QGIS, splits and training packs.
 * :doc:`guides/change_detection` — Image differencing, change vector analysis, IR-MAD and class-based change.
 * :doc:`guides/species_distribution_modelling` — Presence/pseudo-absence models, spatial cross-validation and habitat suitability maps.
+* :doc:`guides/prioritisation` — Choosing where to protect at least cost, as Marxan does: targets, calibration, selection frequency, sensitivity and management zones.
 * :doc:`guides/spectral_unmixing` — Wetland mapping with automatic endmember selection and linear unmixing, following the TropWet method.
 * :doc:`guides/sar_processing` — Speckle filtering, SAR indices and texture for SAR backscatter.
 * :doc:`guides/hydrology_workflow` — DEM conditioning, flow routing, streams, catchments, HAND and terrain indices.
@@ -255,7 +256,7 @@ Package Overview
 * :doc:`rsgispy_imageutils` — Raster creation, rasterisation, metadata, masking, mosaicking, tiling, VRT, and warping.
 * :doc:`rsgispy_mapping` — Cartographic map composition, scale bars, north arrows, raster/vector/basemap layers, and categorical legends.
 * :doc:`rsgispy_ml` — Unified machine-learning core: :class:`~rsgispy.ml.stack.ImageFeatureStack`, :class:`~rsgispy.ml.scaling.FeatureScaler`, tiled raster inference, spatial cross-validation, Optuna tuning, and CNN training-chip datasets (:mod:`rsgispy.ml.chips`).
-* :doc:`rsgispy_modelling` — Environmental and species distribution modelling with ``scikit-learn`` and :mod:`rsgispy.imageprocess`.
+* :doc:`rsgispy_modelling` — Species distribution modelling with ``scikit-learn``, and systematic conservation prioritisation (:mod:`rsgispy.modelling.prioritisation`).
 * :doc:`rsgispy_regression` — Continuous univariate and multivariate image regression with ``scikit-learn``, XGBoost, LightGBM, and CatBoost, response curves, feature selection, and accuracy metrics.
 * :doc:`rsgispy_segmentation` — Connected-component clumping (:func:`~rsgispy.segmentation.clump.clump`) and union of clumps (:func:`~rsgispy.segmentation.clump.union_of_clumps`).
 * :doc:`rsgispy_tools` — General geospatial, geometry, projection, plotting, and file utilities.
@@ -288,6 +289,7 @@ Package Overview
    guides/cnn_training_chips
    guides/change_detection
    guides/species_distribution_modelling
+   guides/prioritisation
    guides/spectral_unmixing
    guides/sar_processing
    guides/hydrology_workflow

@@ -3,7 +3,8 @@ rsgispy.modelling
 
 .. seealso::
 
-   Guide: :doc:`guides/species_distribution_modelling`
+   Guides: :doc:`guides/species_distribution_modelling` and
+   :doc:`guides/prioritisation`
 
    Tutorials: :tutorial-dir:`species distribution modelling case study <11_case_study_species_distribution>` (:doc:`tutorials`)
 
@@ -44,8 +45,10 @@ Submodules
 ----------
 
 * :doc:`modelling/species_distribution` — Species distribution modelling workflows using ``scikit-learn`` and :mod:`rsgispy.imageprocess`.
+* :doc:`modelling/prioritisation` — Systematic conservation prioritisation: where to protect at least cost, with exact and annealing solvers.
 
 .. toctree::
    :maxdepth: 1
 
    modelling/species_distribution
+   modelling/prioritisation
