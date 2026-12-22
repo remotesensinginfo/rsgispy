@@ -3,11 +3,17 @@ Solving prioritisation problems and writing solutions.
 """
 
 import os
-from typing import Any, Dict, Mapping, Optional, Union
+from typing import Any, Dict, List, Mapping, Optional, Union
 import warnings
+
+import numpy as np
 
 import rsgispy
 import rsgispy.tools.jsonio
+from rsgispy.modelling.prioritisation.annealing import (
+    solve_problem_annealing,
+    solve_problem_greedy,
+)
 from rsgispy.modelling.prioritisation.exact import solve_exact
 from rsgispy.modelling.prioritisation.problem import (
     PrioritisationProblem,
@@ -19,7 +25,7 @@ from rsgispy.modelling.prioritisation.problem import (
 from rsgispy.modelling.prioritisation.targets import TargetInput
 from rsgispy.vectorprocess import VectorInput
 
-SOLVERS = ("exact",)
+SOLVERS = ("exact", "annealing", "greedy")
 
 
 def _warn_large(prob: PrioritisationProblem, blm: float) -> None:
@@ -53,13 +59,16 @@ def solve_problem(
     :param blm: Boundary length modifier: the cost of one unit of boundary
                 length. 0 (Default) ignores the boundary.
     :param solver: ``'exact'`` (Default), a mixed integer linear programme
-                   that reports how far the solution can be from the best one.
+                   that reports how far the solution can be from the best one;
+                   ``'annealing'`` (:func:`solve_problem_annealing`), for
+                   large problems and selection frequencies; or ``'greedy'``
+                   (:func:`solve_problem_greedy`), a quick baseline.
     :param gap: Exact solver: stop when the solution is proven to be within
                 this proportion of the best possible value (Default = 0.05).
     :param time_limit: Exact solver: time limit in seconds. Large problems can
                        run past it. A solution found by then is returned with
                        a warning; if there is none an error is raised.
-    :param solver_kwargs: Other options of the solver.
+    :param solver_kwargs: Options of the annealing or greedy solver.
     :return: :class:`PrioritisationSolution`.
 
     .. code:: python
@@ -74,6 +83,10 @@ def solve_problem(
     if solver == "exact":
         _warn_large(prob, blm)
         return solve_exact(prob, blm, gap=gap, time_limit=time_limit, **solver_kwargs)
+    if solver == "annealing":
+        return solve_problem_annealing(prob, blm, **solver_kwargs)
+    if solver == "greedy":
+        return solve_problem_greedy(prob, blm, **solver_kwargs)
     raise rsgispy.RSGISPyException(f"solver must be one of {SOLVERS}, not '{solver}'.")
 
 
@@ -141,6 +154,31 @@ def _settings_record(
     }
 
 
+def _next_best(sol: PrioritisationSolution, number: int) -> List[np.ndarray]:
+    """The best runs after the solution itself that differ from each other."""
+    if sol.run_zones is None or sol.run_table is None:
+        raise rsgispy.RSGISPyException(
+            "n_best needs a solution with several runs (annealing or a portfolio)."
+        )
+    table = sol.run_table.sort_values(
+        ["all_targets_met", "score"], ascending=[False, True], kind="stable"
+    )
+    found = [np.asarray(sol.zone)]
+    for i in table.index:
+        state = sol.run_zones[i].astype(np.int64)
+        if not any(np.array_equal(state, other) for other in found):
+            found.append(state)
+        if len(found) > number:
+            break
+    if len(found) <= number:
+        warnings.warn(
+            f"There are only {len(found)} different solutions to write.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return found[1:]
+
+
 def write_solution(
     prob: PrioritisationProblem,
     sol: PrioritisationSolution,
@@ -149,6 +187,7 @@ def write_solution(
     *,
     selected_col: str = "selected",
     zone_col: str = "zone",
+    n_best: int = 1,
     out_settings_file: Optional[Union[str, os.PathLike]] = None,
     out_format: Optional[str] = None,
     out_compress: Optional[Union[str, bool]] = None,
@@ -164,6 +203,11 @@ def write_solution(
     :param out_vec_lyr: Output layer name.
     :param selected_col: Name of the 0/1 column (Default = ``'selected'``).
     :param zone_col: Name of the zone column (Default = ``'zone'``).
+    :param n_best: Also write the next best runs of an annealing solution, or
+                   members of a portfolio, up to this number in all, as
+                   ``<selected_col>_2`` (and ``<zone_col>_2``) and so on. The
+                   best solution is one of many good ones, so it is good
+                   practice to show several (Default = 1).
     :param out_settings_file: Optional JSON file recording the settings,
                               targets and result, so the run can be repeated.
     :param out_format: Optional vector driver name.
@@ -183,9 +227,17 @@ def write_solution(
             rsgispy.tools.jsonio.to_json_compatible(_settings_record(prob, sol)),
             os.fspath(out_settings_file),
         )
+    columns = zone_to_columns(prob, sol.zone, selected_col, zone_col)
+    if n_best > 1:
+        for i, state in enumerate(_next_best(sol, n_best - 1)):
+            columns.update(
+                zone_to_columns(
+                    prob, state, f"{selected_col}_{i + 2}", f"{zone_col}_{i + 2}"
+                )
+            )
     return write_unit_columns(
         prob,
-        zone_to_columns(prob, sol.zone, selected_col, zone_col),
+        columns,
         out_vec_file,
         out_vec_lyr,
         out_format,
