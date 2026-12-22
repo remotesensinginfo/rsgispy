@@ -2,6 +2,7 @@
 Solving prioritisation problems and writing solutions.
 """
 
+import dataclasses
 import os
 from typing import Any, Dict, List, Mapping, Optional, Union
 import warnings
@@ -11,10 +12,16 @@ import numpy as np
 import rsgispy
 import rsgispy.tools.jsonio
 from rsgispy.modelling.prioritisation.annealing import (
+    make_run_table,
     solve_problem_annealing,
     solve_problem_greedy,
 )
-from rsgispy.modelling.prioritisation.exact import solve_exact
+from rsgispy.modelling.prioritisation.exact import (
+    InfeasibleError,
+    NoSolutionError,
+    objective_terms,
+    solve_exact,
+)
 from rsgispy.modelling.prioritisation.problem import (
     PrioritisationProblem,
     PrioritisationSolution,
@@ -88,6 +95,117 @@ def solve_problem(
     if solver == "greedy":
         return solve_problem_greedy(prob, blm, **solver_kwargs)
     raise rsgispy.RSGISPyException(f"solver must be one of {SOLVERS}, not '{solver}'.")
+
+
+def gen_solution_portfolio(  # pylint: disable=too-many-locals
+    prob: PrioritisationProblem,
+    blm: float = 0.0,
+    *,
+    n_solutions: int = 10,
+    min_difference: float = 0.05,
+    max_increase: Optional[float] = None,
+    gap: float = 0.05,
+    time_limit: Optional[float] = None,
+    use_pbar: bool = True,
+) -> PrioritisationSolution:
+    """
+    Find several different good solutions with the exact solver, by excluding
+    the solutions found so far and solving again.
+
+    The share of a portfolio that selects a unit is not the same as Marxan's
+    selection frequency, which comes from independent random runs.
+
+    :param prob: The problem.
+    :param blm: Boundary length modifier.
+    :param n_solutions: Number of solutions to find (Default = 10).
+    :param min_difference: Difference from each earlier solution (selected
+                           units that leave their zone, and units added): a
+                           share of the units selected in the first solution
+                           if below 1 (Default = 0.05), otherwise a number of
+                           units. At least one unit always differs.
+    :param max_increase: Optionally stop when the objective is worse than that
+                         of the first solution by more than this proportion.
+    :param gap: Relative gap of each solve (Default = 0.05). A solution can be
+                better than an earlier one, by up to about this.
+    :param time_limit: Time limit of each solve in seconds.
+    :param use_pbar: Show a progress bar (Default = ``True``).
+    :return: The best :class:`PrioritisationSolution`, with all of them in
+             ``run_zones`` and ``run_table`` (``score`` is the objective,
+             negative if it is maximised). There can be fewer than asked for.
+
+    .. code:: python
+
+        import rsgispy.modelling.prioritisation as prioritisation
+
+        sol = prioritisation.gen_solution_portfolio(prob, n_solutions=5)
+        prioritisation.write_solution(prob, sol, "sols.gpkg", "sols", n_best=5)
+    """
+    if n_solutions < 1 or min_difference < 0:
+        raise rsgispy.RSGISPyException(
+            "n_solutions must be at least 1 and min_difference not negative."
+        )
+    _warn_large(prob, blm)
+    sign = -1.0 if prob.objective in ("max_features", "max_utility") else 1.0
+    sols: List[PrioritisationSolution] = []
+    differ = 1
+    tqdm = rsgispy.get_tqdm()
+    for i in tqdm(range(n_solutions), disable=not use_pbar):
+        try:
+            sol = solve_exact(
+                prob,
+                blm,
+                gap=gap,
+                time_limit=time_limit,
+                exclude=[item.zone for item in sols],
+                min_difference=differ,
+            )
+        except (InfeasibleError, NoSolutionError) as err:
+            if i == 0:
+                raise
+            reason = (
+                "no other solution differs enough"
+                if isinstance(err, InfeasibleError)
+                else "the time limit was reached"
+            )
+            warnings.warn(
+                f"The portfolio has {i} solutions, not {n_solutions}: {reason}.",
+                UserWarning,
+                stacklevel=2,
+            )
+            break
+        if i == 0:
+            if min_difference < 1:
+                differ = max(int(np.ceil(min_difference * sol.n_selected)), 1)
+            else:
+                differ = int(min_difference)
+        elif max_increase is not None:
+            first = sols[0].objective_value
+            worse = sign * (sol.objective_value - first)
+            if worse > max_increase * abs(first) + 1e-9:
+                break
+        sols.append(sol)
+    states = np.asarray([sol.zone for sol in sols], dtype=np.int16)
+    table = make_run_table(
+        prob,
+        states.astype(np.int64),
+        objective_terms(prob, blm),
+        np.zeros(len(prob.targets)),
+    )
+    table["score"] = [sign * sol.objective_value for sol in sols]
+    best = int(table["score"].argmin())
+    table["best"] = table["lowest_score"] = np.arange(len(sols)) == best
+    return dataclasses.replace(
+        sols[best],
+        run_time=float(sum(sol.run_time for sol in sols)),
+        settings={
+            **sols[best].settings,
+            "n_solutions": n_solutions,
+            "min_difference": differ,
+            "max_increase": max_increase,
+        },
+        run_zones=states,
+        run_table=table,
+    )
 
 
 def _settings_record(

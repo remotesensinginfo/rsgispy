@@ -18,7 +18,8 @@ Marxan does.
   :func:`read_targets_table`,
   :func:`calc_scaled_targets` and :func:`calc_shared_boundaries`.
 * Solving: :func:`solve_problem`, :func:`solve_problem_annealing`,
-  :func:`solve_problem_greedy` and :func:`write_solution`.
+  :func:`solve_problem_greedy`, :func:`gen_solution_portfolio` and
+  :func:`write_solution`.
 * Calibrating the boundary length modifier: :func:`estimate_blm_range`,
   :func:`calibrate_blm`, :func:`calibrate_blm_cohon` and
   :func:`calibrate_cost_increase`.
@@ -29,7 +30,12 @@ Marxan does.
   :func:`calibrate_penalty` and :func:`calibrate_zone_compat`.
 * Plots: :func:`plot_trade_off`, :func:`plot_calibration` and
   :func:`plot_score_distribution`.
-* Importance of each unit: :func:`calc_selection_frequency`.
+* Importance of each unit: :func:`calc_selection_frequency`,
+  :func:`calc_replacement_cost`, :func:`calc_rarity_richness`,
+  :func:`calc_priority_rank` and :func:`calc_ferrier_importance`.
+* Comparing solutions and testing the inputs: :func:`compare_solutions`,
+  :func:`compare_selection_frequencies`, :func:`run_sensitivity` and
+  :func:`calc_lock_cost`.
 * Evaluating a solution or an existing network: :func:`calc_target_coverage`,
   :func:`calc_solution_summary` and :func:`calc_zone_adjacency`.
 """
@@ -52,6 +58,12 @@ from rsgispy.modelling.prioritisation.calibrate import (
     check_selection_bias,
     estimate_blm_range,
 )
+from rsgispy.modelling.prioritisation.compare import (
+    calc_lock_cost,
+    compare_selection_frequencies,
+    compare_solutions,
+    run_sensitivity,
+)
 from rsgispy.modelling.prioritisation.diagnose import diagnose_infeasibility
 from rsgispy.modelling.prioritisation.evaluate import (
     calc_solution_summary,
@@ -59,7 +71,13 @@ from rsgispy.modelling.prioritisation.evaluate import (
     calc_zone_adjacency,
 )
 from rsgispy.modelling.prioritisation.exact import InfeasibleError, NoSolutionError
-from rsgispy.modelling.prioritisation.importance import calc_selection_frequency
+from rsgispy.modelling.prioritisation.importance import (
+    calc_ferrier_importance,
+    calc_priority_rank,
+    calc_rarity_richness,
+    calc_replacement_cost,
+    calc_selection_frequency,
+)
 from rsgispy.modelling.prioritisation.plots import (
     plot_calibration,
     plot_score_distribution,
@@ -75,6 +93,7 @@ from rsgispy.modelling.prioritisation.problem import (
     with_targets,
 )
 from rsgispy.modelling.prioritisation.solve import (
+    gen_solution_portfolio,
     run_prioritisation,
     solve_problem,
     write_solution,
@@ -95,6 +114,11 @@ __all__ = [
     "PrioritisationSolution",
     "Zone",
     "calc_base_penalties",
+    "calc_ferrier_importance",
+    "calc_lock_cost",
+    "calc_priority_rank",
+    "calc_rarity_richness",
+    "calc_replacement_cost",
     "calc_scaled_targets",
     "calc_selection_frequency",
     "calc_shared_boundaries",
@@ -112,14 +136,18 @@ __all__ = [
     "calibrate_zone_compat",
     "check_problem",
     "check_selection_bias",
+    "compare_selection_frequencies",
+    "compare_solutions",
     "create_problem",
     "diagnose_infeasibility",
     "estimate_blm_range",
+    "gen_solution_portfolio",
     "plot_calibration",
     "plot_score_distribution",
     "plot_trade_off",
     "read_targets_table",
     "run_prioritisation",
+    "run_sensitivity",
     "solve_problem",
     "solve_problem_annealing",
     "solve_problem_greedy",
