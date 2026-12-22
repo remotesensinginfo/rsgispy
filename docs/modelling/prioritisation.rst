@@ -5,6 +5,8 @@ rsgispy.modelling.prioritisation
 
    Guide: :doc:`/guides/prioritisation`
 
+   Tutorials: :tutorial-dir:`section 14, conservation prioritisation <14_prioritisation>` (:doc:`/tutorials`)
+
 .. automodule:: rsgispy.modelling.prioritisation
    :no-members:
 

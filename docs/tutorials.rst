@@ -4,10 +4,11 @@ Tutorials
 The `rsgispy tutorials <https://github.com/remotesensinginfo/rsgispy-tutorials>`_
 are Jupyter notebooks that teach remote sensing and GIS analysis with
 rsgispy on real data: Sentinel-2, Landsat and Sentinel-1 images, a 10 m DEM,
-HyMap hyperspectral data, airborne lidar metrics, ICESat-2 depths and species
-sightings. They start with reading an image and calculating an index, and
+HyMap hyperspectral data, airborne lidar metrics, ICESat-2 depths, species
+sightings and marine habitat maps. They start with reading an image and calculating an index, and
 build up to classification, regression, change detection, spectral unmixing,
-hydrology, chained tile-graph workflows and two case studies. Each notebook
+hydrology, chained tile-graph workflows, three case studies and conservation
+prioritisation. Each notebook
 says what you will learn, explains why each step is done and points out where
 rsgispy differs from RSGISLib.
 
@@ -194,3 +195,36 @@ The notebooks
    * -
      - :tutorial:`08_icepyx_download_icesat2 <12_downloading_data/08_icepyx_download_icesat2.ipynb>`
      - ICESat-2 ATL03 data with icepyx (used by 10.05)
+   * - 13. Case study: wetland mapping (guides: :doc:`guides/spectral_unmixing`)
+     - :tutorial:`01_composite_and_endmembers <13_case_study_wetland_mapping/01_composite_and_endmembers.ipynb>`
+     - A Landsat median composite, the NDVI / MNDWI feature space, automatic TropWet endmember selection and checking it (a bright sand endmember)
+   * -
+     - :tutorial:`02_unmixing_and_classification <13_case_study_wetland_mapping/02_unmixing_and_classification.ipynb>`
+     - Comparing the UCLS / NNLS / FCLS solvers and the endmember sets by their error, a per-pixel model choice (MESMA), the burn correction, the TropWet classes and their sensitivity to the class limits
+   * -
+     - :tutorial:`03_change_and_accuracy <13_case_study_wetland_mapping/03_change_and_accuracy.ipynb>`
+     - Classifying each date, wetland change 1997–2018 (from–to table, gain / loss map) and checking the classes against reference polygons
+   * -
+     - :tutorial:`04_finding_endmembers <13_case_study_wetland_mapping/04_finding_endmembers.ipynb>`
+     - Estimating the number of endmembers (HySime, HFC), extracting them from the image (ATGP, VCA, N-FINDR, PPI) and comparing the results with the published method
+   * -
+     - :tutorial:`05_mesma_and_comparison <13_case_study_wetland_mapping/05_mesma_and_comparison.ipynb>`
+     - A spectral library from the pure pixels, library pruning (EAR, MASA, CoB, IES), MESMA, AutoMCU fraction uncertainty and a comparison with the published method
+   * -
+     - :tutorial:`06_endmember_sensitivity <13_case_study_wetland_mapping/06_endmember_sensitivity.ipynb>`
+     - How sensitive the published method is to the endmember selection: a bootstrap of the pure pixels, one-at-a-time and Sobol (SALib) sensitivity analysis of the selection rules, and the spread between methods
+   * - 14. Conservation prioritisation (guides: :doc:`guides/prioritisation`)
+     - :tutorial:`01_planning_units <14_prioritisation/01_planning_units.ipynb>`
+     - A grid of planning units over the sea of British Columbia, and the cost of each from vessel traffic
+   * -
+     - :tutorial:`02_features_and_targets <14_prioritisation/02_features_and_targets.ipynb>`
+     - The area of 59 habitats in every unit, targets and boundaries, checked against the original Marxan files
+   * -
+     - :tutorial:`03_prioritisation <14_prioritisation/03_prioritisation.ipynb>`
+     - A marine protected area network: annealing compared with Marxan, calibrating the settings, and selection frequency
+   * -
+     - :tutorial:`04_scenarios <14_prioritisation/04_scenarios.ipynb>`
+     - How the network changes with compactness, targets, locked units, existing protected areas and costs
+   * -
+     - :tutorial:`05_exact_vs_annealing <14_prioritisation/05_exact_vs_annealing.ipynb>`
+     - The exact solver and simulated annealing compared, and how to compare the results of prioritisations

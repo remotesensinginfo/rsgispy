@@ -200,9 +200,10 @@ Tutorials
 
 The `rsgispy tutorials <https://github.com/remotesensinginfo/rsgispy-tutorials>`_
 are Jupyter notebooks that teach rsgispy step by step on real data
-(Sentinel-2, Landsat, a DEM, hyperspectral, lidar, ICESat-2 and species
-sightings), from a first NDVI to classification, regression, change
-detection, hydrology and two case studies. :doc:`tutorials` explains how to
+(Sentinel-2, Landsat, a DEM, hyperspectral, lidar, ICESat-2, species
+sightings and marine habitats), from a first NDVI to classification,
+regression, change detection, hydrology, three case studies and conservation
+prioritisation. :doc:`tutorials` explains how to
 get them and their data, and lists every notebook.
 
 Guides
