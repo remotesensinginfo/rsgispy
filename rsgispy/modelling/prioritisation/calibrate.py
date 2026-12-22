@@ -221,7 +221,8 @@ def estimate_blm_range(
     :param prob: The problem.
     :param solver: The solver (Default = ``'exact'``).
     :param solver_kwargs: Solver options. By default the exact solver uses a
-                          loose gap (10 %) and 30 seconds for each solve.
+                          gap of 0.02 and 30 seconds for each solve. A larger
+                          gap makes the lowest value unreliable.
     :param tolerance: Relative change in boundary length treated as none.
     :param max_steps: Most steps in each direction.
     :return: Tuple ``(lowest, highest)``.
@@ -233,7 +234,7 @@ def estimate_blm_range(
         low, high = prioritisation.estimate_blm_range(prob)
     """
     if solver_kwargs is None and solver == "exact":
-        solver_kwargs = {"gap": 0.1, "time_limit": 30.0}
+        solver_kwargs = {"gap": 0.02, "time_limit": 30.0}
     bnd = prob.boundary
     if len(bnd.length) == 0:
         raise rsgispy.RSGISPyException(
@@ -327,7 +328,9 @@ def calibrate_blm(
         blm = df.loc[df["knee"], "blm"].item()
     """
     if blms is None:
-        low, high = estimate_blm_range(prob, solver=solver)
+        low, high = estimate_blm_range(
+            prob, solver=solver, solver_kwargs=solver_kwargs
+        )
         blms = np.geomspace(low, high, n_vals) if n_vals > 1 else [low]
     vals = _check_values([0.0, *blms], "blms")
     rows, sols = [], {}

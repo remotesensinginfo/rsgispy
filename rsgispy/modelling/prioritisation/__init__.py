@@ -28,8 +28,10 @@ Marxan does.
   :func:`check_selection_bias`.
 * Calibrating other parameters: :func:`calibrate_targets`,
   :func:`calibrate_penalty` and :func:`calibrate_zone_compat`.
-* Plots: :func:`plot_trade_off`, :func:`plot_calibration` and
-  :func:`plot_score_distribution`.
+* Maps and plots: :func:`plot_solution`, :func:`plot_unit_values`,
+  :func:`plot_target_coverage`, :func:`plot_trade_off`,
+  :func:`plot_calibration` and :func:`plot_score_distribution`.
+* Marxan files: :func:`read_marxan_inputs` and :func:`write_marxan_inputs`.
 * Importance of each unit: :func:`calc_selection_frequency`,
   :func:`calc_replacement_cost`, :func:`calc_rarity_richness`,
   :func:`calc_priority_rank` and :func:`calc_ferrier_importance`.
@@ -78,10 +80,17 @@ from rsgispy.modelling.prioritisation.importance import (
     calc_replacement_cost,
     calc_selection_frequency,
 )
+from rsgispy.modelling.prioritisation.marxan_io import (
+    read_marxan_inputs,
+    write_marxan_inputs,
+)
 from rsgispy.modelling.prioritisation.plots import (
     plot_calibration,
     plot_score_distribution,
+    plot_solution,
+    plot_target_coverage,
     plot_trade_off,
+    plot_unit_values,
 )
 from rsgispy.modelling.prioritisation.problem import (
     LinearConstraint,
@@ -144,7 +153,11 @@ __all__ = [
     "gen_solution_portfolio",
     "plot_calibration",
     "plot_score_distribution",
+    "plot_solution",
+    "plot_target_coverage",
     "plot_trade_off",
+    "plot_unit_values",
+    "read_marxan_inputs",
     "read_targets_table",
     "run_prioritisation",
     "run_sensitivity",
@@ -152,5 +165,6 @@ __all__ = [
     "solve_problem_annealing",
     "solve_problem_greedy",
     "with_targets",
+    "write_marxan_inputs",
     "write_solution",
 ]
