@@ -1,6 +1,63 @@
 Release notes
 =============
 
+0.8.0
+-----
+
+This release adds :mod:`rsgispy.modelling.prioritisation`, for systematic
+conservation prioritisation: choosing the planning units that meet
+conservation targets at least cost, as Marxan and prioritizr do. The input is
+one vector layer whose attribute table holds the costs, feature amounts and
+locks. A new guide (:doc:`guides/prioritisation`) works through a complete
+analysis.
+
+Added
+~~~~~
+
+* **Conservation prioritisation** (:mod:`rsgispy.modelling.prioritisation`).
+
+  * :func:`~rsgispy.modelling.prioritisation.create_problem` defines a problem
+    from a layer or GeoDataFrame and a dictionary of targets, with units locked
+    in or out, boundary, linear and connectivity penalties, limits, and
+    optional management zones. Besides the least cost of meeting every target
+    there are four objectives for a fixed budget.
+    :func:`~rsgispy.modelling.prioritisation.run_prioritisation` does the
+    whole analysis in one call, and
+    :func:`~rsgispy.modelling.prioritisation.diagnose_infeasibility` explains
+    why a problem has no solution.
+  * :func:`~rsgispy.modelling.prioritisation.solve_problem` solves it exactly
+    with SciPy's mixed integer solver, and reports how far the solution can be
+    from the best one.
+    :func:`~rsgispy.modelling.prioritisation.solve_problem_annealing` follows
+    Marxan's simulated annealing (compiled with ``numba`` if installed, with
+    the same results without it), and
+    :func:`~rsgispy.modelling.prioritisation.gen_solution_portfolio` finds
+    several different exact solutions.
+  * Calibration of the boundary length modifier
+    (:func:`~rsgispy.modelling.prioritisation.calibrate_blm`,
+    :func:`~rsgispy.modelling.prioritisation.calibrate_blm_cohon`,
+    :func:`~rsgispy.modelling.prioritisation.calibrate_cost_increase`), species
+    penalty factors
+    (:func:`~rsgispy.modelling.prioritisation.calibrate_spf`), annealing
+    iterations and runs, targets, penalties and zone compatibility, and a test
+    for bias at the edge of the study area
+    (:func:`~rsgispy.modelling.prioritisation.check_selection_bias`).
+  * Evaluation of solutions and of existing protected areas
+    (:func:`~rsgispy.modelling.prioritisation.calc_target_coverage`), the
+    importance of each unit (selection frequency, replacement cost, priority
+    rank, rarity-weighted richness and irreplaceability), comparison of
+    solutions, and sensitivity to errors in the data
+    (:func:`~rsgispy.modelling.prioritisation.run_sensitivity`).
+  * Maps and plots, and reading and writing of Marxan's input files
+    (:func:`~rsgispy.modelling.prioritisation.read_marxan_inputs`,
+    :func:`~rsgispy.modelling.prioritisation.write_marxan_inputs`).
+
+Changed
+~~~~~~~
+
+* The ``modelling`` extra needs ``scipy`` 1.9 or later (was 1.7), for the
+  mixed integer solver.
+
 0.7.0
 -----
 

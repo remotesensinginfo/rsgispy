@@ -1,6 +1,6 @@
 # ML Pipeline Core, Classification, Regression, Species Distribution Modelling & Prioritisation
 
-Covers `rsgispy.ml.*`, `rsgispy.classification.*`, `rsgispy.regression.*`, `rsgispy.modelling.species_distribution` and `rsgispy.modelling.prioritisation` in `rsgispy` v0.7.0.
+Covers `rsgispy.ml.*`, `rsgispy.classification.*`, `rsgispy.regression.*`, `rsgispy.modelling.species_distribution` and `rsgispy.modelling.prioritisation` in `rsgispy` v0.8.0.
 
 ---
 
