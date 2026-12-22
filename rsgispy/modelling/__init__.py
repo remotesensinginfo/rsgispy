@@ -15,4 +15,7 @@ Submodules:
   selection, variable response/importance analysis, block-wise spatial raster
   prediction with ensemble uncertainty bands, projection to other scenarios
   with MESS / ExDet extrapolation maps, and range-change maps).
+* :mod:`rsgispy.modelling.prioritisation` — Systematic conservation
+  prioritisation: selecting planning units, or allocating them to management
+  zones, to meet conservation targets at least cost.
 """
