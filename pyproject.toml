@@ -136,7 +136,7 @@ jupyter = [
 modelling = [
     "SALib>=1.4",
     "scikit-learn>=1.2",
-    "scipy>=1.7",
+    "scipy>=1.9",
     "shap>=0.43",
 ]
 chips = [
