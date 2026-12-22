@@ -22,6 +22,19 @@ very large problems or to see how often each unit is chosen.
    :doc:`species_distribution_modelling` and
    :doc:`pixel_classification_workflow` — making maps to use as features.
 
+   The rsgispy tutorials cover this in notebooks you can run, with real marine
+   habitat data from British Columbia (section 14):
+   :tutorial:`Planning units <14_prioritisation/01_planning_units.ipynb>` and
+   :tutorial:`features and targets <14_prioritisation/02_features_and_targets.ipynb>`
+   prepare the data from maps;
+   :tutorial:`Prioritisation <14_prioritisation/03_prioritisation.ipynb>`
+   calibrates the settings, designs a network and compares it with Marxan;
+   :tutorial:`Scenarios <14_prioritisation/04_scenarios.ipynb>` changes one
+   choice at a time; and
+   :tutorial:`Exact or annealing <14_prioritisation/05_exact_vs_annealing.ipynb>`
+   compares the two solvers and shows how to compare solutions. See
+   :doc:`../tutorials` for how to get the notebooks and their data.
+
 .. contents:: Contents
    :local:
    :depth: 1

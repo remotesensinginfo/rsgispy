@@ -6,7 +6,8 @@ rsgispy.modelling
    Guides: :doc:`guides/species_distribution_modelling` and
    :doc:`guides/prioritisation`
 
-   Tutorials: :tutorial-dir:`species distribution modelling case study <11_case_study_species_distribution>` (:doc:`tutorials`)
+   Tutorials: :tutorial-dir:`species distribution modelling case study <11_case_study_species_distribution>`,
+   :tutorial-dir:`section 14, conservation prioritisation <14_prioritisation>` (:doc:`tutorials`)
 
    Thinning (spatial rarefaction) of occurrence records:
    :func:`rsgispy.vector.geoms.thin_pts_by_raster_grid`,
