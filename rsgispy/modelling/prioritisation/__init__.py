@@ -19,6 +19,16 @@ Marxan does.
   :func:`calc_scaled_targets` and :func:`calc_shared_boundaries`.
 * Solving: :func:`solve_problem`, :func:`solve_problem_annealing`,
   :func:`solve_problem_greedy` and :func:`write_solution`.
+* Calibrating the boundary length modifier: :func:`estimate_blm_range`,
+  :func:`calibrate_blm`, :func:`calibrate_blm_cohon` and
+  :func:`calibrate_cost_increase`.
+* Calibrating annealing: :func:`calibrate_spf`,
+  :func:`calibrate_annealing_iters`, :func:`calibrate_n_runs` and
+  :func:`check_selection_bias`.
+* Calibrating other parameters: :func:`calibrate_targets`,
+  :func:`calibrate_penalty` and :func:`calibrate_zone_compat`.
+* Plots: :func:`plot_trade_off`, :func:`plot_calibration` and
+  :func:`plot_score_distribution`.
 * Importance of each unit: :func:`calc_selection_frequency`.
 * Evaluating a solution or an existing network: :func:`calc_target_coverage`,
   :func:`calc_solution_summary` and :func:`calc_zone_adjacency`.
@@ -29,6 +39,19 @@ from rsgispy.modelling.prioritisation.annealing import (
     solve_problem_annealing,
     solve_problem_greedy,
 )
+from rsgispy.modelling.prioritisation.calibrate import (
+    calibrate_annealing_iters,
+    calibrate_blm,
+    calibrate_blm_cohon,
+    calibrate_cost_increase,
+    calibrate_n_runs,
+    calibrate_penalty,
+    calibrate_spf,
+    calibrate_targets,
+    calibrate_zone_compat,
+    check_selection_bias,
+    estimate_blm_range,
+)
 from rsgispy.modelling.prioritisation.diagnose import diagnose_infeasibility
 from rsgispy.modelling.prioritisation.evaluate import (
     calc_solution_summary,
@@ -37,6 +60,11 @@ from rsgispy.modelling.prioritisation.evaluate import (
 )
 from rsgispy.modelling.prioritisation.exact import InfeasibleError, NoSolutionError
 from rsgispy.modelling.prioritisation.importance import calc_selection_frequency
+from rsgispy.modelling.prioritisation.plots import (
+    plot_calibration,
+    plot_score_distribution,
+    plot_trade_off,
+)
 from rsgispy.modelling.prioritisation.problem import (
     LinearConstraint,
     PrioritisationProblem,
@@ -73,9 +101,23 @@ __all__ = [
     "calc_solution_summary",
     "calc_target_coverage",
     "calc_zone_adjacency",
+    "calibrate_annealing_iters",
+    "calibrate_blm",
+    "calibrate_blm_cohon",
+    "calibrate_cost_increase",
+    "calibrate_n_runs",
+    "calibrate_penalty",
+    "calibrate_spf",
+    "calibrate_targets",
+    "calibrate_zone_compat",
     "check_problem",
+    "check_selection_bias",
     "create_problem",
     "diagnose_infeasibility",
+    "estimate_blm_range",
+    "plot_calibration",
+    "plot_score_distribution",
+    "plot_trade_off",
     "read_targets_table",
     "run_prioritisation",
     "solve_problem",

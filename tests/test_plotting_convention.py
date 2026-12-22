@@ -40,6 +40,7 @@ import rsgispy.mapping.layout as map_layout
 import rsgispy.mapping.legend as map_legend
 import rsgispy.mapping.raster as map_raster
 import rsgispy.mapping.vector as map_vector
+import rsgispy.modelling.prioritisation as prio
 import rsgispy.modelling.species_distribution as sdm
 import rsgispy.regression.regmetrics as rm
 import rsgispy.tools._ml_explain as ml_explain
@@ -139,9 +140,41 @@ def _fpr_tpr():
     return fpr, tpr
 
 
+def _calibration_table():
+    return pd.DataFrame(
+        {
+            "blm": [0.0, 0.1, 1.0, np.inf],
+            "cost": [10.0, 11.0, 15.0, 30.0],
+            "boundary": [90.0, 50.0, 40.0, 39.0],
+            "knee": [False, True, False, False],
+        }
+    )
+
+
 # Each case: (id, number of axes used, callable(data, ax, out_plot_file)).
 # ``ax`` is one axis, or a list of axes when more than one is used.
 FIGURE_CASES = [
+    (
+        "prioritisation.plot_trade_off",
+        1,
+        lambda d, ax, out: prio.plot_trade_off(
+            _calibration_table(), ax=ax, out_plot_file=out
+        ),
+    ),
+    (
+        "prioritisation.plot_calibration",
+        2,
+        lambda d, ax, out: prio.plot_calibration(
+            _calibration_table(), "blm", ["cost", "boundary"], axs=ax, out_plot_file=out
+        ),
+    ),
+    (
+        "prioritisation.plot_score_distribution",
+        1,
+        lambda d, ax, out: prio.plot_score_distribution(
+            {"a": [1.0, 2.0], "b": [1.5, 3.0]}, ax=ax, out_plot_file=out
+        ),
+    ),
     (
         "plot_histogram_threshold",
         1,
