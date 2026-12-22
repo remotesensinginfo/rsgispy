@@ -58,6 +58,76 @@ Changed
 * The ``modelling`` extra needs ``scipy`` 1.9 or later (was 1.7), for the
   mixed integer solver.
 
+0.7.2
+-----
+
+This release adds geomorphons landform classification, and lets corrections to
+chip labels be limited to a mask. One parameter of the download functions has
+been renamed, which can affect existing scripts (see *Changed*).
+
+Added
+~~~~~
+
+* **Geomorphons** (:mod:`rsgispy.elevation.geomorphons`), which classify a DEM
+  into ten landforms: flat, peak, ridge, shoulder, spur, slope, hollow,
+  footslope, valley and pit (Jasiewicz & Stepinski, 2013).
+
+  * :func:`~rsgispy.elevation.geomorphons.geomorphons` processes a DEM of any
+    size in blocks, on several cores with ``n_jobs``, and stores the class
+    names and colours in the output. It can also write the ternary pattern
+    codes. :func:`~rsgispy.elevation.geomorphons.geomorphons_array` classifies
+    an array. Both are much faster with ``numba`` installed, but do not need
+    it. The DEM must have a projected coordinate system.
+  * :func:`~rsgispy.elevation.geomorphons.geomorphons_node` and
+    :func:`~rsgispy.elevation.geomorphons.geomorphons_ternary_node` combine
+    geomorphons with other operations in a tile graph, without intermediate
+    files.
+  * A worked example with maps: :doc:`elevation/geomorphons`.
+
+* :func:`~rsgispy.ml.chips.apply_label_edits` has a new ``edit_masks``
+  parameter, which limits edits of a given value to the pixels where a band of
+  an input chip has one of the listed values. For example, loss drivers can be
+  kept to the pixels mapped as loss, however loosely the polygons are drawn.
+
+Changed
+~~~~~~~
+
+* The ``db_json`` parameter of the functions that use a download database is
+  now ``db_file``, because the database is an SQLite file. The old name is no
+  longer accepted, so scripts that pass ``db_json=`` must be updated. This
+  affects:
+
+  * ``create_cmr_dwnld_db`` and ``download_granules_use_dwnld_db`` in
+    :mod:`rsgispy.dataaccess.nasa_cmr`;
+  * ``create_file_listings_db``, ``filter_file_listings_db`` and
+    ``download_files_use_lst_db`` in :mod:`rsgispy.tools.ftp`;
+  * ``create_file_listings_db`` and ``download_http_files_use_lst_db`` in
+    :mod:`rsgispy.tools.http`.
+
+Fixed
+~~~~~
+
+* ``MaxentClassifier`` works with scikit-learn 1.10, which removed the
+  ``penalty`` argument of ``LogisticRegression``. It raised a ``KeyError``.
+
+0.7.1
+-----
+
+Added
+~~~~~
+
+* :func:`~rsgispy.imageprocess.crs_horizontal_equal` tests whether two
+  coordinate systems have the same horizontal part, ignoring any vertical part.
+
+Fixed
+~~~~~
+
+* Images on the same pixel grid can be used together when only the vertical
+  part of their coordinate systems differs, such as EPSG:4326 with the 3D
+  EPSG:4979, or with EPSG:4326+3855 (heights above EGM2008). They were treated
+  as having different coordinate systems. Heights are not converted between
+  vertical datums.
+
 0.7.0
 -----
 
