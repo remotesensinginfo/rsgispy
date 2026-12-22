@@ -48,7 +48,7 @@ OutFile = Optional[Union[str, os.PathLike]]
 # --- shared helpers ----------------------------------------------------------
 
 
-def _try_solve(
+def try_solve(
     prob: PrioritisationProblem, blm: float, solver: str, solver_kwargs: Any
 ) -> Tuple[Optional[PrioritisationSolution], str]:
     """Solve, returning ``None`` and the reason when there is no solution."""
@@ -250,7 +250,7 @@ def estimate_blm_range(
 
     def boundary(blm: float) -> float:
         if blm not in cache:
-            sol, status = _try_solve(prob, blm, solver, solver_kwargs)
+            sol, status = try_solve(prob, blm, solver, solver_kwargs)
             cache[blm] = describe_solution(prob, sol, status)["boundary"]
         return cache[blm]
 
@@ -332,7 +332,7 @@ def calibrate_blm(
     vals = _check_values([0.0, *blms], "blms")
     rows, sols = [], {}
     for i, blm in enumerate(vals):
-        sol, status = _try_solve(prob, blm, solver, solver_kwargs)
+        sol, status = try_solve(prob, blm, solver, solver_kwargs)
         rows.append({"blm": blm, **describe_solution(prob, sol, status)})
         sols[str(i + 1)] = sol
     df = pd.DataFrame(rows)
@@ -352,7 +352,7 @@ def _solve_ends(
     """Least-cost solution and the solution that ignores the cost."""
     out = []
     for item, blm in ((prob, 0.0), (other, other_blm)):
-        sol, status = _try_solve(item, blm, solver, solver_kwargs)
+        sol, status = try_solve(item, blm, solver, solver_kwargs)
         if sol is None:
             raise rsgispy.RSGISPyException(
                 f"An extreme solution of the trade-off was not found: {status}."
@@ -470,7 +470,7 @@ def calibrate_blm_cohon(
             value = best[1]
         else:
             value = blm
-        sol, status = _try_solve(prob, value, solver, kwargs)
+        sol, status = try_solve(prob, value, solver, kwargs)
         points.append((value, describe_solution(prob, sol, status), sol))
     points.sort(key=lambda pt: pt[0])
     df = pd.DataFrame([{"blm": pt[0], **pt[1]} for pt in points])
@@ -790,7 +790,7 @@ def calibrate_annealing_iters(
     if compare_exact is None:
         compare_exact = prob.n_units <= 1000 and prob.n_zones == 1
     if compare_exact:
-        sol, _ = _try_solve(prob, blm, "exact", {"gap": 0.001, "time_limit": 60.0})
+        sol, _ = try_solve(prob, blm, "exact", {"gap": 0.001, "time_limit": 60.0})
         optimum = None if sol is None else sol.objective_value
     kwargs = {"use_pbar": False, **dict(solver_kwargs or {}), "n_runs": n_runs}
     rows: List[Dict[str, Any]] = []
@@ -1139,7 +1139,7 @@ def calibrate_targets(
     rows, sols = [], {}
     for i, val in enumerate(vals):
         change = val if labels is None else {name: val for name in labels}
-        sol, status = _try_solve(
+        sol, status = try_solve(
             with_targets(prob, props=change), blm, solver, solver_kwargs
         )
         rows.append({"target": val, **describe_solution(prob, sol, status)})
@@ -1241,7 +1241,7 @@ def calibrate_penalty(
     vals = _check_values(values, "values")
     rows, sols = [], {}
     for i, val in enumerate(vals):
-        sol, status = _try_solve(change(prob, val), blm, solver, solver_kwargs)
+        sol, status = try_solve(change(prob, val), blm, solver, solver_kwargs)
         total = np.nan
         if sol is not None:
             total = amount(sol.zone)
@@ -1325,7 +1325,7 @@ def calibrate_zone_compat(
         item = dataclasses.replace(
             prob, zone_compat=make_compat_matrix(prob.zone_names, compat)
         )
-        sol, status = _try_solve(item, blm, solver, solver_kwargs)
+        sol, status = try_solve(item, blm, solver, solver_kwargs)
         shared = np.nan
         if sol is not None:
             adj = calc_zone_adjacency(item, sol)
