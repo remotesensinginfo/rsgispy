@@ -80,7 +80,7 @@ If you use `rsgispy` or build on concepts from RSGISLib in academic work, please
 | `rsgispy.ml` | Unified ML core (`stack`, `scaling`, `predict`, `cv`, `tune`, `chips`): `ImageFeatureStack`, `FeatureScaler`, tiled raster inference, spatial CV, Optuna tuning, and CNN training-chip datasets with label review in QGIS, WebDataset and Zarr training packs, and GeoParquet and STAC exports (formats specified in the docs' Format Specifications) |
 | `rsgispy.classification` | Supervised image classification, accuracy assessment, and in-memory post-classification majority/sieve pipelines |
 | `rsgispy.regression` | Continuous univariate and multivariate image regression with scikit-learn and GBDTs, response curves, and feature selection |
-| `rsgispy.modelling` | Environmental and species distribution modelling with SHAP explanations and Sobol sensitivity analysis |
+| `rsgispy.modelling` | Environmental and species distribution modelling with SHAP explanations and Sobol sensitivity analysis, and conservation prioritisation (as Marxan and prioritizr) |
 | `rsgispy.segmentation` | Connected-component clumping and union of clumps |
 | `rsgispy.tools` | General geospatial, geometry, projection, plotting, WMTS, archiving, file/system, accuracy/feature selection, and HTTP/FTP utilities |
 
