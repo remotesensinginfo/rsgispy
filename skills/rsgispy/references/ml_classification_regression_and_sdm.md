@@ -1,6 +1,6 @@
-# ML Pipeline Core, Classification, Regression & Species Distribution Modelling
+# ML Pipeline Core, Classification, Regression, Species Distribution Modelling & Prioritisation
 
-Covers `rsgispy.ml.*`, `rsgispy.classification.*`, `rsgispy.regression.*`, and `rsgispy.modelling.species_distribution` in `rsgispy` v0.7.0.
+Covers `rsgispy.ml.*`, `rsgispy.classification.*`, `rsgispy.regression.*`, `rsgispy.modelling.species_distribution` and `rsgispy.modelling.prioritisation` in `rsgispy` v0.7.0.
 
 ---
 
@@ -185,3 +185,28 @@ print(rsk.summarise_kfold_metrics(metrics).loc["agb"][["mean", "p05", "p95"]])
 - **Ensemble uncertainty**: `pred_ensemble_sklearn_mdls_prob(..., *, uncertainty=None)` and `pred_ensemble_sklearn_sgl_cls_mdls_prob` (same): any of `'std', 'iqr', 'min', 'max', 'cv'` added as bands after the median (band descriptions `median`/`median_score` + stat names). `predict_raster_from_env_vars(..., *, out_band_names=None)` writes multi-band output (`predict_fn` returns `(n_bands, n_rows)`). `*_cls` ensembles already write the fraction of members voting presence.
 - **Projection & novelty**: `copy_env_vars_for_scenario(env_vars, file_map, *, band_map=None)` (new rasters, normalisation kept); `calc_mess(ref_smpls_vec_file, ref_smpls_vec_lyr, in_msk_img, img_msk_val, env_vars, analysis_vars, output_img, *, out_mod_var_img=None, ref_no_data_val=-9999.0, fixed_var_vals=None)` (float32 MESS, nodata -9999; MoD uint8 thematic, value i = analysis_vars[i-1]; categorical unseen = -100); `calc_exdet(...)` same args, 2 bands `NT1`, `NT2` (NT2 = squared Mahalanobis / max reference; pinv + warning if singular); `calc_range_change(current_bin_img, future_bin_img, output_img, *, in_msk_img=None, img_msk_val=1, presence_val=1, absence_val=0, out_csv=None)` -> dict (`n_*`, `area_*`, `current_area`, `future_area`, `pct_loss`, `pct_gain`, `pct_net_change`); output uint8 1 Absent, 2 Lost, 3 Gained, 4 Stable, 0 no data.
 - **Prediction**: `pred_sklearn_mdl_prob`, `pred_sklearn_mdl_cls`, `pred_sklearn_sgl_cls_mdl_prob`, `pred_sklearn_sgl_cls_mdl_cls`, `pred_ensemble_sklearn_mdls_prob`, `pred_ensemble_sklearn_mdls_cls`, `pred_ensemble_sklearn_sgl_cls_mdls_prob`, `pred_ensemble_sklearn_sgl_cls_mdls_cls`.
+
+## 5. `rsgispy.modelling.prioritisation`
+
+Systematic conservation prioritisation (as Marxan / prioritizr). One vector layer (path or GeoDataFrame), one row per planning unit; costs, feature amounts and binary locks are columns. Needs `scipy>=1.9` (`modelling` extra); `numba` only speeds up annealing.
+
+```python
+import rsgispy.modelling.prioritisation as prio
+
+prob = prio.create_problem(
+    "pus.gpkg", "pus",
+    {"mangrove_ha": 0.3, "nests": prio.FeatureTarget(20, "absolute", min_occurrences=5)},
+    cost_col="cost", lock_in_col="protected", lock_out_col="urban", pu_id_col="pu",
+)
+blm_df = prio.calibrate_blm(prob, out_plot_file="blm.png")
+blm = blm_df.loc[blm_df["knee"], "blm"].item()
+sol = prio.solve_problem(prob, blm, gap=0.02)          # exact (HiGHS) by default
+prio.write_solution(prob, sol, "sol.gpkg", "sol", out_settings_file="sol.json")
+```
+
+- **Targets**: a plain number is a **proportion (0-1)** of the column total; `FeatureTarget(target, target_type='relative'|'absolute', spf=1.0, weight=1.0, min_occurrences=None, zones=None)`; a list gives several targets for one feature; 0 = report only.
+- `create_problem(vec_file, vec_lyr, targets, *, cost_col, lock_in_col, lock_out_col, lock_zone_col, init_col, pu_id_col, zones={name: Zone(cost_col, contribution, feature_cols, lock_in_col, lock_out_col)}, zone_compat={(z1, z2): 0-1}, allocate_all, objective='min_set'|'min_shortfall'|'min_largest_shortfall'|'max_features'|'max_utility', budget, max_cost, penalty_cols={col: mult}, linear_constraints=[LinearConstraint(col, sense, value, zones)], min_neighbours, edge_factor=1.0, connectivity=<table id1,id2,value>, fill_missing, check_targets=True)`. Fixed-budget objectives need `budget`; they and the limits need the exact solver. With zones, costs and lock-ins go in each `Zone`. Problems are immutable: `with_targets(prob, spf=, props=)` or `dataclasses.replace`.
+- **Solvers**: `solve_problem(prob, blm=0.0, *, solver='exact'|'annealing'|'greedy', gap=0.05, time_limit=None, **solver_kwargs)`; `solve_problem_annealing(prob, blm, n_runs=100, n_iters=1_000_000, n_jobs=1, rnd_seed=None, improvement='normal', cost_threshold=None, ...)`; `gen_solution_portfolio(prob, blm, n_solutions=10, min_difference=0.05)`. `PrioritisationSolution`: `zone` (0 = not selected), `selected`, `cost`, `boundary`, `objective_value`, `all_targets_met`, `gap`, `run_table`, `run_zones`. Exact with BLM copes with ~20,000 units (~2,500 with zones). `InfeasibleError` -> `diagnose_infeasibility(prob)`.
+- **Calibrate** (each returns a DataFrame; recommendations are reported, never applied): `calibrate_blm` (`knee`), `calibrate_blm_cohon` (`recommended`), `calibrate_cost_increase`, `calibrate_spf` -> `(df, {label: spf})`, `calibrate_annealing_iters`, `calibrate_n_runs`, `check_selection_bias`, `calibrate_targets`, `calibrate_penalty`, `calibrate_zone_compat`.
+- **Evaluate** a solution, a column name (e.g. a gap analysis of `'protected'`) or zone array: `calc_target_coverage`, `calc_solution_summary`, `calc_zone_adjacency`. **Importance**: `calc_selection_frequency` (runs meeting all targets; `feasible_only=False` = Marxan), `calc_replacement_cost`, `calc_priority_rank` -> `(units, steps)`, `calc_rarity_richness`, `calc_ferrier_importance`. **Compare**: `compare_solutions` -> `(pairs, groups)`, `compare_selection_frequencies`, `run_sensitivity` -> `(scenarios, units)`, `calc_lock_cost`.
+- **Plots** `(fig, ax)`: `plot_solution`, `plot_unit_values`, `plot_target_coverage`, `plot_trade_off`, `plot_calibration`. **Marxan files**: `read_marxan_inputs('input.dat') -> (prob, {'blm', 'solver_kwargs', 'ignored'})`, `write_marxan_inputs(prob, out_dir, blm)`.

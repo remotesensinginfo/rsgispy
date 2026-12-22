@@ -140,6 +140,10 @@ def _fpr_tpr():
     return fpr, tpr
 
 
+def _prioritisation_problem(data):
+    return prio.create_problem(data["polys"], None, {"val": 0.5})
+
+
 def _calibration_table():
     return pd.DataFrame(
         {
@@ -154,6 +158,28 @@ def _calibration_table():
 # Each case: (id, number of axes used, callable(data, ax, out_plot_file)).
 # ``ax`` is one axis, or a list of axes when more than one is used.
 FIGURE_CASES = [
+    (
+        "prioritisation.plot_solution",
+        1,
+        lambda d, ax, out: prio.plot_solution(
+            _prioritisation_problem(d), np.array([1, 0, 1]), ax=ax, out_plot_file=out
+        ),
+    ),
+    (
+        "prioritisation.plot_unit_values",
+        1,
+        lambda d, ax, out: prio.plot_unit_values(
+            _prioritisation_problem(d), np.array([1.0, np.nan, 3.0]), ax=ax,
+            out_plot_file=out,
+        ),
+    ),
+    (
+        "prioritisation.plot_target_coverage",
+        1,
+        lambda d, ax, out: prio.plot_target_coverage(
+            _prioritisation_problem(d), np.array([1, 0, 1]), ax=ax, out_plot_file=out
+        ),
+    ),
     (
         "prioritisation.plot_trade_off",
         1,
